@@ -1,4 +1,4 @@
-# Example dark theme. Copy to ~/.config/sheet/themes/dark.yaml and set `theme: dark`.
+# Dark theme. Activate with `theme: dark` in config.yaml.
 # Colors: "#rrggbb" (24 bit, converted to the nearest 256 color if the terminal does not set
 # COLORTERM=truecolor), a 256-color index (0..255), or a name (black, red, green, yellow, blue,
 # magenta, cyan, gray, darkgray, light_red, ..., white, default).
@@ -16,3 +16,6 @@ cell_error:    { fg: "#bf616a", bold: true }
 tabs:          { fg: "#d8dee9", bg: "#3b4252" }
 tab_active:    { fg: "#2e3440", bg: "#a3be8c", bold: true }
 status:        { fg: "#eceff4", bg: "#4c566a" }
+menu_active:   { fg: "#2e3440", bg: "#88c0d0", bold: true }
+menu_selected: { fg: "#2e3440", bg: "#88c0d0" }
+menu_disabled: { fg: "#7b88a1", bg: "#3b4252", italic: true }

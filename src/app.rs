@@ -10,6 +10,7 @@ use crate::config::Settings;
 use crate::file;
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
+use crate::menu::MENUS;
 use crate::theme::Styles;
 use crate::workbook::{SheetId, Workbook};
 
@@ -20,6 +21,11 @@ pub enum Mode {
   Navigate,
   Edit,
   Prompt(PromptKind),
+  /// An open menu: index into `menu::MENUS` and the selected item.
+  Menu {
+    menu: usize,
+    item: usize,
+  },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +49,7 @@ impl Mode {
       Mode::Navigate => "NAVIGATE",
       Mode::Edit => "EDIT",
       Mode::Prompt(_) => "PROMPT",
+      Mode::Menu { .. } => "MENU",
     }
   }
 
@@ -50,6 +57,7 @@ impl Mode {
     match self {
       Mode::Navigate => KeyMode::Navigate,
       Mode::Edit | Mode::Prompt(_) => KeyMode::Edit,
+      Mode::Menu { .. } => KeyMode::Menu,
     }
   }
 }
@@ -59,6 +67,7 @@ impl Mode {
 enum Confirm {
   Quit,
   Open,
+  New,
 }
 
 /// Single-line text editor used for the edit line and prompts. Cursor is a char index.
@@ -162,7 +171,7 @@ pub struct App {
 
 impl App {
   pub fn new(settings: Settings) -> Self {
-    let message = (!settings.warnings.is_empty()).then(|| settings.warnings.join(" | "));
+    let message = (!settings.messages.is_empty()).then(|| settings.messages.join(" | "));
     Self {
       book: Workbook::new(),
       history: History::new(settings.undo_limit),
@@ -289,6 +298,13 @@ impl App {
       }
       Mode::Edit => self.edit.insert(c),
       Mode::Prompt(_) => self.prompt.insert(c),
+      // A letter selects the item with that accelerator.
+      Mode::Menu { menu, .. } => {
+        if let Some(item) = MENUS[menu].item_for_key(c) {
+          self.mode = Mode::Menu { menu, item };
+          self.select_menu_item();
+        }
+      }
     }
   }
 
@@ -316,6 +332,40 @@ impl App {
           self.prompt.apply(a);
         }
       },
+      Mode::Menu { menu, item } => {
+        let n = MENUS.len();
+        match a {
+          Action::MenuLeft => self.open_menu((menu + n - 1) % n),
+          Action::MenuRight => self.open_menu((menu + 1) % n),
+          Action::MenuUp => {
+            let item = MENUS[menu].next_item(item, -1);
+            self.mode = Mode::Menu { menu, item };
+          }
+          Action::MenuDown => {
+            let item = MENUS[menu].next_item(item, 1);
+            self.mode = Mode::Menu { menu, item };
+          }
+          Action::MenuSelect => self.select_menu_item(),
+          Action::MenuClose => self.mode = Mode::Navigate,
+          _ => {}
+        }
+      }
+    }
+  }
+
+  fn open_menu(&mut self, menu: usize) {
+    let item = MENUS[menu].first_item();
+    self.mode = Mode::Menu { menu, item };
+  }
+
+  /// Close the menu and run the selected item's action (disabled items do nothing).
+  fn select_menu_item(&mut self) {
+    let Mode::Menu { menu, item } = self.mode else {
+      return;
+    };
+    if let Some(a) = MENUS[menu].items[item].action {
+      self.mode = Mode::Navigate;
+      self.run_navigate(a, None);
     }
   }
 
@@ -342,6 +392,17 @@ impl App {
           self.quit = true;
         }
       }
+      Action::NewFile => {
+        if self.confirmed(Confirm::New, confirm, a) {
+          self.set_document(Workbook::new(), None);
+        }
+      }
+      Action::OpenMenu => self.open_menu(0),
+      Action::MenuFile => self.open_menu(0),
+      Action::MenuEdit => self.open_menu(1),
+      Action::MenuSheet => self.open_menu(2),
+      Action::MenuFormat => self.open_menu(3),
+      Action::MenuData => self.open_menu(4),
       Action::Save => self.save(),
       Action::SaveAs => {
         let current = self
@@ -384,7 +445,7 @@ impl App {
         self.mode = Mode::Edit;
       }
       Action::ClearCell => self.set_current(""),
-      // Edit-mode actions cannot be bound in navigate mode (rejected by the keymap).
+      // Actions of other modes cannot be bound in navigate mode (rejected by the keymap).
       _ => {}
     }
   }
@@ -530,6 +591,7 @@ fn expand_path(s: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::keymap::KeymapConfig;
   use std::collections::BTreeMap;
 
   fn app() -> App {
@@ -611,7 +673,11 @@ mod tests {
       ("ctrl+g".to_string(), Some("goto_row_start".to_string())),
     ]
     .into();
-    let (keymap, w) = Keymap::new(&nav, &BTreeMap::new());
+    let cfg = KeymapConfig {
+      navigate: nav,
+      ..Default::default()
+    };
+    let (keymap, w) = Keymap::new(&cfg);
     assert!(w.is_empty());
     let mut app = App::new(Settings {
       keymap,
@@ -663,6 +729,55 @@ mod tests {
     );
     assert_eq!(other.book.raw(0, CellAddr::new(0, 0)), "42");
     std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn menu_navigation_and_selection() {
+    let mut app = app();
+    press(&mut app, "alt+e");
+    assert_eq!(app.mode, Mode::Menu { menu: 1, item: 0 });
+    press(&mut app, "left");
+    assert_eq!(app.mode, Mode::Menu { menu: 0, item: 0 }, "File");
+    press(&mut app, "left");
+    assert_eq!(app.mode, Mode::Menu { menu: 4, item: 0 }, "wraps to Data");
+    press(&mut app, "esc");
+    assert_eq!(app.mode, Mode::Navigate);
+
+    // Sheet menu, select "Next sheet"... first add one via accelerator.
+    press(&mut app, "alt+s");
+    app.handle_key(Chord::parse("n").unwrap());
+    assert_eq!(
+      (app.mode, app.book.sheets.len(), app.active_sheet),
+      (Mode::Navigate, 2, 1)
+    );
+    press(&mut app, "f10 right right down enter");
+    assert_eq!(app.active_sheet, 0, "Sheet > Next sheet wraps");
+
+    // Disabled items do nothing and keep the menu open.
+    press(&mut app, "alt+o enter");
+    assert_eq!(app.mode, Mode::Menu { menu: 3, item: 0 });
+    app.handle_key(Chord::parse("b").unwrap());
+    assert!(matches!(app.mode, Mode::Menu { .. }));
+  }
+
+  #[test]
+  fn menu_typing_does_not_edit() {
+    let mut app = app();
+    press(&mut app, "f10");
+    app.handle_key(Chord::parse("z").unwrap());
+    assert!(matches!(app.mode, Mode::Menu { .. }));
+    assert_eq!(app.current_raw(), "");
+  }
+
+  #[test]
+  fn new_file_confirms_unsaved_changes() {
+    let mut app = app();
+    type_str(&mut app, "x");
+    press(&mut app, "ctrl+n");
+    assert_eq!(app.book.raw(0, CellAddr::new(0, 0)), "x");
+    press(&mut app, "ctrl+n");
+    assert_eq!(app.book.raw(0, CellAddr::new(0, 0)), "");
+    assert!(!app.is_modified());
   }
 
   #[test]

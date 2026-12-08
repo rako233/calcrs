@@ -148,11 +148,54 @@ pub fn sequence_to_string(seq: &[Chord]) -> String {
     .join(" ")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyMode {
   Navigate,
   /// Used for the edit line and for prompts.
   Edit,
+  /// An open menu.
+  Menu,
+}
+
+impl KeyMode {
+  pub const ALL: [KeyMode; 3] = [KeyMode::Navigate, KeyMode::Edit, KeyMode::Menu];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      KeyMode::Navigate => "navigate",
+      KeyMode::Edit => "edit",
+      KeyMode::Menu => "menu",
+    }
+  }
+
+  /// Default bindings: (key, action name).
+  pub fn defaults(self) -> &'static [(&'static str, &'static str)] {
+    match self {
+      KeyMode::Navigate => DEFAULT_NAVIGATE,
+      KeyMode::Edit => DEFAULT_EDIT,
+      KeyMode::Menu => DEFAULT_MENU,
+    }
+  }
+}
+
+/// User key bindings from `config.yaml`, per mode: key or key sequence -> action name
+/// (`null` or `none` removes a binding).
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct KeymapConfig {
+  pub navigate: BTreeMap<String, Option<String>>,
+  pub edit: BTreeMap<String, Option<String>>,
+  pub menu: BTreeMap<String, Option<String>>,
+}
+
+impl KeymapConfig {
+  fn get(&self, mode: KeyMode) -> &BTreeMap<String, Option<String>> {
+    match mode {
+      KeyMode::Navigate => &self.navigate,
+      KeyMode::Edit => &self.edit,
+      KeyMode::Menu => &self.menu,
+    }
+  }
 }
 
 macro_rules! actions {
@@ -169,6 +212,7 @@ macro_rules! actions {
 actions! {
   Navigate {
     Quit = "quit",
+    NewFile = "new_file",
     Save = "save",
     SaveAs = "save_as",
     Open = "open",
@@ -187,6 +231,20 @@ actions! {
     FirstCell = "goto_first_cell",
     EditCell = "edit_cell",
     ClearCell = "clear_cell",
+    OpenMenu = "menu",
+    MenuFile = "menu_file",
+    MenuEdit = "menu_edit",
+    MenuSheet = "menu_sheet",
+    MenuFormat = "menu_format",
+    MenuData = "menu_data",
+  }
+  Menu {
+    MenuLeft = "menu_left",
+    MenuRight = "menu_right",
+    MenuUp = "menu_up",
+    MenuDown = "menu_down",
+    MenuSelect = "menu_select",
+    MenuClose = "menu_close",
   }
   Edit {
     CommitDown = "commit_down",
@@ -215,6 +273,7 @@ impl Action {
 
 const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("ctrl+q", "quit"),
+  ("ctrl+n", "new_file"),
   ("ctrl+s", "save"),
   ("f12", "save_as"),
   ("ctrl+o", "open"),
@@ -236,6 +295,22 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("enter", "edit_cell"),
   ("f2", "edit_cell"),
   ("delete", "clear_cell"),
+  ("f10", "menu"),
+  ("alt+f", "menu_file"),
+  ("alt+e", "menu_edit"),
+  ("alt+s", "menu_sheet"),
+  ("alt+o", "menu_format"),
+  ("alt+d", "menu_data"),
+];
+
+const DEFAULT_MENU: &[(&str, &str)] = &[
+  ("left", "menu_left"),
+  ("right", "menu_right"),
+  ("up", "menu_up"),
+  ("down", "menu_down"),
+  ("enter", "menu_select"),
+  ("esc", "menu_close"),
+  ("f10", "menu_close"),
 ];
 
 const DEFAULT_EDIT: &[(&str, &str)] = &[
@@ -263,56 +338,49 @@ pub struct Match {
 
 #[derive(Debug, Clone)]
 pub struct Keymap {
-  navigate: HashMap<Vec<Chord>, Action>,
-  edit: HashMap<Vec<Chord>, Action>,
+  maps: HashMap<KeyMode, HashMap<Vec<Chord>, Action>>,
 }
 
 impl Default for Keymap {
   fn default() -> Self {
-    Self::new(&BTreeMap::new(), &BTreeMap::new()).0
+    Self::new(&KeymapConfig::default()).0
   }
 }
 
 impl Keymap {
-  /// Defaults plus user overrides (`key -> action`, `None`/`"none"` unbinds). Invalid entries are
-  /// skipped and reported as warnings.
-  pub fn new(
-    navigate: &BTreeMap<String, Option<String>>,
-    edit: &BTreeMap<String, Option<String>>,
-  ) -> (Self, Vec<String>) {
+  /// Defaults plus user overrides. Invalid entries are skipped and reported as warnings.
+  pub fn new(user: &KeymapConfig) -> (Self, Vec<String>) {
     let mut warnings = Vec::new();
-    let mut build =
-      |mode: KeyMode, defaults: &[(&str, &str)], user: &BTreeMap<String, Option<String>>| {
-        let mut map = HashMap::new();
-        let defaults = defaults
-          .iter()
-          .map(|(k, a)| (k.to_string(), Some(a.to_string())));
-        let user = user.iter().map(|(k, a)| (k.clone(), a.clone()));
-        for (key, action) in defaults.chain(user) {
-          match bind(mode, &key, action.as_deref()) {
-            Ok((seq, Some(a))) => {
-              map.insert(seq, a);
-            }
-            Ok((seq, None)) => {
-              map.remove(&seq);
-            }
-            Err(e) => warnings.push(format!("keymap: {e}")),
+    let mut maps = HashMap::new();
+    for mode in KeyMode::ALL {
+      let mut map = HashMap::new();
+      let defaults = mode
+        .defaults()
+        .iter()
+        .map(|(k, a)| (k.to_string(), Some(a.to_string())));
+      let user = user.get(mode).iter().map(|(k, a)| (k.clone(), a.clone()));
+      for (key, action) in defaults.chain(user) {
+        match bind(mode, &key, action.as_deref()) {
+          Ok((seq, Some(a))) => {
+            map.insert(seq, a);
           }
+          Ok((seq, None)) => {
+            map.remove(&seq);
+          }
+          Err(e) => warnings.push(format!("keymap.{}: {e}", mode.name())),
         }
-        map
-      };
-    let km = Self {
-      navigate: build(KeyMode::Navigate, DEFAULT_NAVIGATE, navigate),
-      edit: build(KeyMode::Edit, DEFAULT_EDIT, edit),
-    };
-    (km, warnings)
+      }
+      maps.insert(mode, map);
+    }
+    (Self { maps }, warnings)
+  }
+
+  fn map(&self, mode: KeyMode) -> &HashMap<Vec<Chord>, Action> {
+    &self.maps[&mode]
   }
 
   pub fn lookup(&self, mode: KeyMode, seq: &[Chord]) -> Match {
-    let map = match mode {
-      KeyMode::Navigate => &self.navigate,
-      KeyMode::Edit => &self.edit,
-    };
+    let map = self.map(mode);
     Match {
       exact: map.get(seq).copied(),
       longer: map
@@ -323,10 +391,7 @@ impl Keymap {
 
   /// First key bound to an action (for hints in the UI).
   pub fn key_for(&self, mode: KeyMode, action: Action) -> Option<String> {
-    let map = match mode {
-      KeyMode::Navigate => &self.navigate,
-      KeyMode::Edit => &self.edit,
-    };
+    let map = self.map(mode);
     let mut keys: Vec<String> = map
       .iter()
       .filter(|(_, a)| **a == action)
@@ -419,7 +484,10 @@ mod tests {
       ("f5".to_string(), Some("none".to_string())),
     ]
     .into();
-    let (km, warnings) = Keymap::new(&user, &BTreeMap::new());
+    let (km, warnings) = Keymap::new(&KeymapConfig {
+      navigate: user,
+      ..Default::default()
+    });
     assert!(warnings.is_empty(), "{warnings:?}");
     let nav = KeyMode::Navigate;
     assert_eq!(
@@ -450,7 +518,10 @@ mod tests {
       ("ctrl+".to_string(), Some("save".to_string())),
     ]
     .into();
-    let (km, warnings) = Keymap::new(&user, &BTreeMap::new());
+    let (km, warnings) = Keymap::new(&KeymapConfig {
+      navigate: user,
+      ..Default::default()
+    });
     assert_eq!(warnings.len(), 4, "{warnings:?}");
     // Defaults still work.
     assert_eq!(
