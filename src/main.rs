@@ -5,6 +5,7 @@ mod file;
 mod formula;
 mod history;
 mod keymap;
+mod menu;
 mod theme;
 mod ui;
 mod value;

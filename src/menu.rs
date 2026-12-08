@@ -1,0 +1,210 @@
+//! Menu bar content. Each item runs a navigate-mode action, so menus, key bindings and any later
+//! command line share the same action layer. `&` marks the accelerator letter.
+
+use crate::keymap::Action;
+
+pub struct MenuItem {
+  pub label: &'static str,
+  /// `None`: not available (shown disabled).
+  pub action: Option<Action>,
+}
+
+pub struct Menu {
+  pub title: &'static str,
+  pub items: &'static [MenuItem],
+}
+
+/// Separator line between groups of items.
+pub const SEPARATOR: &str = "-";
+
+const fn item(label: &'static str, action: Action) -> MenuItem {
+  MenuItem {
+    label,
+    action: Some(action),
+  }
+}
+
+const fn sep() -> MenuItem {
+  MenuItem {
+    label: SEPARATOR,
+    action: None,
+  }
+}
+
+const fn todo(label: &'static str) -> MenuItem {
+  MenuItem {
+    label,
+    action: None,
+  }
+}
+
+pub static MENUS: &[Menu] = &[
+  Menu {
+    title: "&File",
+    items: &[
+      item("&New", Action::NewFile),
+      item("&Open…", Action::Open),
+      sep(),
+      item("&Save", Action::Save),
+      item("Save &as…", Action::SaveAs),
+      sep(),
+      item("&Quit", Action::Quit),
+    ],
+  },
+  Menu {
+    title: "&Edit",
+    items: &[
+      item("&Undo", Action::Undo),
+      item("&Redo", Action::Redo),
+      sep(),
+      item("&Edit cell", Action::EditCell),
+      item("&Clear cell", Action::ClearCell),
+      sep(),
+      item("Go to &first cell", Action::FirstCell),
+    ],
+  },
+  Menu {
+    title: "&Sheet",
+    items: &[
+      item("&New sheet", Action::NewSheet),
+      item("Ne&xt sheet", Action::NextSheet),
+      item("&Previous sheet", Action::PrevSheet),
+    ],
+  },
+  Menu {
+    title: "F&ormat",
+    items: &[todo("&Bold"), todo("&Italic"), todo("&Underline")],
+  },
+  Menu {
+    title: "&Data",
+    items: &[todo("Sort &ascending"), todo("Sort &descending")],
+  },
+];
+
+/// Split a label at its `&` marker: (before, accelerator char, after).
+pub fn split_label(label: &str) -> (&str, Option<char>, &str) {
+  match label.find('&') {
+    Some(i) => {
+      let rest = &label[i + 1..];
+      match rest.chars().next() {
+        Some(c) => (&label[..i], Some(c), &rest[c.len_utf8()..]),
+        None => (&label[..i], None, ""),
+      }
+    }
+    None => (label, None, ""),
+  }
+}
+
+/// Label without the `&` marker.
+pub fn plain_label(label: &str) -> String {
+  let (a, c, b) = split_label(label);
+  format!("{a}{}{b}", c.map(String::from).unwrap_or_default())
+}
+
+pub fn accelerator(label: &str) -> Option<char> {
+  split_label(label).1.map(|c| c.to_ascii_lowercase())
+}
+
+impl MenuItem {
+  pub fn is_selectable(&self) -> bool {
+    self.action.is_some()
+  }
+}
+
+impl Menu {
+  /// Next selectable item from `from` in direction `step` (+1/-1), wrapping; `from` itself if
+  /// nothing else is selectable.
+  pub fn next_item(&self, from: usize, step: isize) -> usize {
+    let n = self.items.len() as isize;
+    (1..=n)
+      .map(|k| (from as isize + step * k).rem_euclid(n) as usize)
+      .find(|&i| self.items[i].is_selectable())
+      .unwrap_or(from)
+  }
+
+  pub fn first_item(&self) -> usize {
+    self
+      .items
+      .iter()
+      .position(MenuItem::is_selectable)
+      .unwrap_or(0)
+  }
+
+  /// Item whose accelerator is `c` (case-insensitive), if it is selectable.
+  pub fn item_for_key(&self, c: char) -> Option<usize> {
+    let c = c.to_ascii_lowercase();
+    self
+      .items
+      .iter()
+      .position(|it| it.is_selectable() && accelerator(it.label) == Some(c))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::keymap::{Chord, KeyMode, Keymap};
+  use std::collections::HashSet;
+
+  #[test]
+  fn labels() {
+    assert_eq!(split_label("Save &as…"), ("Save ", Some('a'), "s…"));
+    assert_eq!(plain_label("F&ormat"), "Format");
+    assert_eq!(split_label("plain"), ("plain", None, ""));
+  }
+
+  #[test]
+  fn accelerators_unique_per_menu() {
+    let titles: Vec<_> = MENUS
+      .iter()
+      .map(|m| accelerator(m.title).unwrap())
+      .collect();
+    assert_eq!(titles.len(), titles.iter().collect::<HashSet<_>>().len());
+    for m in MENUS {
+      let keys: Vec<_> = m
+        .items
+        .iter()
+        .filter_map(|i| accelerator(i.label))
+        .collect();
+      assert_eq!(
+        keys.len(),
+        keys.iter().collect::<HashSet<_>>().len(),
+        "{}",
+        m.title
+      );
+    }
+  }
+
+  #[test]
+  fn default_alt_keys_match_title_accelerators() {
+    let km = Keymap::default();
+    let open = [
+      Action::MenuFile,
+      Action::MenuEdit,
+      Action::MenuSheet,
+      Action::MenuFormat,
+      Action::MenuData,
+    ];
+    for (m, a) in MENUS.iter().zip(open) {
+      let key = format!("alt+{}", accelerator(m.title).unwrap());
+      let chord = Chord::parse(&key).unwrap();
+      assert_eq!(
+        km.lookup(KeyMode::Navigate, &[chord]).exact,
+        Some(a),
+        "{key}"
+      );
+    }
+  }
+
+  #[test]
+  fn navigation_skips_separators_and_disabled() {
+    let file = &MENUS[0];
+    assert_eq!(file.first_item(), 0);
+    assert_eq!(file.next_item(1, 1), 3, "skips separator");
+    assert_eq!(file.next_item(0, -1), 6, "wraps to Quit");
+    assert_eq!(file.item_for_key('Q'), Some(6));
+    let format = &MENUS[3];
+    assert_eq!(format.next_item(0, 1), 0, "nothing selectable");
+    assert_eq!(format.item_for_key('b'), None);
+  }
+}

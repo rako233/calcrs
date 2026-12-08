@@ -1,15 +1,22 @@
-//! `config.yaml` and theme loading. Loading never fails: problems become warnings and defaults are
+//! `config.yaml` and theme loading. Loading never fails: problems become messages and defaults are
 //! used, so a broken config cannot keep the app from starting.
+//!
+//! Config directory: `$SHEET_CONFIG_DIR` if set; otherwise `<project>/dev-config` in debug builds
+//! (development) and `$XDG_CONFIG_HOME/sheet` in release builds. A standard config is generated
+//! there if `config.yaml` does not exist.
 
-use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::keymap::Keymap;
+use crate::keymap::{KeyMode, Keymap, KeymapConfig};
 use crate::theme::{Styles, Theme, truecolor_supported};
+
+/// Example theme written next to a generated config.
+const DARK_THEME: &str = include_str!("../assets/themes/dark.yaml");
 
 #[derive(Debug, Deserialize)]
 #[serde(default)]
@@ -33,22 +40,14 @@ impl Default for Config {
   }
 }
 
-/// Per mode: key or key sequence -> action name (`null` or `none` removes a binding).
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct KeymapConfig {
-  pub navigate: BTreeMap<String, Option<String>>,
-  pub edit: BTreeMap<String, Option<String>>,
-}
-
 /// Everything the app needs from configuration, ready to use.
 pub struct Settings {
   pub undo_limit: usize,
   pub key_timeout: Duration,
   pub keymap: Keymap,
   pub styles: Styles,
-  /// Problems found while loading, shown in the status line at startup.
-  pub warnings: Vec<String>,
+  /// Notes and problems from loading, shown in the status line at startup.
+  pub messages: Vec<String>,
 }
 
 impl Default for Settings {
@@ -57,37 +56,66 @@ impl Default for Settings {
   }
 }
 
+/// The config directory for this build (see module docs).
+pub fn config_dir() -> Option<PathBuf> {
+  if let Some(d) = std::env::var_os("SHEET_CONFIG_DIR") {
+    return Some(PathBuf::from(d));
+  }
+  if cfg!(debug_assertions) {
+    Some(PathBuf::from(concat!(
+      env!("CARGO_MANIFEST_DIR"),
+      "/dev-config"
+    )))
+  } else {
+    dirs::config_dir().map(|d| d.join("sheet"))
+  }
+}
+
 impl Settings {
-  /// Load from the user's config directory (`$XDG_CONFIG_HOME/sheet`).
+  /// Load from the config directory, generating the standard config first if there is none.
   pub fn load() -> Self {
-    let dir = dirs::config_dir().map(|d| d.join("sheet"));
-    Self::load_from(dir.as_deref(), truecolor_supported())
+    let Some(dir) = config_dir() else {
+      let mut s = Self::default();
+      s.messages
+        .push("no config directory found, using defaults".into());
+      return s;
+    };
+    let mut messages = Vec::new();
+    match ensure_default_files(&dir) {
+      Ok(true) => messages.push(format!("created default config in {}", dir.display())),
+      Ok(false) => {}
+      Err(e) => messages.push(format!("cannot create config in {}: {e}", dir.display())),
+    }
+    let mut s = Self::load_from(Some(&dir), truecolor_supported());
+    messages.append(&mut s.messages);
+    s.messages = messages;
+    s
   }
 
   pub fn load_from(dir: Option<&Path>, truecolor: bool) -> Self {
-    let mut warnings = Vec::new();
+    let mut messages = Vec::new();
     let config = match dir.map(|d| d.join("config.yaml")) {
       Some(path) if path.exists() => match read_yaml::<Config>(&path) {
         Ok(c) => c,
         Err(e) => {
-          warnings.push(e);
+          messages.push(e);
           Config::default()
         }
       },
       _ => Config::default(),
     };
     let mut s = Self::from_config(config, dir, truecolor);
-    warnings.append(&mut s.warnings);
-    s.warnings = warnings;
+    messages.append(&mut s.messages);
+    s.messages = messages;
     s
   }
 
   fn from_config(config: Config, dir: Option<&Path>, truecolor: bool) -> Self {
-    let (keymap, mut warnings) = Keymap::new(&config.keymap.navigate, &config.keymap.edit);
+    let (keymap, mut messages) = Keymap::new(&config.keymap);
     let theme = match load_theme(dir, &config.theme) {
       Ok(t) => t,
       Err(e) => {
-        warnings.push(e);
+        messages.push(e);
         Theme::default()
       }
     };
@@ -96,9 +124,76 @@ impl Settings {
       key_timeout: Duration::from_millis(config.key_timeout_ms),
       keymap,
       styles: theme.resolve(truecolor),
-      warnings,
+      messages,
     }
   }
+}
+
+/// Write the standard `config.yaml` (and the example theme) if `config.yaml` does not exist.
+/// Existing files are never overwritten. Returns true if the config was created.
+pub fn ensure_default_files(dir: &Path) -> std::io::Result<bool> {
+  let config = dir.join("config.yaml");
+  if config.exists() {
+    return Ok(false);
+  }
+  fs::create_dir_all(dir.join("themes"))?;
+  let dark = dir.join("themes").join("dark.yaml");
+  if !dark.exists() {
+    fs::write(dark, DARK_THEME)?;
+  }
+  fs::write(config, default_config_text())?;
+  Ok(true)
+}
+
+/// The standard config: all settings with their default values, documented, and the default key
+/// bindings listed as comments (generated from the keymap, so they never go stale).
+pub fn default_config_text() -> String {
+  let d = Config::default();
+  let mut s = String::new();
+  let _ = write!(
+    s,
+    r#"# sheet configuration.
+# Generated with the default values. Delete this file to get a fresh copy.
+
+# Theme: "default" (built in) or the name of a file in themes/ without .yaml, e.g. "dark".
+theme: {theme}
+
+# Number of undo steps kept.
+undo_limit: {undo}
+
+# Milliseconds to wait for the next key of a key sequence.
+key_timeout_ms: {timeout}
+
+# Key bindings per mode (navigate, edit, menu). Entries here are added to the defaults below;
+# map a key to null to remove a default binding.
+#
+# Keys: ctrl+, alt+, shift+ combined with a character or a key name (enter, esc, tab, backtab,
+# backspace, delete, insert, home, end, pageup, pagedown, up, down, left, right, space,
+# f1..f12). A key sequence is several keys separated by spaces. A binding must start with
+# ctrl/alt or a special key: plain characters always type text.
+#
+# Examples:
+#   navigate:
+#     "ctrl+g g": goto_first_cell
+#     "ctrl+g t": next_sheet
+#     "f5": null
+#   edit:
+#     "ctrl+a": cursor_line_start
+#     "ctrl+e": cursor_line_end
+"#,
+    theme = d.theme,
+    undo = d.undo_limit,
+    timeout = d.key_timeout_ms,
+  );
+  s.push_str("#\n# Default bindings:\n");
+  for mode in KeyMode::ALL {
+    let _ = writeln!(s, "#   {}:", mode.name());
+    for (key, action) in mode.defaults() {
+      let _ = writeln!(s, "#     {:<18} {action}", format!("\"{key}\":"));
+    }
+  }
+  s.push_str("keymap:\n  navigate: {}\n  edit: {}\n  menu: {}\n");
+  s
 }
 
 fn load_theme(dir: Option<&Path>, name: &str) -> Result<Theme, String> {
@@ -121,38 +216,46 @@ fn read_yaml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::keymap::{Action, Chord, KeyMode};
+  use crate::keymap::{Action, Chord};
   use ratatui::style::Color;
 
   fn temp_dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("sheet-cfg-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(d.join("themes")).unwrap();
     d
   }
 
   #[test]
   fn no_config_dir_gives_defaults() {
     let s = Settings::load_from(None, false);
-    assert!(s.warnings.is_empty());
+    assert!(s.messages.is_empty());
     assert_eq!(s.undo_limit, 1000);
   }
 
   #[test]
-  fn example_files_load_without_warnings() {
-    let d = temp_dir("examples");
-    fs::write(
-      d.join("config.yaml"),
-      include_str!("../examples/config.yaml"),
-    )
-    .unwrap();
-    fs::write(
-      d.join("themes/dark.yaml"),
-      include_str!("../examples/themes/dark.yaml"),
-    )
-    .unwrap();
+  fn generated_config_is_valid_and_not_overwritten() {
+    let d = temp_dir("gen");
+    assert!(ensure_default_files(&d).unwrap());
+    let text = fs::read_to_string(d.join("config.yaml")).unwrap();
+    assert!(text.contains("\"ctrl+z\":"), "defaults listed:\n{text}");
+    let s = Settings::load_from(Some(&d), false);
+    assert!(s.messages.is_empty(), "{:?}", s.messages);
+    assert_eq!(s.undo_limit, 1000);
+
+    fs::write(d.join("config.yaml"), "undo_limit: 5").unwrap();
+    assert!(!ensure_default_files(&d).unwrap());
+    assert_eq!(Settings::load_from(Some(&d), false).undo_limit, 5);
+    fs::remove_dir_all(&d).unwrap();
+  }
+
+  #[test]
+  fn user_config_with_dark_theme_and_sequence() {
+    let d = temp_dir("dark");
+    ensure_default_files(&d).unwrap();
+    let cfg = "theme: dark\nkeymap:\n  navigate:\n    \"ctrl+g g\": goto_first_cell\n";
+    fs::write(d.join("config.yaml"), cfg).unwrap();
     let s = Settings::load_from(Some(&d), true);
-    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+    assert!(s.messages.is_empty(), "{:?}", s.messages);
     assert!(matches!(s.styles.cell.bg, Some(Color::Rgb(..))));
     let seq = [Chord::parse("ctrl+g").unwrap(), Chord::parse("g").unwrap()];
     assert_eq!(
@@ -163,24 +266,25 @@ mod tests {
   }
 
   #[test]
-  fn broken_files_become_warnings() {
+  fn broken_files_become_messages() {
     let d = temp_dir("broken");
+    fs::create_dir_all(d.join("themes")).unwrap();
     fs::write(d.join("config.yaml"), "undo_limit: lots").unwrap();
     let s = Settings::load_from(Some(&d), false);
-    assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
+    assert_eq!(s.messages.len(), 1, "{:?}", s.messages);
     assert_eq!(s.undo_limit, 1000);
 
     fs::write(d.join("config.yaml"), "theme: nope").unwrap();
     let s = Settings::load_from(Some(&d), false);
-    assert!(s.warnings[0].contains("not found"));
+    assert!(s.messages[0].contains("not found"));
 
     fs::write(d.join("config.yaml"), "theme: bad").unwrap();
     fs::write(d.join("themes/bad.yaml"), "menu: { fg: purple }").unwrap();
     let s = Settings::load_from(Some(&d), false);
-    assert!(s.warnings[0].contains("purple"), "{:?}", s.warnings);
+    assert!(s.messages[0].contains("purple"), "{:?}", s.messages);
 
     fs::write(d.join("config.yaml"), "theme: ../x").unwrap();
-    assert!(Settings::load_from(Some(&d), false).warnings[0].contains("invalid"));
+    assert!(Settings::load_from(Some(&d), false).messages[0].contains("invalid"));
     fs::remove_dir_all(&d).unwrap();
   }
 }

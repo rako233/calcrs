@@ -165,6 +165,12 @@ theme! {
   menu,
   /// Accelerator letter in the menu (e.g. the F of File).
   menu_key,
+  /// Title of the open menu in the menu line.
+  menu_active,
+  /// Selected item in an open menu.
+  menu_selected,
+  /// Menu items that are not available.
+  menu_disabled,
   /// Cell address in the edit line.
   edit_address,
   /// Content in the edit line.
@@ -198,6 +204,12 @@ impl Default for Theme {
       menu: StyleDef::reverse(),
       menu_key: StyleDef {
         underline: true,
+        ..StyleDef::reverse()
+      },
+      menu_active: bold.clone(),
+      menu_selected: bold.clone(),
+      menu_disabled: StyleDef {
+        italic: true,
         ..StyleDef::reverse()
       },
       edit_address: bold,

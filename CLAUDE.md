@@ -49,8 +49,10 @@ From top to bottom:
   - `config`: `config.yaml` -> `Settings` (keymap, styles, undo limit, key timeout, warnings)
   - `keymap`: key parsing (`Chord`), named `Action`s, default bindings, sequence lookup
   - `theme`: theme files -> ratatui styles, truecolor fallback
-- `examples/`: `config.yaml` and `themes/dark.yaml` to copy into the config dir. Tests load them,
-  so they must stay valid.
+  - `menu`: menu bar content (titles, items -> actions, accelerators)
+- `assets/themes/dark.yaml`: dark theme, embedded in the binary and written into a newly
+  generated config dir. Tests load it, so it must stay valid.
+- `dev-config/`: config dir of debug builds (generated, gitignored).
   - `app`: UI state, modes, input; `ui`: rendering
 - Check before committing: `cargo fmt`, `cargo clippy`, `cargo test`.
 
@@ -197,7 +199,18 @@ Opening and saving:
 
 ### Configuration and themes
 
-- Config directory follows XDG: `$XDG_CONFIG_HOME/sheet/` (default `~/.config/sheet/`).
+- Config directory, in order:
+  1. `$SHEET_CONFIG_DIR` if set (any build).
+  2. **Debug builds (during development):** `<project>/dev-config/` (path fixed at compile time
+     from `CARGO_MANIFEST_DIR`, gitignored), so development never touches the user's config.
+  3. **Release builds (for users):** XDG, `$XDG_CONFIG_HOME/sheet/` (default
+     `~/.config/sheet/`).
+- **A standard config is generated at startup** if `config.yaml` does not exist in that
+  directory: `config.yaml` with all settings at their default values, documentation comments and
+  the default key bindings listed as comments (generated from the keymap tables, so they always
+  match the code), plus `themes/dark.yaml`. Existing files are never overwritten. The status line
+  reports "created default config in ...". If the directory cannot be written, the app shows the
+  error and runs with defaults.
 - Main config: `config.yaml` (default theme, undo depth, key mappings, ...).
 - Themes: `themes/<name>.yaml`, selected by name in `config.yaml`.
 - Built-in default theme compiled into the binary, so the app works without any config files.
@@ -206,7 +219,8 @@ Opening and saving:
 - Text attributes: `bold`, `italic`, `underline`, `reverse`.
 - `"#rrggbb"` is converted to the nearest xterm-256 color (6x6x6 cube or gray ramp) unless
   `COLORTERM` is `truecolor` or `24bit`.
-- Theme elements: `menu`, `menu_key`, `edit_address`, `edit_content`, `header`, `header_active`,
+- Theme elements: `menu`, `menu_key`, `menu_active`, `menu_selected`, `menu_disabled`,
+  `edit_address`, `edit_content`, `header`, `header_active`,
   `cell`, `cell_cursor`, `cell_error`, `tabs`, `tab_active`, `status`. Elements missing in a theme
   file use the built-in default. `cell_error` and `cell_cursor` are applied on top of `cell`.
 - The built-in default theme uses only reverse video, bold, underline and basic red, so it works
@@ -227,12 +241,14 @@ No vim-style text editing. There are distinct modes, shown in the status line:
 - **Edit**: ordinary line editing in the edit line (arrows, Home/End, Ctrl+Left/Right word jump,
   Backspace/Delete). `Enter` commits and moves down, `Tab` commits and moves right, `Esc`
   cancels.
-- **Menu**: entered via key combo (e.g. `Alt+F` for File) or `F10`; arrows/letters to choose,
-  `Esc` to leave. (Not implemented yet.)
+- **Menu**: entered via `Alt+<letter>` (`Alt+F` File, `Alt+E` Edit, `Alt+S` Sheet, `Alt+O`
+  Format, `Alt+D` Data) or `F10` (File). Left/Right switch menus (wrapping), Up/Down move between
+  items (skipping separators and disabled items), `Enter` runs the item, a letter runs the item
+  with that underlined accelerator, `Esc`/`F10` close. See "Menu".
 - **Prompt**: one-line input in the status line (file name for Save as / Open). `Enter` accepts,
   `Esc` cancels.
 
-Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`; prompts use the
+Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`; prompts use the
 `edit` map), in `config.yaml`, mapping a key or a **key sequence** to a named action. User entries
 are applied on top of the defaults; mapping a key to `null` or `none` removes a binding.
 
@@ -262,17 +278,37 @@ keymap:
 All actions are named, and menus, key bindings and any later command line call the same action
 layer. Current actions:
 
-- Navigate: `quit`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`, `next_sheet`,
-  `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`, `page_down`,
-  `goto_row_start`, `goto_first_cell`, `edit_cell`, `clear_cell`.
+- Navigate: `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
+  `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
+  `page_down`, `goto_row_start`, `goto_first_cell`, `edit_cell`, `clear_cell`, `menu` (opens
+  File), `menu_file`, `menu_edit`, `menu_sheet`, `menu_format`, `menu_data`.
+- Menu: `menu_left`, `menu_right`, `menu_up`, `menu_down`, `menu_select`, `menu_close`.
 - Edit: `commit_down`, `commit_right`, `cancel`, `cursor_left/right`, `cursor_word_left/right`,
   `cursor_line_start/end`, `delete_back`, `delete_forward`.
 
-Default bindings: Navigate: `ctrl+q` quit, `ctrl+s` save, `f12` save as, `ctrl+o` open, `ctrl+z` /
+Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f12` save as, `ctrl+o` open, `ctrl+z` /
 `ctrl+y` undo/redo, `shift+f11` new sheet, `ctrl+pageup/pagedown` switch sheet, arrows, `tab` /
 `backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell,
-`enter`/`f2` edit, `delete` clear. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
+`enter`/`f2` edit, `delete` clear, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
+select, `esc`/`f10` close. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`.
+
+### Menu
+
+- Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Edit
+  cell, Clear cell, Go to first cell), **Sheet** (New sheet, Next sheet, Previous sheet),
+  **Format** (Bold, Italic, Underline), **Data** (Sort ascending, Sort descending). Format and
+  Data items are shown disabled until implemented.
+- Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
+  confirmation like `Open`/`Quit` when there are unsaved changes.
+- `&` in a label marks the accelerator letter (underlined). Accelerators are unique per menu and
+  the `alt+` defaults match the title accelerators (checked by tests).
+- The drop-down opens under its title, over the edit line and table, with a border; each item
+  shows its current key binding right aligned. Separators join the border (`├──┤`).
+- Rendering note: highlights (`menu_active`, `menu_selected`) replace the bar/menu style rather
+  than being layered on it, so a reversed bar does not stay reversed under the highlight.
+- Known terminal limitation: `Esc` immediately followed by an `Alt+` key can arrive as one
+  `Alt+Esc` sequence.
 
 ### Undo / Redo
 
