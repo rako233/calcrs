@@ -230,7 +230,7 @@ Opening and saving:
 - The built-in default theme uses only reverse video, bold, underline and basic red, so it works
   on any terminal.
 - `config.yaml` keys: `theme` (default `default`), `undo_limit` (1000), `key_timeout_ms` (1000),
-  `keymap`. All optional.
+  `leader` (`ctrl+space`), `keymap`. All optional.
 - Loading config never stops the app: an invalid `config.yaml`, a missing or invalid theme, or bad
   key bindings are reported in the status line at startup, and defaults are used for the broken
   part. Theme names must not contain `/`, `\` or start with `.`.
@@ -270,6 +270,18 @@ keymap:
   `backtab`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`,
   `left`, `right`, `space`, `f1`..`f12`). Case-insensitive; a sequence is keys separated by
   spaces.
+- **Leader key** (like vim's `<Leader>`): `leader:` in `config.yaml` (default `ctrl+space`);
+  `<leader>` in a binding stands for it (`"<leader> b": toggle_bold`). Purpose: app-specific
+  commands live under the leader, so they do not collide with terminal, tmux (user's prefix is
+  `Ctrl+A`) or window manager shortcuts. The leader must itself be ctrl/alt or a special key; an
+  invalid leader gives a warning and the default is used. Changing the leader moves all
+  `<leader>` bindings, defaults included.
+- **Which-key help:** while a sequence is pending, the status line shows the typed keys and every
+  possible next key with its action (`Ctrl+Space … b bold  i italic  s …`); `…` marks a group
+  with more keys.
+- **Policy for defaults:** only widely known shortcuts are bound directly (`ctrl+s/o/n/q/z/y/b/u`,
+  arrows, F-keys, `alt+<menu letter>`); everything else goes under the leader. No `alt+` defaults
+  besides the menus (window managers often take `alt` combos).
 - **A binding must start with ctrl/alt or a special key.** Plain characters always type text (in
   Navigate mode they start editing), so they can neither be bound nor start a sequence. `g g` is
   therefore not allowed; use e.g. `ctrl+g g`.
@@ -293,8 +305,10 @@ layer. Current actions:
 Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f12` save as, `ctrl+o` open, `ctrl+z` /
 `ctrl+y` undo/redo, `shift+f11` new sheet, `ctrl+pageup/pagedown` switch sheet, arrows, `tab` /
 `backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell,
-`enter`/`f2` edit, `delete` clear, `ctrl+b` bold, `alt+i` italic, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
-select, `esc`/`f10` close. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
+`enter`/`f2` edit, `delete` clear, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
+select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
+format, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+sheet. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`.
 
 ### Cell formatting
@@ -306,9 +320,9 @@ select, `esc`/`f10` close. Edit: `enter` / `tab` commit down/right, `esc` cancel
   undoable `Op::SetFormat`. (Ranges/selection come later; then these apply to the selection.)
 - Rendering: the format's attributes are added on top of the theme's `cell` style (and below
   error/cursor highlighting).
-- Italic defaults to `Alt+I` because `Ctrl+I` is the same byte as `Tab` in most terminals. It can
-  be rebound in `config.yaml`. `Ctrl+B` is free here: the user's tmux prefix is `Ctrl+A`, so
-  default bindings and config examples must not use `Ctrl+A`.
+- Italic is `<leader> i` (no direct default: `Ctrl+I` is the same byte as `Tab` in most
+  terminals, and `alt+` combos collide with window managers). `Ctrl+B` is free here: the user's
+  tmux prefix is `Ctrl+A`, so default bindings and config examples must not use `Ctrl+A`.
 
 ### Menu
 

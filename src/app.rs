@@ -227,9 +227,27 @@ impl App {
     self.book.raw(self.active_sheet, self.cursor)
   }
 
-  /// Keys typed so far of an unfinished sequence, for display.
-  pub fn pending_keys(&self) -> Option<String> {
-    (!self.pending.is_empty()).then(|| sequence_to_string(&self.pending))
+  /// Keys typed so far of an unfinished sequence and what can follow, for the status line:
+  /// `Ctrl+Space … b bold  i italic  s …`.
+  pub fn pending_help(&self) -> Option<String> {
+    if self.pending.is_empty() {
+      return None;
+    }
+    let next: Vec<String> = self
+      .keymap
+      .continuations(self.mode.key_mode(), &self.pending)
+      .iter()
+      .map(|c| match (c.action, c.more) {
+        (Some(a), true) => format!("{} {}/…", c.key, a.label()),
+        (Some(a), false) => format!("{} {}", c.key, a.label()),
+        (None, _) => format!("{} …", c.key),
+      })
+      .collect();
+    Some(format!(
+      "{} … {}",
+      sequence_to_string(&self.pending),
+      next.join("  ")
+    ))
   }
 
   /// Key hint for the status line, using the current bindings.
@@ -704,7 +722,7 @@ mod tests {
       navigate: nav,
       ..Default::default()
     };
-    let (keymap, w) = Keymap::new(&cfg);
+    let (keymap, w) = Keymap::new(&cfg, crate::keymap::DEFAULT_LEADER);
     assert!(w.is_empty());
     let mut app = App::new(Settings {
       keymap,
@@ -712,7 +730,12 @@ mod tests {
     });
 
     press(&mut app, "down right ctrl+g");
-    assert_eq!(app.pending_keys().as_deref(), Some("Ctrl+G"));
+    assert!(
+      app
+        .pending_help()
+        .unwrap()
+        .starts_with("Ctrl+G … g first cell")
+    );
     assert!(app.timeout().is_some());
     press(&mut app, "g");
     assert_eq!(
@@ -800,7 +823,7 @@ mod tests {
   fn formatting_toggles_undo_and_survives_clear() {
     let mut app = app();
     type_str(&mut app, "x");
-    press(&mut app, "up ctrl+b alt+i");
+    press(&mut app, "up ctrl+b ctrl+space i");
     let f = app.book.format(0, app.cursor);
     assert!(f.bold && f.italic && !f.underline);
     press(&mut app, "ctrl+b");
@@ -820,6 +843,23 @@ mod tests {
     press(&mut app, "alt+o");
     app.handle_key(Chord::parse("c").unwrap());
     assert!(app.book.format(0, app.cursor).is_default());
+  }
+
+  #[test]
+  fn leader_shows_help_and_runs_groups() {
+    let mut app = app();
+    press(&mut app, "ctrl+space");
+    let help = app.pending_help().unwrap();
+    assert!(help.starts_with("Ctrl+Space … "), "{help}");
+    assert!(help.contains("b bold") && help.contains("s …"), "{help}");
+    press(&mut app, "s");
+    assert!(app.pending_help().unwrap().contains("n new sheet"));
+    press(&mut app, "n");
+    assert_eq!(app.book.sheets.len(), 2);
+    assert!(app.pending_help().is_none());
+    // A plain letter after the leader does not start editing.
+    press(&mut app, "ctrl+space z");
+    assert_eq!(app.mode, Mode::Navigate);
   }
 
   #[test]

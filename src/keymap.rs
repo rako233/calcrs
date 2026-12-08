@@ -129,10 +129,27 @@ impl fmt::Display for Chord {
   }
 }
 
+/// Default leader key. It must not be a plain character (those type text).
+pub const DEFAULT_LEADER: &str = "ctrl+space";
+
+/// Placeholder for the leader key in bindings, like vim's `<Leader>`.
+pub const LEADER_TOKEN: &str = "<leader>";
+
+/// Parse a key sequence like `ctrl+g g` (no `<leader>` allowed).
+#[cfg(test)]
 pub fn parse_sequence(s: &str) -> Result<Vec<Chord>, String> {
+  parse_sequence_with(s, None)
+}
+
+/// Parse a key sequence; `<leader>` (case-insensitive) stands for `leader`.
+pub fn parse_sequence_with(s: &str, leader: Option<Chord>) -> Result<Vec<Chord>, String> {
   let seq = s
     .split_whitespace()
-    .map(Chord::parse)
+    .map(|k| match leader {
+      Some(l) if k.eq_ignore_ascii_case(LEADER_TOKEN) => Ok(l),
+      None if k.eq_ignore_ascii_case(LEADER_TOKEN) => Err("<leader> is not available here".into()),
+      _ => Chord::parse(k),
+    })
     .collect::<Result<Vec<_>, _>>()?;
   if seq.is_empty() {
     return Err("empty key".into());
@@ -266,6 +283,16 @@ actions! {
 }
 
 impl Action {
+  /// Short human label for help texts: `toggle_bold` -> `bold`, `goto_first_cell` -> `first cell`.
+  pub fn label(self) -> String {
+    let n = self.name();
+    let n = n
+      .strip_prefix("toggle_")
+      .or_else(|| n.strip_prefix("goto_"))
+      .unwrap_or(n);
+    n.replace('_', " ")
+  }
+
   pub fn name(self) -> &'static str {
     ACTIONS
       .iter()
@@ -300,8 +327,19 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("f2", "edit_cell"),
   ("delete", "clear_cell"),
   ("ctrl+b", "toggle_bold"),
-  ("alt+i", "toggle_italic"),
   ("ctrl+u", "toggle_underline"),
+  // Leader bindings: app-specific commands, away from terminal/tmux/window manager keys.
+  ("<leader> b", "toggle_bold"),
+  ("<leader> i", "toggle_italic"),
+  ("<leader> u", "toggle_underline"),
+  ("<leader> x", "clear_format"),
+  ("<leader> w", "save"),
+  ("<leader> q", "quit"),
+  ("<leader> g", "goto_first_cell"),
+  ("<leader> m", "menu"),
+  ("<leader> s n", "new_sheet"),
+  ("<leader> s l", "next_sheet"),
+  ("<leader> s h", "prev_sheet"),
   ("f10", "menu"),
   ("alt+f", "menu_file"),
   ("alt+e", "menu_edit"),
@@ -348,16 +386,40 @@ pub struct Keymap {
   maps: HashMap<KeyMode, HashMap<Vec<Chord>, Action>>,
 }
 
+/// A possible next key after a pending prefix (for the status line help).
+#[derive(Debug, PartialEq)]
+pub struct Continuation {
+  pub key: Chord,
+  /// Action bound to prefix + key, if any.
+  pub action: Option<Action>,
+  /// More keys can follow prefix + key.
+  pub more: bool,
+}
+
 impl Default for Keymap {
   fn default() -> Self {
-    Self::new(&KeymapConfig::default()).0
+    Self::new(&KeymapConfig::default(), DEFAULT_LEADER).0
   }
 }
 
 impl Keymap {
   /// Defaults plus user overrides. Invalid entries are skipped and reported as warnings.
-  pub fn new(user: &KeymapConfig) -> (Self, Vec<String>) {
+  /// `leader` replaces `<leader>` in all bindings; an invalid leader falls back to the default.
+  pub fn new(user: &KeymapConfig, leader: &str) -> (Self, Vec<String>) {
     let mut warnings = Vec::new();
+    let leader = match Chord::parse(leader) {
+      Ok(c) if !c.is_printable() => c,
+      Ok(_) => {
+        warnings.push(format!(
+          "leader '{leader}' is a plain character; using {DEFAULT_LEADER}"
+        ));
+        Chord::parse(DEFAULT_LEADER).expect("valid default")
+      }
+      Err(e) => {
+        warnings.push(format!("leader: {e}; using {DEFAULT_LEADER}"));
+        Chord::parse(DEFAULT_LEADER).expect("valid default")
+      }
+    };
     let mut maps = HashMap::new();
     for mode in KeyMode::ALL {
       let mut map = HashMap::new();
@@ -367,7 +429,7 @@ impl Keymap {
         .map(|(k, a)| (k.to_string(), Some(a.to_string())));
       let user = user.get(mode).iter().map(|(k, a)| (k.clone(), a.clone()));
       for (key, action) in defaults.chain(user) {
-        match bind(mode, &key, action.as_deref()) {
+        match bind(mode, &key, action.as_deref(), leader) {
           Ok((seq, Some(a))) => {
             map.insert(seq, a);
           }
@@ -380,6 +442,31 @@ impl Keymap {
       maps.insert(mode, map);
     }
     (Self { maps }, warnings)
+  }
+
+  /// Keys that can follow `prefix`, sorted for display.
+  pub fn continuations(&self, mode: KeyMode, prefix: &[Chord]) -> Vec<Continuation> {
+    let map = self.map(mode);
+    let mut next: Vec<Chord> = map
+      .keys()
+      .filter(|k| k.len() > prefix.len() && k.starts_with(prefix))
+      .map(|k| k[prefix.len()])
+      .collect();
+    next.sort_by_key(|c| c.to_string());
+    next.dedup();
+    next
+      .into_iter()
+      .map(|key| {
+        let mut seq = prefix.to_vec();
+        seq.push(key);
+        let m = self.lookup(mode, &seq);
+        Continuation {
+          key,
+          action: m.exact,
+          more: m.longer,
+        }
+      })
+      .collect()
   }
 
   fn map(&self, mode: KeyMode) -> &HashMap<Vec<Chord>, Action> {
@@ -413,8 +500,9 @@ fn bind(
   mode: KeyMode,
   key: &str,
   action: Option<&str>,
+  leader: Chord,
 ) -> Result<(Vec<Chord>, Option<Action>), String> {
-  let seq = parse_sequence(key)?;
+  let seq = parse_sequence_with(key, Some(leader))?;
   // Plain characters type text; they cannot be bound or start a sequence.
   if seq[0].is_printable() {
     return Err(format!(
@@ -491,10 +579,13 @@ mod tests {
       ("f5".to_string(), Some("none".to_string())),
     ]
     .into();
-    let (km, warnings) = Keymap::new(&KeymapConfig {
-      navigate: user,
-      ..Default::default()
-    });
+    let (km, warnings) = Keymap::new(
+      &KeymapConfig {
+        navigate: user,
+        ..Default::default()
+      },
+      DEFAULT_LEADER,
+    );
     assert!(warnings.is_empty(), "{warnings:?}");
     let nav = KeyMode::Navigate;
     assert_eq!(
@@ -517,6 +608,51 @@ mod tests {
   }
 
   #[test]
+  fn leader_bindings() {
+    let user: BTreeMap<_, _> = [("<Leader> t".to_string(), Some("next_sheet".to_string()))].into();
+    let cfg = KeymapConfig {
+      navigate: user,
+      ..Default::default()
+    };
+    let (km, w) = Keymap::new(&cfg, "f9");
+    assert!(w.is_empty(), "{w:?}");
+    let nav = KeyMode::Navigate;
+    assert_eq!(
+      km.lookup(nav, &[c("f9"), c("t")]).exact,
+      Some(Action::NextSheet)
+    );
+    assert_eq!(
+      km.lookup(nav, &[c("f9"), c("b")]).exact,
+      Some(Action::ToggleBold),
+      "defaults follow"
+    );
+    assert_eq!(km.lookup(nav, &[c("ctrl+space"), c("b")]).exact, None);
+    let next = km.continuations(nav, &[c("f9")]);
+    let s = next.iter().find(|n| n.key == c("s")).unwrap();
+    assert!(s.more && s.action.is_none(), "s is a group");
+    assert!(
+      next
+        .iter()
+        .any(|n| n.key == c("b") && n.action == Some(Action::ToggleBold))
+    );
+    assert_eq!(Action::ToggleBold.label(), "bold");
+    assert_eq!(Action::FirstCell.label(), "first cell");
+  }
+
+  #[test]
+  fn invalid_leader_falls_back() {
+    for bad in ["x", "hyper+x"] {
+      let (km, w) = Keymap::new(&KeymapConfig::default(), bad);
+      assert_eq!(w.len(), 1, "{bad}: {w:?}");
+      let seq = [c("ctrl+space"), c("b")];
+      assert_eq!(
+        km.lookup(KeyMode::Navigate, &seq).exact,
+        Some(Action::ToggleBold)
+      );
+    }
+  }
+
+  #[test]
   fn invalid_bindings_are_warnings() {
     let user: BTreeMap<_, _> = [
       ("g g".to_string(), Some("goto_first_cell".to_string())),
@@ -525,10 +661,13 @@ mod tests {
       ("ctrl+".to_string(), Some("save".to_string())),
     ]
     .into();
-    let (km, warnings) = Keymap::new(&KeymapConfig {
-      navigate: user,
-      ..Default::default()
-    });
+    let (km, warnings) = Keymap::new(
+      &KeymapConfig {
+        navigate: user,
+        ..Default::default()
+      },
+      DEFAULT_LEADER,
+    );
     assert_eq!(warnings.len(), 4, "{warnings:?}");
     // Defaults still work.
     assert_eq!(

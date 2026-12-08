@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::keymap::{KeyMode, Keymap, KeymapConfig};
+use crate::keymap::{DEFAULT_LEADER, KeyMode, Keymap, KeymapConfig};
 use crate::theme::{Styles, Theme, truecolor_supported};
 
 /// Example theme written next to a generated config.
@@ -26,6 +26,8 @@ pub struct Config {
   pub undo_limit: usize,
   /// How long to wait for the next key of a key sequence.
   pub key_timeout_ms: u64,
+  /// Key that `<leader>` stands for in key bindings.
+  pub leader: String,
   pub keymap: KeymapConfig,
 }
 
@@ -35,6 +37,7 @@ impl Default for Config {
       theme: "default".into(),
       undo_limit: 1000,
       key_timeout_ms: 1000,
+      leader: DEFAULT_LEADER.into(),
       keymap: KeymapConfig::default(),
     }
   }
@@ -111,7 +114,7 @@ impl Settings {
   }
 
   fn from_config(config: Config, dir: Option<&Path>, truecolor: bool) -> Self {
-    let (keymap, mut messages) = Keymap::new(&config.keymap);
+    let (keymap, mut messages) = Keymap::new(&config.keymap, &config.leader);
     let theme = match load_theme(dir, &config.theme) {
       Ok(t) => t,
       Err(e) => {
@@ -164,6 +167,11 @@ undo_limit: {undo}
 # Milliseconds to wait for the next key of a key sequence.
 key_timeout_ms: {timeout}
 
+# Leader key, like in vim: "<leader>" in key bindings stands for this key. App commands live
+# under the leader to avoid collisions with terminal, tmux and window manager shortcuts. After
+# pressing it, the status line shows which keys can follow. Must be ctrl/alt or a special key.
+leader: "{leader}"
+
 # Key bindings per mode (navigate, edit, menu). Entries here are added to the defaults below;
 # map a key to null to remove a default binding.
 #
@@ -174,8 +182,8 @@ key_timeout_ms: {timeout}
 #
 # Examples:
 #   navigate:
+#     "<leader> t": next_sheet
 #     "ctrl+g g": goto_first_cell
-#     "ctrl+g t": next_sheet
 #     "f5": null
 #   edit:
 #     "ctrl+e": cursor_line_end
@@ -183,6 +191,7 @@ key_timeout_ms: {timeout}
     theme = d.theme,
     undo = d.undo_limit,
     timeout = d.key_timeout_ms,
+    leader = d.leader,
   );
   s.push_str("#\n# Default bindings:\n");
   for mode in KeyMode::ALL {
