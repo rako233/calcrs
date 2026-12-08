@@ -1,0 +1,209 @@
+# CLAUDE.md
+
+The purpose of this file is to define for spreadsheet app for a terminal on linux. 
+
+## What is it
+The app shall become a spreadsheet calculation, written in rust for a terminal. 
+
+## Capabilities
+
+- The app has a menu on the top for file operations, edit, formating, data manipulation. 
+- Menu operations can be activated with a key combo
+- A ENTER on a field starts the edit mode. The content can be edited in a line above the table like
+  in common spreadsheets.
+- The app offers themes. Some terminals supporting 24 bit color. A theme is stored in a config
+directory
+- The app supports underlining, italic and bold. 
+- Undo and redo are core features (see "Undo / Redo").
+- A workbook contains multiple sheets (see "Multiple sheets").
+
+## Layout
+
+The layout should be orientated on common spreadsheets. A menu line, a line for edit cell content and the table. 
+
+From top to bottom:
+
+1. Menu line (File, Edit, Format, Data, ...)
+2. Edit line: address of the current cell (e.g. `B7`) followed by its raw content (formula source,
+   not the computed value)
+3. Table with column headers (`A`, `B`, ... `Z`, `AA`, ...) and row numbers (`1`, `2`, ...)
+4. Sheet tab line (one tab per sheet, active sheet highlighted)
+5. Status line: current mode, file name, modified marker, short messages/errors
+
+## Decisions
+
+### Project setup
+
+- Cargo binary crate `sheet`, Rust edition 2024.
+- Crates: `ratatui` (use its `ratatui::crossterm` re-export, no separate `crossterm` dependency, to
+  avoid version mismatches), `serde` + `serde_norway` (YAML), `anyhow` (errors at the app level),
+  `dirs` (XDG config directory).
+- Formatting: `rustfmt.toml` with 2-space indent and max width 100 (matches the modeline).
+- Modules: `address` (cell addresses), `app` (state, modes, input), `ui` (rendering).
+- Check before committing: `cargo fmt`, `cargo clippy`, `cargo test`.
+
+### TUI library
+
+- `ratatui` for rendering, `crossterm` as backend (keyboard input, colors, 24 bit color support).
+- Fall back to the nearest 256/16 color when the terminal does not support truecolor
+  (detect via `COLORTERM=truecolor|24bit`).
+
+### Addressing
+
+- Cells are addressed as `<COL><ROW>`: column letters followed by row number, e.g. `A1`, `C12`,
+  `AA100`. Columns are base-26 letters (`A`..`Z`, `AA`..`ZZ`, `AAA`...), rows start at 1.
+- Ranges: `A1:C5`.
+- Absolute references with `$`: `$A$1`, `A$1`, `$A1` (matters when copying formulas).
+- References to other sheets: `Sheet2!A1`, `'My Sheet'!A1:B3` (quotes when the name contains
+  spaces or special characters).
+
+### Formulas
+
+A cell content starting with `=` is a formula, everything else is a literal (number, text,
+boolean). A leading `'` forces text (`'=abc` is the text `=abc`).
+
+Mechanism:
+
+1. **Parse**: hand-written tokenizer + Pratt (precedence climbing) parser into an AST. No parser
+   generator dependency. The formula source text is what is stored and shown in the edit line.
+2. **Dependency graph**: when a formula is set, extract all referenced cells/ranges and update a
+   graph of "cell X depends on Y" (and the reverse edges for "who must recompute when Y changes").
+3. **Recalculation**: on change, recompute only the dirty cell and its transitive dependents in
+   topological order.
+4. **Cycle detection**: cells in a cycle get the error `#CIRC!`; the app keeps running.
+5. **Errors are values**: errors propagate through formulas like values.
+   `#DIV/0!`, `#VALUE!` (wrong type), `#REF!` (invalid reference), `#NAME?` (unknown function),
+   `#CIRC!` (circular reference), `#PARSE!` (syntax error).
+
+Value types: Number (f64), Text, Boolean, Empty, Error.
+
+Operators (lowest to highest precedence):
+
+| Precedence | Operators                     |
+|------------|-------------------------------|
+| 1          | `=` `<>` `<` `<=` `>` `>=`    |
+| 2          | `&` (text concatenation)      |
+| 3          | `+` `-`                       |
+| 4          | `*` `/`                       |
+| 5          | `^` (power, right associative)|
+| 6          | unary `-` `+`                 |
+| 7          | postfix `%`                   |
+
+Basic function set (first version), names case-insensitive:
+
+- Math: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ABS`, `ROUND`, `INT`, `MOD`, `SQRT`, `POWER`
+- Logic: `IF`, `AND`, `OR`, `NOT`
+- Text: `CONCAT`, `LEN`, `UPPER`, `LOWER`, `TRIM`, `LEFT`, `RIGHT`, `MID`
+
+Functions are registered in a table (name -> arity + implementation), so new functions can be
+added without touching the parser.
+
+### File format
+
+The workbook file is **YAML**, extension `.sheet.yaml`. Reasons: textual, human readable,
+diff-friendly in git, and the same format as config and themes.
+
+Rules that keep it robust and extendable:
+
+- Top-level `format_version` (integer). The loader rejects unknown major versions with a clear
+  error and migrates older versions.
+- Typed schema via `serde` structs; unknown fields are ignored on load (forward compatibility),
+  so new features add optional fields instead of changing existing ones.
+- Cells are stored **sparse** (only non-empty cells), keyed by address.
+- Cell content is always stored as a quoted string, exactly as typed by the user (`"=SUM(A1:A3)"`,
+  `"42"`, `"'007"`). This avoids YAML type guessing (`no` -> false, `1.10` -> 1.1, etc.).
+- Computed values are not stored; they are recomputed on load.
+- Styles are stored as named styles referenced by cells, to avoid repeating attributes.
+- Saving writes to a temp file in the same directory and renames it (atomic save, no corrupt file
+  on crash).
+
+Example:
+
+```yaml
+format_version: 1
+styles:
+  header: { bold: true, underline: true }
+  money:  { italic: false, number_format: "0.00" }
+sheets:
+  - name: Budget
+    column_widths: { A: 20, B: 12 }
+    cells:
+      A1: { value: "Item", style: header }
+      B1: { value: "Cost", style: header }
+      A2: { value: "Rent" }
+      B2: { value: "1200", style: money }
+      B3: { value: "=SUM(B2:B2)", style: money }
+  - name: Notes
+    cells: {}
+```
+
+YAML crate: `serde_norway` (maintained drop-in fork of the unmaintained `serde_yaml`).
+
+### Configuration and themes
+
+- Config directory follows XDG: `$XDG_CONFIG_HOME/sheet/` (default `~/.config/sheet/`).
+- Main config: `config.yaml` (default theme, undo depth, key mappings, ...).
+- Themes: `themes/<name>.yaml`, selected by name in `config.yaml`.
+- Built-in default theme compiled into the binary, so the app works without any config files.
+- Colors in themes: `"#rrggbb"`, a 256-color index, or a named ANSI color.
+- Text attributes: `bold`, `italic`, `underline`.
+
+### Modes and key bindings
+
+No vim-style text editing. There are distinct modes, shown in the status line:
+
+- **Navigate** (default): move the cursor between cells, select ranges, trigger commands.
+  `Enter` switches to Edit mode for the current cell. Typing a printable character starts Edit
+  mode with that character replacing the content (like common spreadsheets).
+- **Edit**: ordinary line editing in the edit line (arrows, Home/End, Ctrl+Left/Right word jump,
+  Backspace/Delete). `Enter` commits and moves down, `Tab` commits and moves right, `Esc`
+  cancels.
+- **Menu**: entered via key combo (e.g. `Alt+F` for File) or `F10`; arrows/letters to choose,
+  `Esc` to leave.
+
+Key bindings are configurable like vim mappings: per mode, in `config.yaml`, mapping a key or a
+**key sequence** to a named action. Sequences have a timeout (configurable).
+
+```yaml
+keymap:
+  navigate:
+    "ctrl+z": undo
+    "ctrl+y": redo
+    "g g": goto_first_cell
+    "ctrl+pagedown": next_sheet
+  edit:
+    "ctrl+a": cursor_line_start
+```
+
+All actions are named (`undo`, `move_left`, `insert_row_above`, ...), and menus, key bindings and
+any later command line call the same action layer.
+
+### Undo / Redo
+
+- Command pattern: every change to the workbook is an operation that can be applied and
+  reverted (set cell, set style, insert/delete row/column, add/rename/delete sheet, ...).
+- Operations that belong together (e.g. paste of a range, delete row) are grouped into one undo
+  step.
+- Linear history: a new change after undo clears the redo stack.
+- History depth configurable in `config.yaml` (default 1000 steps).
+- Default keys: `Ctrl+Z` undo, `Ctrl+Y` redo.
+- Cursor position is restored on undo/redo to the location of the change.
+
+### Multiple sheets
+
+- A workbook contains one or more sheets, each with a unique name.
+- Sheet tabs are shown in the tab line below the table.
+- Actions: add, rename, delete, move, switch (`Ctrl+PageUp`/`Ctrl+PageDown` by default).
+- Formulas can reference other sheets (`Sheet2!A1`). Renaming a sheet updates references;
+  deleting a referenced sheet turns those references into `#REF!`.
+
+## Rules for the LLM
+
+- All decisions are stored into CLAUDE.md
+- CLAUDE.md is the source of truth 
+
+
+
+## Modeline For Vi
+
+vim: tw=100 cc=+0 ts=2 et dy=uhex wrap
