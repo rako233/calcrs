@@ -1,10 +1,9 @@
 //! Application state and input handling.
 
-use std::collections::HashMap;
-
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::address::CellAddr;
+use crate::workbook::Workbook;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -19,13 +18,6 @@ impl Mode {
       Mode::Edit => "EDIT",
     }
   }
-}
-
-#[derive(Debug, Default)]
-pub struct Sheet {
-  pub name: String,
-  /// Raw cell content exactly as typed by the user, sparse.
-  pub cells: HashMap<CellAddr, String>,
 }
 
 /// Line editor state for the edit line. Cursor is a char index.
@@ -68,7 +60,7 @@ impl EditLine {
 }
 
 pub struct App {
-  pub sheets: Vec<Sheet>,
+  pub book: Workbook,
   pub active_sheet: usize,
   pub cursor: CellAddr,
   /// Top-left visible cell, adjusted by the UI to keep the cursor visible.
@@ -81,10 +73,7 @@ pub struct App {
 impl App {
   pub fn new() -> Self {
     Self {
-      sheets: vec![Sheet {
-        name: "Sheet1".into(),
-        ..Default::default()
-      }],
+      book: Workbook::new(),
       active_sheet: 0,
       cursor: CellAddr::new(0, 0),
       scroll: CellAddr::new(0, 0),
@@ -94,21 +83,8 @@ impl App {
     }
   }
 
-  pub fn sheet(&self) -> &Sheet {
-    &self.sheets[self.active_sheet]
-  }
-
-  fn sheet_mut(&mut self) -> &mut Sheet {
-    &mut self.sheets[self.active_sheet]
-  }
-
   pub fn current_raw(&self) -> &str {
-    self
-      .sheet()
-      .cells
-      .get(&self.cursor)
-      .map(String::as_str)
-      .unwrap_or("")
+    self.book.raw(self.active_sheet, self.cursor)
   }
 
   pub fn handle_key(&mut self, key: KeyEvent) {
@@ -134,8 +110,7 @@ impl App {
         self.mode = Mode::Edit;
       }
       KeyCode::Delete => {
-        let addr = self.cursor;
-        self.sheet_mut().cells.remove(&addr);
+        self.book.set_cell(self.active_sheet, self.cursor, "");
       }
       KeyCode::Char(c) if !ctrl => {
         // Typing starts editing and replaces the content (like common spreadsheets).
@@ -163,13 +138,7 @@ impl App {
 
   fn commit_edit(&mut self) {
     let text = self.edit.as_string();
-    let addr = self.cursor;
-    let cells = &mut self.sheet_mut().cells;
-    if text.is_empty() {
-      cells.remove(&addr);
-    } else {
-      cells.insert(addr, text);
-    }
+    self.book.set_cell(self.active_sheet, self.cursor, &text);
     self.mode = Mode::Navigate;
   }
 

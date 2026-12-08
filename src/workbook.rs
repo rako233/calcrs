@@ -1,0 +1,518 @@
+//! Workbook model: sheets, cells, dependency graph and recalculation.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use crate::address::CellAddr;
+use crate::formula::{self, Ctx, Expr, Lookup, ParseError};
+use crate::value::{ErrorKind, Value};
+
+/// Stable sheet identity; survives renames and reordering.
+pub type SheetId = u32;
+/// Global cell identity.
+type Key = (SheetId, CellAddr);
+
+#[derive(Debug)]
+pub struct Cell {
+  /// Content exactly as typed by the user.
+  pub raw: String,
+  /// `Some` if `raw` starts with `=`.
+  formula: Option<Result<Expr, ParseError>>,
+  /// Literal value or last computed formula result.
+  pub value: Value,
+}
+
+#[derive(Debug)]
+pub struct Sheet {
+  pub id: SheetId,
+  pub name: String,
+  pub cells: HashMap<CellAddr, Cell>,
+}
+
+pub struct Workbook {
+  pub sheets: Vec<Sheet>,
+  next_id: SheetId,
+  deps: Deps,
+}
+
+static EMPTY: Value = Value::Empty;
+
+impl Workbook {
+  pub fn new() -> Self {
+    let mut wb = Self {
+      sheets: Vec::new(),
+      next_id: 0,
+      deps: Deps::default(),
+    };
+    wb.add_sheet("Sheet1");
+    wb
+  }
+
+  /// Appends a sheet and returns its index.
+  pub fn add_sheet(&mut self, name: &str) -> usize {
+    let id = self.next_id;
+    self.next_id += 1;
+    self.sheets.push(Sheet {
+      id,
+      name: name.to_string(),
+      cells: HashMap::new(),
+    });
+    // References to this name may have been dangling until now.
+    self.rebuild();
+    self.sheets.len() - 1
+  }
+
+  pub fn raw(&self, sheet: usize, addr: CellAddr) -> &str {
+    self.sheets[sheet]
+      .cells
+      .get(&addr)
+      .map_or("", |c| c.raw.as_str())
+  }
+
+  pub fn value(&self, sheet: usize, addr: CellAddr) -> &Value {
+    self.sheets[sheet]
+      .cells
+      .get(&addr)
+      .map_or(&EMPTY, |c| &c.value)
+  }
+
+  /// Sets the raw content of a cell (empty string clears it), recalculates dependents and
+  /// returns the previous raw content.
+  pub fn set_cell(&mut self, sheet: usize, addr: CellAddr, raw: &str) -> String {
+    let id = self.sheets[sheet].id;
+    let key = (id, addr);
+    let old = if raw.is_empty() {
+      self.deps.set(key, Vec::new());
+      self.sheets[sheet].cells.remove(&addr)
+    } else {
+      let cell = match raw.strip_prefix('=') {
+        Some(src) => {
+          let parsed = formula::parse(src);
+          let precs = parsed
+            .as_ref()
+            .map(|e| self.precedents(id, e))
+            .unwrap_or_default();
+          self.deps.set(key, precs);
+          Cell {
+            raw: raw.to_string(),
+            formula: Some(parsed),
+            value: Value::Empty,
+          }
+        }
+        None => {
+          self.deps.set(key, Vec::new());
+          Cell {
+            raw: raw.to_string(),
+            formula: None,
+            value: Value::from_literal(raw),
+          }
+        }
+      };
+      self.sheets[sheet].cells.insert(addr, cell)
+    };
+    self.recalc_from(key);
+    old.map(|c| c.raw).unwrap_or_default()
+  }
+
+  /// Rebuild the dependency graph and recalculate every formula (after load, sheet add/rename).
+  pub fn rebuild(&mut self) {
+    let mut deps = Deps::default();
+    let mut all = HashSet::new();
+    for s in &self.sheets {
+      for (addr, cell) in &s.cells {
+        if let Some(Ok(e)) = &cell.formula {
+          deps.set((s.id, *addr), self.precedents(s.id, e));
+        }
+        if cell.formula.is_some() {
+          all.insert((s.id, *addr));
+        }
+      }
+    }
+    self.deps = deps;
+    self.evaluate(all);
+  }
+
+  fn sheet_by_id(&self, id: SheetId) -> Option<&Sheet> {
+    self.sheets.iter().find(|s| s.id == id)
+  }
+
+  fn cell(&self, (id, addr): Key) -> Option<&Cell> {
+    self.sheet_by_id(id)?.cells.get(&addr)
+  }
+
+  /// Cells and ranges an expression reads. References to unknown sheets are skipped
+  /// (they evaluate to `#REF!`).
+  fn precedents(&self, own: SheetId, e: &Expr) -> Vec<Prec> {
+    let mut out = Vec::new();
+    let resolve = |s: &Option<String>| match s {
+      None => Some(own),
+      Some(name) => self.sheet_by_name(name),
+    };
+    walk(e, &mut |e| match e {
+      Expr::Ref { sheet, cell } => {
+        if let Some(id) = resolve(sheet) {
+          out.push(Prec::Cell((id, cell.addr)));
+        }
+      }
+      Expr::Range { sheet, start, end } => {
+        if let Some(id) = resolve(sheet) {
+          let (a, b) = (start.addr, end.addr);
+          let lo = CellAddr::new(a.col.min(b.col), a.row.min(b.row));
+          let hi = CellAddr::new(a.col.max(b.col), a.row.max(b.row));
+          out.push(Prec::Range(id, lo, hi));
+        }
+      }
+      _ => {}
+    });
+    out
+  }
+
+  /// Recalculate `changed` (if it is a formula) and everything that depends on it.
+  fn recalc_from(&mut self, changed: Key) {
+    let mut dirty = HashSet::new();
+    if self.cell(changed).is_some_and(|c| c.formula.is_some()) {
+      dirty.insert(changed);
+    }
+    let mut stack = vec![changed];
+    while let Some(k) = stack.pop() {
+      for d in self.deps.dependents(k) {
+        if dirty.insert(d) {
+          stack.push(d);
+        }
+      }
+    }
+    self.evaluate(dirty);
+  }
+
+  /// Evaluate the dirty formula cells in topological order (Kahn). Cells left over are part of,
+  /// or depend on, a cycle and get `#CIRC!`.
+  fn evaluate(&mut self, dirty: HashSet<Key>) {
+    let mut indeg: HashMap<Key, usize> = dirty.iter().map(|k| (*k, 0)).collect();
+    let mut edges: HashMap<Key, Vec<Key>> = HashMap::new();
+    for p in &dirty {
+      for q in self.deps.dependents(*p) {
+        if dirty.contains(&q) {
+          edges.entry(*p).or_default().push(q);
+          *indeg.get_mut(&q).expect("dirty") += 1;
+        }
+      }
+    }
+    let mut queue: VecDeque<Key> = indeg
+      .iter()
+      .filter(|(_, n)| **n == 0)
+      .map(|(k, _)| *k)
+      .collect();
+    while let Some(k) = queue.pop_front() {
+      let v = self.eval_cell(k);
+      self.set_value(k, v);
+      indeg.remove(&k);
+      for q in edges.get(&k).into_iter().flatten() {
+        let n = indeg.get_mut(q).expect("dirty");
+        *n -= 1;
+        if *n == 0 {
+          queue.push_back(*q);
+        }
+      }
+    }
+    for k in indeg.into_keys() {
+      self.set_value(k, Value::Error(ErrorKind::Circ));
+    }
+  }
+
+  fn eval_cell(&self, key: Key) -> Value {
+    match self.cell(key).and_then(|c| c.formula.as_ref()) {
+      Some(Ok(e)) => Ctx {
+        book: self,
+        sheet: key.0,
+      }
+      .eval(e),
+      Some(Err(_)) => Value::Error(ErrorKind::Parse),
+      None => Value::Empty,
+    }
+  }
+
+  fn set_value(&mut self, (id, addr): Key, v: Value) {
+    if let Some(c) = self
+      .sheets
+      .iter_mut()
+      .find(|s| s.id == id)
+      .and_then(|s| s.cells.get_mut(&addr))
+    {
+      c.value = v;
+    }
+  }
+}
+
+impl Lookup for Workbook {
+  fn sheet_by_name(&self, name: &str) -> Option<SheetId> {
+    self
+      .sheets
+      .iter()
+      .find(|s| s.name.eq_ignore_ascii_case(name))
+      .map(|s| s.id)
+  }
+
+  fn value(&self, sheet: SheetId, addr: CellAddr) -> Value {
+    self
+      .cell((sheet, addr))
+      .map_or(Value::Empty, |c| c.value.clone())
+  }
+}
+
+fn walk(e: &Expr, f: &mut impl FnMut(&Expr)) {
+  f(e);
+  match e {
+    Expr::Unary(_, x) | Expr::Percent(x) => walk(x, f),
+    Expr::Binary(_, a, b) => {
+      walk(a, f);
+      walk(b, f);
+    }
+    Expr::Call(_, args) => args.iter().for_each(|a| walk(a, f)),
+    _ => {}
+  }
+}
+
+// ---- dependency graph
+
+#[derive(Debug, Clone, Copy)]
+enum Prec {
+  Cell(Key),
+  /// Sheet, top-left, bottom-right (normalized).
+  Range(SheetId, CellAddr, CellAddr),
+}
+
+#[derive(Default)]
+struct Deps {
+  /// formula cell -> what it reads
+  precedents: HashMap<Key, Vec<Prec>>,
+  /// cell -> formula cells reading it directly
+  cell_rev: HashMap<Key, HashSet<Key>>,
+  /// formula cell -> ranges it reads (scanned on lookup)
+  ranges: HashMap<Key, Vec<(SheetId, CellAddr, CellAddr)>>,
+}
+
+impl Deps {
+  fn set(&mut self, k: Key, precs: Vec<Prec>) {
+    for p in self.precedents.remove(&k).unwrap_or_default() {
+      if let Prec::Cell(c) = p
+        && let Some(set) = self.cell_rev.get_mut(&c)
+      {
+        set.remove(&k);
+        if set.is_empty() {
+          self.cell_rev.remove(&c);
+        }
+      }
+    }
+    self.ranges.remove(&k);
+    if precs.is_empty() {
+      return;
+    }
+    for p in &precs {
+      match *p {
+        Prec::Cell(c) => {
+          self.cell_rev.entry(c).or_default().insert(k);
+        }
+        Prec::Range(s, lo, hi) => self.ranges.entry(k).or_default().push((s, lo, hi)),
+      }
+    }
+    self.precedents.insert(k, precs);
+  }
+
+  /// Formula cells that read `k` directly.
+  fn dependents(&self, (sid, a): Key) -> HashSet<Key> {
+    let mut out = self.cell_rev.get(&(sid, a)).cloned().unwrap_or_default();
+    for (f, rs) in &self.ranges {
+      let covers = |(s, lo, hi): &(SheetId, CellAddr, CellAddr)| {
+        *s == sid && (lo.col..=hi.col).contains(&a.col) && (lo.row..=hi.row).contains(&a.row)
+      };
+      if rs.iter().any(covers) {
+        out.insert(*f);
+      }
+    }
+    out
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn a(s: &str) -> CellAddr {
+    CellAddr::parse(s).unwrap()
+  }
+
+  /// Build sheet 0 from (address, raw) pairs.
+  fn book(cells: &[(&str, &str)]) -> Workbook {
+    let mut wb = Workbook::new();
+    for (addr, raw) in cells {
+      wb.set_cell(0, a(addr), raw);
+    }
+    wb
+  }
+
+  fn val(wb: &Workbook, addr: &str) -> String {
+    wb.value(0, a(addr)).display()
+  }
+
+  fn eval(formula: &str) -> String {
+    let wb = book(&[
+      ("A1", "1"),
+      ("A2", "2"),
+      ("A3", "3"),
+      ("B1", "hello"),
+      ("Z1", formula),
+    ]);
+    val(&wb, "Z1")
+  }
+
+  #[test]
+  fn arithmetic_and_operators() {
+    for (f, want) in [
+      ("=1+2*3", "7"),
+      ("=(1+2)*3", "9"),
+      ("=2^3^2", "512"),
+      ("=-2^2", "4"),
+      ("=50%", "0.5"),
+      ("=A1+A2*A3", "7"),
+      ("=1/0", "#DIV/0!"),
+      ("=B1+1", "#VALUE!"),
+      ("=\"a\"&1&TRUE", "a1TRUE"),
+      ("=A1<A2", "TRUE"),
+      ("=B1=\"HELLO\"", "TRUE"),
+      ("=C99+1", "1"),
+      ("=foo", "#NAME?"),
+      ("=1+", "#PARSE!"),
+      ("=Nope!A1", "#REF!"),
+      ("=A1:A3", "#VALUE!"),
+    ] {
+      assert_eq!(eval(f), want, "{f}");
+    }
+  }
+
+  #[test]
+  fn functions() {
+    for (f, want) in [
+      ("=SUM(A1:A3)", "6"),
+      ("=SUM(A1:B1, 10)", "11"),
+      ("=sum(A1, \"2\")", "3"),
+      ("=AVERAGE(A1:A3)", "2"),
+      ("=AVERAGE(C1:C3)", "#DIV/0!"),
+      ("=MIN(A1:A3)", "1"),
+      ("=MAX(A1:A3, 7)", "7"),
+      ("=COUNT(A1:B1, 5, \"x\")", "2"),
+      ("=ABS(-3)", "3"),
+      ("=ROUND(2.5)", "3"),
+      ("=ROUND(-2.5)", "-3"),
+      ("=ROUND(1234.567, -2)", "1200"),
+      ("=ROUND(3.14159, 2)", "3.14"),
+      ("=INT(-1.5)", "-2"),
+      ("=MOD(-3, 2)", "1"),
+      ("=MOD(1, 0)", "#DIV/0!"),
+      ("=SQRT(16)", "4"),
+      ("=SQRT(-1)", "#NUM!"),
+      ("=POWER(2, 10)", "1024"),
+      ("=IF(A1>0, \"pos\", \"neg\")", "pos"),
+      ("=IF(FALSE, 1/0, 2)", "2"),
+      ("=IF(FALSE, 1)", "FALSE"),
+      ("=AND(TRUE, A1)", "TRUE"),
+      ("=OR(FALSE, 0)", "FALSE"),
+      ("=NOT(A1)", "FALSE"),
+      ("=CONCAT(B1, \" \", A1:A3)", "hello 123"),
+      ("=LEN(B1)", "5"),
+      ("=UPPER(B1)", "HELLO"),
+      ("=LOWER(\"ABC\")", "abc"),
+      ("=TRIM(\"  a   b  \")", "a b"),
+      ("=LEFT(B1, 2)", "he"),
+      ("=LEFT(B1)", "h"),
+      ("=RIGHT(B1, 3)", "llo"),
+      ("=MID(B1, 2, 3)", "ell"),
+      ("=MID(B1, 0, 3)", "#VALUE!"),
+      ("=SUM()", "#VALUE!"),
+      ("=ABS(1, 2)", "#VALUE!"),
+      ("=NOSUCH(1)", "#NAME?"),
+      ("=SUM(A1, 1/0)", "#DIV/0!"),
+    ] {
+      assert_eq!(eval(f), want, "{f}");
+    }
+  }
+
+  #[test]
+  fn recalculates_dependents() {
+    let mut wb = book(&[
+      ("A1", "1"),
+      ("A2", "=A1*2"),
+      ("A3", "=A2+1"),
+      ("B1", "=SUM(A1:A3)"),
+    ]);
+    assert_eq!((val(&wb, "A3"), val(&wb, "B1")), ("3".into(), "6".into()));
+    wb.set_cell(0, a("A1"), "10");
+    assert_eq!((val(&wb, "A3"), val(&wb, "B1")), ("21".into(), "51".into()));
+    wb.set_cell(0, a("A1"), "");
+    assert_eq!(val(&wb, "A3"), "1");
+  }
+
+  #[test]
+  fn formula_entered_before_its_inputs() {
+    let mut wb = book(&[("B1", "=A1+A2")]);
+    assert_eq!(val(&wb, "B1"), "0");
+    wb.set_cell(0, a("A2"), "5");
+    assert_eq!(val(&wb, "B1"), "5");
+  }
+
+  #[test]
+  fn cycles() {
+    let mut wb = book(&[("A1", "=A1")]);
+    assert_eq!(val(&wb, "A1"), "#CIRC!");
+
+    wb = book(&[("A1", "=B1"), ("B1", "=A1+1"), ("C1", "=B1")]);
+    assert_eq!(val(&wb, "A1"), "#CIRC!");
+    assert_eq!(val(&wb, "C1"), "#CIRC!");
+    // Breaking the cycle recovers all cells.
+    wb.set_cell(0, a("A1"), "1");
+    assert_eq!((val(&wb, "B1"), val(&wb, "C1")), ("2".into(), "2".into()));
+
+    wb = book(&[("A5", "=SUM(A1:A10)")]);
+    assert_eq!(val(&wb, "A5"), "#CIRC!");
+  }
+
+  #[test]
+  fn long_chain_no_stack_overflow() {
+    let mut wb = book(&[("A1", "1")]);
+    for r in 2..=5000 {
+      wb.set_cell(0, CellAddr::new(0, r - 1), &format!("=A{}+1", r - 1));
+    }
+    assert_eq!(val(&wb, "A5000"), "5000");
+    wb.set_cell(0, a("A1"), "0");
+    assert_eq!(val(&wb, "A5000"), "4999");
+  }
+
+  #[test]
+  fn cross_sheet() {
+    let mut wb = book(&[("A1", "=Data!B2*2"), ("A2", "='My Data'!A1")]);
+    assert_eq!(val(&wb, "A1"), "#REF!");
+    let data = wb.add_sheet("Data");
+    assert_eq!(val(&wb, "A1"), "0");
+    wb.set_cell(data, a("B2"), "21");
+    assert_eq!(val(&wb, "A1"), "42");
+    let my = wb.add_sheet("My Data");
+    wb.set_cell(my, a("A1"), "x");
+    assert_eq!(val(&wb, "A2"), "x");
+  }
+
+  #[test]
+  fn replacing_formula_drops_old_dependencies() {
+    let mut wb = book(&[("A1", "1"), ("B1", "=A1")]);
+    wb.set_cell(0, a("B1"), "=5");
+    wb.set_cell(0, a("A1"), "2");
+    assert_eq!(val(&wb, "B1"), "5");
+    assert!(wb.deps.cell_rev.is_empty());
+  }
+
+  #[test]
+  fn set_cell_returns_old_raw() {
+    let mut wb = Workbook::new();
+    assert_eq!(wb.set_cell(0, a("A1"), "x"), "");
+    assert_eq!(wb.set_cell(0, a("A1"), "=1"), "x");
+    assert_eq!(wb.set_cell(0, a("A1"), ""), "=1");
+    assert_eq!(wb.raw(0, a("A1")), "");
+  }
+}

@@ -11,6 +11,7 @@ use ratatui::{
 use crate::{
   address::{CellAddr, col_to_letters},
   app::{App, Mode},
+  value::Value,
 };
 
 const COL_WIDTH: u16 = 10;
@@ -112,13 +113,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
     let mut spans = vec![Span::styled(format!("{:>4} ", row + 1), style)];
     for col in app.scroll.col..app.scroll.col + visible_cols {
       let addr = CellAddr::new(col, row);
-      let raw = app
-        .sheet()
-        .cells
-        .get(&addr)
-        .map(String::as_str)
-        .unwrap_or("");
-      let text = fit(raw, COL_WIDTH as usize);
+      let text = cell_text(app.book.value(app.active_sheet, addr), COL_WIDTH as usize);
       let span = if addr == app.cursor {
         Span::raw(text).reversed()
       } else {
@@ -134,6 +129,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
   let spans: Vec<Span> = app
+    .book
     .sheets
     .iter()
     .enumerate()
@@ -154,11 +150,26 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
   f.render_widget(Paragraph::new(text).reversed(), area);
 }
 
-/// Truncate or pad to exactly `w` chars, keeping a 1-char gap on the right.
-fn fit(s: &str, w: usize) -> String {
+/// Render a value into exactly `w` chars with a 1-char gap on the right. Text is left aligned
+/// and truncated; numbers and booleans are right aligned, numbers too wide show `###`.
+fn cell_text(v: &Value, w: usize) -> String {
   let inner = w.saturating_sub(1);
-  let t: String = s.chars().take(inner).collect();
-  format!("{t:<w$}")
+  let s = v.display();
+  let right = matches!(v, Value::Number(_) | Value::Bool(_));
+  let s = if s.chars().count() > inner {
+    if matches!(v, Value::Number(_)) {
+      "#".repeat(inner)
+    } else {
+      s.chars().take(inner).collect()
+    }
+  } else {
+    s
+  };
+  if right {
+    format!("{s:>inner$} ")
+  } else {
+    format!("{s:<inner$} ")
+  }
 }
 
 fn center(s: &str, w: usize) -> String {
