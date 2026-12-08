@@ -273,8 +273,8 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     .as_ref()
     .map_or("[no file]".to_string(), |p| p.display().to_string());
   let modified = if app.is_modified() { " [+]" } else { "" };
-  let tail = match (&app.pending_keys(), &app.message) {
-    (Some(keys), _) => format!("{keys} …"),
+  let tail = match (app.pending_help(), &app.message) {
+    (Some(help), _) => help,
     (None, Some(msg)) => msg.clone(),
     (None, None) => key_hints(app),
   };
