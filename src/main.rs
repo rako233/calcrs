@@ -1,6 +1,9 @@
 mod address;
 mod app;
+mod formula;
 mod ui;
+mod value;
+mod workbook;
 
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 

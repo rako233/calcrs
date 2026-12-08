@@ -39,7 +39,12 @@ From top to bottom:
   avoid version mismatches), `serde` + `serde_norway` (YAML), `anyhow` (errors at the app level),
   `dirs` (XDG config directory).
 - Formatting: `rustfmt.toml` with 2-space indent and max width 100 (matches the modeline).
-- Modules: `address` (cell addresses), `app` (state, modes, input), `ui` (rendering).
+- Modules:
+  - `address`: `CellAddr` (0-based col/row internally, `A1` text form)
+  - `value`: `Value`, `ErrorKind`, coercion, comparison, number formatting
+  - `formula/`: `lexer`, `parser` (AST), `eval` (`Ctx`, `Lookup` trait), `functions` (table)
+  - `workbook`: sheets, cells, dependency graph, recalculation
+  - `app`: UI state, modes, input; `ui`: rendering
 - Check before committing: `cargo fmt`, `cargo clippy`, `cargo test`.
 
 ### TUI library
@@ -73,7 +78,33 @@ Mechanism:
 4. **Cycle detection**: cells in a cycle get the error `#CIRC!`; the app keeps running.
 5. **Errors are values**: errors propagate through formulas like values.
    `#DIV/0!`, `#VALUE!` (wrong type), `#REF!` (invalid reference), `#NAME?` (unknown function),
-   `#CIRC!` (circular reference), `#PARSE!` (syntax error).
+   `#CIRC!` (circular reference), `#PARSE!` (syntax error), `#NUM!` (invalid numeric result:
+   `SQRT(-1)`, overflow, NaN). Wrong argument count for a function gives `#VALUE!`.
+
+Implementation details:
+
+- Sheets have a stable numeric `SheetId`; the dependency graph uses `(SheetId, CellAddr)` keys.
+  Sheet names in formulas are resolved case-insensitively. Adding/renaming a sheet rebuilds the
+  graph and recalculates everything (a dangling `Sheet2!A1` starts working once `Sheet2` exists).
+- Single-cell references are kept in a reverse index; ranges are kept per formula and scanned on
+  lookup (simple; optimize later if large sheets get slow).
+- Recalculation uses Kahn's algorithm (no recursion), so long dependency chains cannot overflow
+  the stack. Cells left over after the topological sort (in or downstream of a cycle) get
+  `#CIRC!`.
+- Coercion: empty is 0 / "" / FALSE depending on context; text that is a number converts to a
+  number; other text in arithmetic is `#VALUE!`.
+- Comparison like Excel: numbers < text < booleans, text compared case-insensitively.
+- Aggregates (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `AND`, `OR`): values coming from a
+  reference or range only count if they are numbers (booleans also for `AND`/`OR`); text and empty
+  cells are skipped. Values given directly are converted (`SUM(1, "2")` = 3). Errors propagate
+  (except in `COUNT`). `MIN`/`MAX` of nothing is 0, `AVERAGE` of nothing is `#DIV/0!`.
+- `IF` evaluates only the chosen branch. `ROUND` rounds half away from zero.
+- A range where a single value is expected (`=A1:A3`) is `#VALUE!` (no implicit intersection).
+- Literal input: numbers are parsed strictly (no `inf`/`NaN`), `TRUE`/`FALSE` case-insensitive
+  become booleans, everything else is text.
+- Display: numbers right aligned, text left aligned; numbers wider than the column show `###`.
+  Numbers are shown with up to 10 decimals (trailing zeros removed), exponent form outside
+  1e-9..1e15.
 
 Value types: Number (f64), Text, Boolean, Empty, Error.
 
