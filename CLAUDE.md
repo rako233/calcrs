@@ -46,6 +46,11 @@ From top to bottom:
   - `workbook`: sheets, cells, dependency graph, recalculation
   - `history`: undo/redo operations
   - `file`: YAML load/save
+  - `config`: `config.yaml` -> `Settings` (keymap, styles, undo limit, key timeout, warnings)
+  - `keymap`: key parsing (`Chord`), named `Action`s, default bindings, sequence lookup
+  - `theme`: theme files -> ratatui styles, truecolor fallback
+- `examples/`: `config.yaml` and `themes/dark.yaml` to copy into the config dir. Tests load them,
+  so they must stay valid.
   - `app`: UI state, modes, input; `ui`: rendering
 - Check before committing: `cargo fmt`, `cargo clippy`, `cargo test`.
 
@@ -196,8 +201,21 @@ Opening and saving:
 - Main config: `config.yaml` (default theme, undo depth, key mappings, ...).
 - Themes: `themes/<name>.yaml`, selected by name in `config.yaml`.
 - Built-in default theme compiled into the binary, so the app works without any config files.
-- Colors in themes: `"#rrggbb"`, a 256-color index, or a named ANSI color.
-- Text attributes: `bold`, `italic`, `underline`.
+- Colors in themes: `"#rrggbb"`, a 256-color index, or a named ANSI color (`red`, `light_blue`,
+  `darkgray`, `default`, ...).
+- Text attributes: `bold`, `italic`, `underline`, `reverse`.
+- `"#rrggbb"` is converted to the nearest xterm-256 color (6x6x6 cube or gray ramp) unless
+  `COLORTERM` is `truecolor` or `24bit`.
+- Theme elements: `menu`, `menu_key`, `edit_address`, `edit_content`, `header`, `header_active`,
+  `cell`, `cell_cursor`, `cell_error`, `tabs`, `tab_active`, `status`. Elements missing in a theme
+  file use the built-in default. `cell_error` and `cell_cursor` are applied on top of `cell`.
+- The built-in default theme uses only reverse video, bold, underline and basic red, so it works
+  on any terminal.
+- `config.yaml` keys: `theme` (default `default`), `undo_limit` (1000), `key_timeout_ms` (1000),
+  `keymap`. All optional.
+- Loading config never stops the app: an invalid `config.yaml`, a missing or invalid theme, or bad
+  key bindings are reported in the status line at startup, and defaults are used for the broken
+  part. Theme names must not contain `/`, `\` or start with `.`.
 
 ### Modes and key bindings
 
@@ -214,24 +232,47 @@ No vim-style text editing. There are distinct modes, shown in the status line:
 - **Prompt**: one-line input in the status line (file name for Save as / Open). `Enter` accepts,
   `Esc` cancels.
 
-Key bindings are currently hard-coded in `app.rs` until the configurable keymap exists.
-
-Key bindings are configurable like vim mappings: per mode, in `config.yaml`, mapping a key or a
-**key sequence** to a named action. Sequences have a timeout (configurable).
+Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`; prompts use the
+`edit` map), in `config.yaml`, mapping a key or a **key sequence** to a named action. User entries
+are applied on top of the defaults; mapping a key to `null` or `none` removes a binding.
 
 ```yaml
 keymap:
   navigate:
-    "ctrl+z": undo
-    "ctrl+y": redo
-    "g g": goto_first_cell
+    "ctrl+g g": goto_first_cell
     "ctrl+pagedown": next_sheet
+    "f5": null
   edit:
     "ctrl+a": cursor_line_start
 ```
 
-All actions are named (`undo`, `move_left`, `insert_row_above`, ...), and menus, key bindings and
-any later command line call the same action layer.
+- Key syntax: `ctrl+`, `alt+`, `shift+` plus a character or a key name (`enter`, `esc`, `tab`,
+  `backtab`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`,
+  `left`, `right`, `space`, `f1`..`f12`). Case-insensitive; a sequence is keys separated by
+  spaces.
+- **A binding must start with ctrl/alt or a special key.** Plain characters always type text (in
+  Navigate mode they start editing), so they can neither be bound nor start a sequence. `g g` is
+  therefore not allowed; use e.g. `ctrl+g g`.
+- Sequences: while the keys typed so far are the start of a longer binding, the app waits (pending
+  keys are shown in the status line). If `key_timeout_ms` passes, the keys run their own binding
+  if they have one, otherwise they are dropped. An unknown sequence shows "... is not bound".
+- Invalid bindings (unknown action, action of the other mode, bad key) are skipped with a warning.
+- Status line key hints are generated from the current bindings.
+
+All actions are named, and menus, key bindings and any later command line call the same action
+layer. Current actions:
+
+- Navigate: `quit`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`, `next_sheet`,
+  `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`, `page_down`,
+  `goto_row_start`, `goto_first_cell`, `edit_cell`, `clear_cell`.
+- Edit: `commit_down`, `commit_right`, `cancel`, `cursor_left/right`, `cursor_word_left/right`,
+  `cursor_line_start/end`, `delete_back`, `delete_forward`.
+
+Default bindings: Navigate: `ctrl+q` quit, `ctrl+s` save, `f12` save as, `ctrl+o` open, `ctrl+z` /
+`ctrl+y` undo/redo, `shift+f11` new sheet, `ctrl+pageup/pagedown` switch sheet, arrows, `tab` /
+`backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell,
+`enter`/`f2` edit, `delete` clear. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
+`ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`.
 
 ### Undo / Redo
 

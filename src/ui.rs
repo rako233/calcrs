@@ -1,9 +1,8 @@
-//! Rendering: menu line, edit line, table, sheet tabs, status line.
+//! Rendering: menu line, edit line, table, sheet tabs, status line. All styles come from the theme.
 
 use ratatui::{
   Frame,
   layout::{Constraint, Layout, Position, Rect},
-  style::{Modifier, Style, Stylize},
   text::{Line, Span},
   widgets::Paragraph,
 };
@@ -11,10 +10,12 @@ use ratatui::{
 use crate::{
   address::{CellAddr, col_to_letters},
   app::{App, Mode},
+  keymap::Action,
   value::Value,
 };
 
 const COL_WIDTH: u16 = 10;
+const ROW_HDR_WIDTH: u16 = 5;
 const MENU: &[&str] = &["File", "Edit", "Format", "Data"];
 
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -27,40 +28,43 @@ pub fn draw(f: &mut Frame, app: &mut App) {
   ])
   .areas(f.area());
 
-  draw_menu(f, menu);
+  draw_menu(f, app, menu);
   draw_edit_line(f, app, edit);
   draw_table(f, app, table);
   draw_tabs(f, app, tabs);
   draw_status(f, app, status);
 }
 
-fn draw_menu(f: &mut Frame, area: Rect) {
+fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
+  let st = &app.styles;
   let spans: Vec<Span> = MENU
     .iter()
     .flat_map(|m| {
       let (first, rest) = m.split_at(1);
       [
         Span::raw(" "),
-        Span::raw(first).underlined(),
+        Span::styled(first, st.menu_key),
         Span::raw(rest),
         Span::raw(" "),
       ]
     })
     .collect();
-  f.render_widget(Paragraph::new(Line::from(spans)).reversed(), area);
+  f.render_widget(Paragraph::new(Line::from(spans)).style(st.menu), area);
 }
 
 fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
+  let st = &app.styles;
   let addr = format!(" {:<8}│ ", app.cursor.to_string());
   let prefix_len = addr.chars().count() as u16;
   let content = match app.mode {
     Mode::Edit => app.edit.as_string(),
     Mode::Navigate | Mode::Prompt(_) => app.current_raw().to_string(),
   };
-  f.render_widget(
-    Paragraph::new(Line::from(vec![Span::raw(addr).bold(), Span::raw(content)])),
-    area,
-  );
+  let line = Line::from(vec![
+    Span::styled(addr, st.edit_address),
+    Span::raw(content),
+  ]);
+  f.render_widget(Paragraph::new(line).style(st.edit_content), area);
   if app.mode == Mode::Edit {
     f.set_cursor_position(Position::new(
       area.x + prefix_len + app.edit.cursor as u16,
@@ -70,9 +74,9 @@ fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
-  let row_hdr_w: u16 = 5;
-  let visible_cols = ((area.width.saturating_sub(row_hdr_w)) / COL_WIDTH).max(1) as u32;
+  let visible_cols = ((area.width.saturating_sub(ROW_HDR_WIDTH)) / COL_WIDTH).max(1) as u32;
   let visible_rows = area.height.saturating_sub(1).max(1) as u32;
+  app.page_rows = visible_rows;
 
   // Keep the cursor visible.
   let (c, s) = (app.cursor, &mut app.scroll);
@@ -87,69 +91,65 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
     s.row = c.row + 1 - visible_rows;
   }
 
-  let hdr = Style::new().add_modifier(Modifier::REVERSED);
+  let st = &app.styles;
+  let hdr = |active: bool| if active { st.header_active } else { st.header };
   let mut lines = Vec::with_capacity(visible_rows as usize + 1);
 
-  let mut header = vec![Span::styled(" ".repeat(row_hdr_w as usize), hdr)];
+  let mut header = vec![Span::styled(" ".repeat(ROW_HDR_WIDTH as usize), st.header)];
   for col in app.scroll.col..app.scroll.col + visible_cols {
-    let style = if col == app.cursor.col {
-      hdr.bold()
-    } else {
-      hdr
-    };
-    header.push(Span::styled(
-      center(&col_to_letters(col), COL_WIDTH as usize),
-      style,
-    ));
+    let label = format!("{:^w$}", col_to_letters(col), w = COL_WIDTH as usize);
+    header.push(Span::styled(label, hdr(col == app.cursor.col)));
   }
   lines.push(Line::from(header));
 
   for row in app.scroll.row..app.scroll.row + visible_rows {
-    let style = if row == app.cursor.row {
-      hdr.bold()
-    } else {
-      hdr
-    };
-    let mut spans = vec![Span::styled(format!("{:>4} ", row + 1), style)];
+    let mut spans = vec![Span::styled(
+      format!("{:>4} ", row + 1),
+      hdr(row == app.cursor.row),
+    )];
     for col in app.scroll.col..app.scroll.col + visible_cols {
       let addr = CellAddr::new(col, row);
-      let text = cell_text(app.book.value(app.active_sheet, addr), COL_WIDTH as usize);
-      let span = if addr == app.cursor {
-        Span::raw(text).reversed()
-      } else {
-        Span::raw(text)
-      };
-      spans.push(span);
+      let value = app.book.value(app.active_sheet, addr);
+      let mut style = st.cell;
+      if matches!(value, Value::Error(_)) {
+        style = style.patch(st.cell_error);
+      }
+      if addr == app.cursor {
+        style = style.patch(st.cell_cursor);
+      }
+      spans.push(Span::styled(cell_text(value, COL_WIDTH as usize), style));
     }
     lines.push(Line::from(spans));
   }
 
-  f.render_widget(Paragraph::new(lines), area);
+  f.render_widget(Paragraph::new(lines).style(st.cell), area);
 }
 
 fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
+  let st = &app.styles;
   let spans: Vec<Span> = app
     .book
     .sheets
     .iter()
     .enumerate()
     .map(|(i, s)| {
-      let label = format!(" {} ", s.name);
-      if i == app.active_sheet {
-        Span::raw(label).reversed().bold()
+      let style = if i == app.active_sheet {
+        st.tab_active
       } else {
-        Span::raw(label)
-      }
+        st.tabs
+      };
+      Span::styled(format!(" {} ", s.name), style)
     })
     .collect();
-  f.render_widget(Paragraph::new(Line::from(spans)), area);
+  f.render_widget(Paragraph::new(Line::from(spans)).style(st.tabs), area);
 }
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
+  let style = app.styles.status;
   if let Mode::Prompt(kind) = app.mode {
     let label = kind.label();
     let text = format!(" {label}{}", app.prompt.as_string());
-    f.render_widget(Paragraph::new(text).reversed(), area);
+    f.render_widget(Paragraph::new(text).style(style), area);
     let x = area.x + 1 + label.chars().count() as u16 + app.prompt.cursor as u16;
     f.set_cursor_position(Position::new(x, area.y));
     return;
@@ -159,12 +159,29 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     .as_ref()
     .map_or("[no file]".to_string(), |p| p.display().to_string());
   let modified = if app.is_modified() { " [+]" } else { "" };
-  let tail = app
-    .message
-    .as_deref()
-    .unwrap_or("Ctrl+S save  Ctrl+O open  Ctrl+Z/Y undo/redo  Shift+F11 new sheet  Ctrl+Q quit");
+  let tail = match (&app.pending_keys(), &app.message) {
+    (Some(keys), _) => format!("{keys} …"),
+    (None, Some(msg)) => msg.clone(),
+    (None, None) => key_hints(app),
+  };
   let text = format!(" {} │ {file}{modified} │ {tail}", app.mode.label());
-  f.render_widget(Paragraph::new(text).reversed(), area);
+  f.render_widget(Paragraph::new(text).style(style), area);
+}
+
+/// Hints built from the current key bindings, so they stay right when keys are remapped.
+fn key_hints(app: &App) -> String {
+  [
+    (Action::Save, "save"),
+    (Action::Open, "open"),
+    (Action::Undo, "undo"),
+    (Action::Redo, "redo"),
+    (Action::NewSheet, "new sheet"),
+    (Action::Quit, "quit"),
+  ]
+  .iter()
+  .filter_map(|(a, label)| app.hint(*a).map(|k| format!("{k} {label}")))
+  .collect::<Vec<_>>()
+  .join("  ")
 }
 
 /// Render a value into exactly `w` chars with a 1-char gap on the right. Text is left aligned
@@ -187,8 +204,4 @@ fn cell_text(v: &Value, w: usize) -> String {
   } else {
     format!("{s:<inner$} ")
   }
-}
-
-fn center(s: &str, w: usize) -> String {
-  format!("{s:^w$}")
 }

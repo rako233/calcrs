@@ -1,17 +1,18 @@
-//! Application state and input handling.
+//! Application state and input handling. Keys are translated to actions by the keymap; the
+//! actions are executed here.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::time::{Duration, Instant};
 
 use crate::address::CellAddr;
+use crate::config::Settings;
 use crate::file;
 use crate::history::{History, Location, Op};
+use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
+use crate::theme::Styles;
 use crate::workbook::{SheetId, Workbook};
 
-/// Default undo depth until it is read from config.yaml.
-const UNDO_LIMIT: usize = 1000;
 pub const FILE_EXT: &str = ".sheet.yaml";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,13 @@ impl Mode {
       Mode::Prompt(_) => "PROMPT",
     }
   }
+
+  fn key_mode(self) -> KeyMode {
+    match self {
+      Mode::Navigate => KeyMode::Navigate,
+      Mode::Edit | Mode::Prompt(_) => KeyMode::Edit,
+    }
+  }
 }
 
 /// Destructive actions that need the key pressed twice when there are unsaved changes.
@@ -70,28 +78,34 @@ impl EditLine {
     self.text.iter().collect()
   }
 
-  fn handle(&mut self, key: KeyEvent) {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    match key.code {
-      KeyCode::Left if ctrl => self.cursor = self.word_left(),
-      KeyCode::Right if ctrl => self.cursor = self.word_right(),
-      KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-      KeyCode::Right => self.cursor = (self.cursor + 1).min(self.text.len()),
-      KeyCode::Home => self.cursor = 0,
-      KeyCode::End => self.cursor = self.text.len(),
-      KeyCode::Backspace if self.cursor > 0 => {
-        self.cursor -= 1;
-        self.text.remove(self.cursor);
+  fn insert(&mut self, c: char) {
+    self.text.insert(self.cursor, c);
+    self.cursor += 1;
+  }
+
+  /// Run a cursor/deletion action; returns false for actions that are not line editing.
+  fn apply(&mut self, a: Action) -> bool {
+    match a {
+      Action::CursorLeft => self.cursor = self.cursor.saturating_sub(1),
+      Action::CursorRight => self.cursor = (self.cursor + 1).min(self.text.len()),
+      Action::WordLeft => self.cursor = self.word_left(),
+      Action::WordRight => self.cursor = self.word_right(),
+      Action::LineStart => self.cursor = 0,
+      Action::LineEnd => self.cursor = self.text.len(),
+      Action::DeleteBack => {
+        if self.cursor > 0 {
+          self.cursor -= 1;
+          self.text.remove(self.cursor);
+        }
       }
-      KeyCode::Delete if self.cursor < self.text.len() => {
-        self.text.remove(self.cursor);
+      Action::DeleteForward => {
+        if self.cursor < self.text.len() {
+          self.text.remove(self.cursor);
+        }
       }
-      KeyCode::Char(c) if !ctrl => {
-        self.text.insert(self.cursor, c);
-        self.cursor += 1;
-      }
-      _ => {}
+      _ => return false,
     }
+    true
   }
 
   fn word_left(&self) -> usize {
@@ -125,6 +139,8 @@ pub struct App {
   pub cursor: CellAddr,
   /// Top-left visible cell, adjusted by the UI to keep the cursor visible.
   pub scroll: CellAddr,
+  /// Visible table rows, set by the UI; used for page up/down.
+  pub page_rows: u32,
   /// Remembered cursor/scroll of sheets that are not active.
   views: HashMap<SheetId, (CellAddr, CellAddr)>,
   pub mode: Mode,
@@ -134,41 +150,64 @@ pub struct App {
   /// One-shot message for the status line, cleared on the next key.
   pub message: Option<String>,
   confirm: Option<Confirm>,
+  /// Keys of an unfinished key sequence and when the last one was pressed.
+  pending: Vec<Chord>,
+  pending_since: Option<Instant>,
+  pub keymap: Keymap,
+  pub styles: Styles,
+  undo_limit: usize,
+  key_timeout: Duration,
   pub quit: bool,
 }
 
 impl App {
-  pub fn new() -> Self {
-    Self::with_book(Workbook::new(), None)
-  }
-
-  /// Open `path`; a path that does not exist yet starts an empty workbook saved there.
-  pub fn open(path: &Path) -> anyhow::Result<Self> {
-    if path.exists() {
-      Ok(Self::with_book(file::load(path)?, Some(path.to_path_buf())))
-    } else {
-      let mut app = Self::with_book(Workbook::new(), Some(path.to_path_buf()));
-      app.message = Some(format!("New file {}", path.display()));
-      Ok(app)
-    }
-  }
-
-  fn with_book(book: Workbook, path: Option<PathBuf>) -> Self {
+  pub fn new(settings: Settings) -> Self {
+    let message = (!settings.warnings.is_empty()).then(|| settings.warnings.join(" | "));
     Self {
-      book,
-      history: History::new(UNDO_LIMIT),
+      book: Workbook::new(),
+      history: History::new(settings.undo_limit),
       active_sheet: 0,
-      cursor: CellAddr::new(0, 0),
-      scroll: CellAddr::new(0, 0),
+      cursor: CellAddr::default(),
+      scroll: CellAddr::default(),
+      page_rows: 20,
       views: HashMap::new(),
       mode: Mode::Navigate,
       edit: EditLine::default(),
       prompt: EditLine::default(),
-      path,
-      message: None,
+      path: None,
+      message,
       confirm: None,
+      pending: Vec::new(),
+      pending_since: None,
+      keymap: settings.keymap,
+      styles: settings.styles,
+      undo_limit: settings.undo_limit,
+      key_timeout: settings.key_timeout,
       quit: false,
     }
+  }
+
+  /// Open `path`; a path that does not exist yet starts an empty workbook saved there.
+  pub fn open(&mut self, path: &Path) -> anyhow::Result<()> {
+    if path.exists() {
+      self.set_document(file::load(path)?, Some(path.to_path_buf()));
+    } else {
+      self.set_document(Workbook::new(), Some(path.to_path_buf()));
+      self.message = Some(format!("New file {}", path.display()));
+    }
+    Ok(())
+  }
+
+  /// Replace the workbook and reset everything that belongs to the document.
+  fn set_document(&mut self, book: Workbook, path: Option<PathBuf>) {
+    self.book = book;
+    self.path = path;
+    self.history = History::new(self.undo_limit);
+    self.active_sheet = 0;
+    self.cursor = CellAddr::default();
+    self.scroll = CellAddr::default();
+    self.views.clear();
+    self.mode = Mode::Navigate;
   }
 
   pub fn is_modified(&self) -> bool {
@@ -177,6 +216,16 @@ impl App {
 
   pub fn current_raw(&self) -> &str {
     self.book.raw(self.active_sheet, self.cursor)
+  }
+
+  /// Keys typed so far of an unfinished sequence, for display.
+  pub fn pending_keys(&self) -> Option<String> {
+    (!self.pending.is_empty()).then(|| sequence_to_string(&self.pending))
+  }
+
+  /// Key hint for the status line, using the current bindings.
+  pub fn hint(&self, action: Action) -> Option<String> {
+    self.keymap.key_for(KeyMode::Navigate, action)
   }
 
   fn active_id(&self) -> SheetId {
@@ -190,109 +239,175 @@ impl App {
     }
   }
 
-  pub fn handle_key(&mut self, key: KeyEvent) {
+  // ---- input
+
+  /// Time left until an unfinished key sequence times out.
+  pub fn timeout(&self) -> Option<Duration> {
+    self
+      .pending_since
+      .map(|t| (t + self.key_timeout).saturating_duration_since(Instant::now()))
+  }
+
+  /// The key sequence timed out: run it if it is bound by itself, otherwise drop it.
+  pub fn on_timeout(&mut self) {
+    self.pending_since = None;
+    let seq = std::mem::take(&mut self.pending);
+    let confirm = self.confirm.take();
+    if let Some(a) = self.keymap.lookup(self.mode.key_mode(), &seq).exact {
+      self.run(a, confirm);
+    }
+  }
+
+  pub fn handle_key(&mut self, chord: Chord) {
     self.message = None;
     let confirm = self.confirm.take();
+    self.pending.push(chord);
+    let m = self.keymap.lookup(self.mode.key_mode(), &self.pending);
+    if m.longer {
+      // More keys may follow; wait (an exact match runs on timeout).
+      self.confirm = confirm;
+      self.pending_since = Some(Instant::now());
+      return;
+    }
+    self.pending_since = None;
+    let seq = std::mem::take(&mut self.pending);
+    match m.exact {
+      Some(a) => self.run(a, confirm),
+      None if seq.len() == 1 => self.unbound(chord),
+      None => self.message = Some(format!("{} is not bound", sequence_to_string(&seq))),
+    }
+  }
+
+  /// A key without binding: printable characters type text.
+  fn unbound(&mut self, chord: Chord) {
+    let Some(c) = chord.char() else { return };
     match self.mode {
-      Mode::Navigate => self.handle_navigate(key, confirm),
-      Mode::Edit => self.handle_edit(key),
-      Mode::Prompt(kind) => self.handle_prompt(kind, key),
-    }
-  }
-
-  /// Run `action` if there are no unsaved changes or the user pressed the key a second time.
-  fn confirmed(&mut self, what: Confirm, previous: Option<Confirm>, key_name: &str) -> bool {
-    if !self.is_modified() || previous == Some(what) {
-      return true;
-    }
-    self.confirm = Some(what);
-    self.message = Some(format!(
-      "Unsaved changes! Press {key_name} again to discard them"
-    ));
-    false
-  }
-
-  // Hard-coded for now; will move to the configurable keymap (see CLAUDE.md).
-  fn handle_navigate(&mut self, key: KeyEvent, confirm: Option<Confirm>) {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-    match key.code {
-      KeyCode::Char('q') if ctrl => {
-        if self.confirmed(Confirm::Quit, confirm, "Ctrl+Q") {
-          self.quit = true;
-        }
-      }
-      KeyCode::Char('s') if ctrl => self.save(),
-      KeyCode::Char('o') if ctrl => {
-        if self.confirmed(Confirm::Open, confirm, "Ctrl+O") {
-          self.start_prompt(PromptKind::Open, "");
-        }
-      }
-      KeyCode::Char('z') if ctrl => self.undo(),
-      KeyCode::Char('y') if ctrl => self.redo(),
-      KeyCode::PageDown if ctrl => self.switch_sheet(self.active_sheet + 1),
-      KeyCode::PageUp if ctrl => self.switch_sheet(self.active_sheet.wrapping_sub(1)),
-      KeyCode::F(11) if shift => self.add_sheet(),
-      KeyCode::Left => self.move_cursor(-1, 0),
-      KeyCode::Right | KeyCode::Tab => self.move_cursor(1, 0),
-      KeyCode::BackTab => self.move_cursor(-1, 0),
-      KeyCode::Up => self.move_cursor(0, -1),
-      KeyCode::Down => self.move_cursor(0, 1),
-      KeyCode::Enter | KeyCode::F(2) => {
-        let raw = self.current_raw().to_string();
-        self.edit.start(&raw);
-        self.mode = Mode::Edit;
-      }
-      KeyCode::Delete => self.set_current(""),
-      KeyCode::Char(c) if !ctrl => {
+      Mode::Navigate => {
         // Typing starts editing and replaces the content (like common spreadsheets).
         self.edit.start(&c.to_string());
         self.mode = Mode::Edit;
       }
+      Mode::Edit => self.edit.insert(c),
+      Mode::Prompt(_) => self.prompt.insert(c),
+    }
+  }
+
+  fn run(&mut self, a: Action, confirm: Option<Confirm>) {
+    match self.mode {
+      Mode::Navigate => self.run_navigate(a, confirm),
+      Mode::Edit => match a {
+        Action::Cancel => self.mode = Mode::Navigate,
+        Action::CommitDown => {
+          self.commit_edit();
+          self.move_cursor(0, 1);
+        }
+        Action::CommitRight => {
+          self.commit_edit();
+          self.move_cursor(1, 0);
+        }
+        _ => {
+          self.edit.apply(a);
+        }
+      },
+      Mode::Prompt(kind) => match a {
+        Action::Cancel => self.mode = Mode::Navigate,
+        Action::CommitDown | Action::CommitRight => self.accept_prompt(kind),
+        _ => {
+          self.prompt.apply(a);
+        }
+      },
+    }
+  }
+
+  /// Ask for confirmation if there are unsaved changes, unless the user just did confirm.
+  fn confirmed(&mut self, what: Confirm, previous: Option<Confirm>, action: Action) -> bool {
+    if !self.is_modified() || previous == Some(what) {
+      return true;
+    }
+    self.confirm = Some(what);
+    let key = self
+      .hint(action)
+      .unwrap_or_else(|| action.name().to_string());
+    self.message = Some(format!(
+      "Unsaved changes! Press {key} again to discard them"
+    ));
+    false
+  }
+
+  fn run_navigate(&mut self, a: Action, confirm: Option<Confirm>) {
+    let page = self.page_rows.max(1) as i64;
+    match a {
+      Action::Quit => {
+        if self.confirmed(Confirm::Quit, confirm, a) {
+          self.quit = true;
+        }
+      }
+      Action::Save => self.save(),
+      Action::SaveAs => {
+        let current = self
+          .path
+          .as_ref()
+          .map(|p| p.display().to_string())
+          .unwrap_or_default();
+        self.start_prompt(PromptKind::SaveAs, &current);
+      }
+      Action::Open => {
+        if self.confirmed(Confirm::Open, confirm, a) {
+          self.start_prompt(PromptKind::Open, "");
+        }
+      }
+      Action::Undo => self.undo(),
+      Action::Redo => self.redo(),
+      Action::NewSheet => self.add_sheet(),
+      Action::NextSheet => self.switch_sheet((self.active_sheet + 1) % self.book.sheets.len()),
+      Action::PrevSheet => {
+        let n = self.book.sheets.len();
+        self.switch_sheet((self.active_sheet + n - 1) % n);
+      }
+      Action::MoveLeft => self.move_cursor(-1, 0),
+      Action::MoveRight => self.move_cursor(1, 0),
+      Action::MoveUp => self.move_cursor(0, -1),
+      Action::MoveDown => self.move_cursor(0, 1),
+      Action::PageUp => {
+        self.move_cursor(0, -page);
+        self.scroll.row = self.scroll.row.saturating_sub(page as u32);
+      }
+      Action::PageDown => {
+        self.move_cursor(0, page);
+        self.scroll.row += page as u32;
+      }
+      Action::RowStart => self.cursor.col = 0,
+      Action::FirstCell => self.cursor = CellAddr::default(),
+      Action::EditCell => {
+        let raw = self.current_raw().to_string();
+        self.edit.start(&raw);
+        self.mode = Mode::Edit;
+      }
+      Action::ClearCell => self.set_current(""),
+      // Edit-mode actions cannot be bound in navigate mode (rejected by the keymap).
       _ => {}
     }
   }
 
-  fn handle_edit(&mut self, key: KeyEvent) {
-    match key.code {
-      KeyCode::Esc => self.mode = Mode::Navigate,
-      KeyCode::Enter => {
-        self.commit_edit();
-        self.move_cursor(0, 1);
-      }
-      KeyCode::Tab => {
-        self.commit_edit();
-        self.move_cursor(1, 0);
-      }
-      _ => self.edit.handle(key),
+  fn accept_prompt(&mut self, kind: PromptKind) {
+    self.mode = Mode::Navigate;
+    let text = self.prompt.as_string();
+    if text.trim().is_empty() {
+      return;
     }
-  }
-
-  fn handle_prompt(&mut self, kind: PromptKind, key: KeyEvent) {
-    match key.code {
-      KeyCode::Esc => self.mode = Mode::Navigate,
-      KeyCode::Enter => {
-        self.mode = Mode::Navigate;
-        let text = self.prompt.as_string();
-        if text.trim().is_empty() {
-          return;
-        }
-        let path = expand_path(text.trim());
-        match kind {
-          PromptKind::SaveAs => {
-            self.path = Some(path);
-            self.save();
-          }
-          PromptKind::Open => match file::load(&path) {
-            Ok(book) => {
-              *self = Self::with_book(book, Some(path));
-              self.message = Some("Opened".into());
-            }
-            Err(e) => self.message = Some(format!("{e:#}")),
-          },
-        }
+    let path = expand_path(text.trim());
+    match kind {
+      PromptKind::SaveAs => {
+        self.path = Some(path);
+        self.save();
       }
-      _ => self.prompt.handle(key),
+      PromptKind::Open => match file::load(&path) {
+        Ok(book) => {
+          self.message = Some(format!("Opened {}", path.display()));
+          self.set_document(book, Some(path));
+        }
+        Err(e) => self.message = Some(format!("{e:#}")),
+      },
     }
   }
 
@@ -415,75 +530,139 @@ fn expand_path(s: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use ratatui::crossterm::event::KeyEvent;
+  use std::collections::BTreeMap;
 
-  fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
+  fn app() -> App {
+    App::new(Settings::default())
   }
 
-  fn ctrl(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+  fn press(app: &mut App, key: &str) {
+    for k in crate::keymap::parse_sequence(key).unwrap() {
+      app.handle_key(k);
+    }
   }
 
   fn type_str(app: &mut App, s: &str) {
     for c in s.chars() {
-      app.handle_key(key(KeyCode::Char(c)));
+      app.handle_key(Chord::parse(&c.to_string()).unwrap());
     }
-    app.handle_key(key(KeyCode::Enter));
+    press(app, "enter");
   }
 
   #[test]
   fn undo_redo_via_keys_restores_cursor() {
-    let mut app = App::new();
+    let mut app = app();
     type_str(&mut app, "1");
     type_str(&mut app, "=A1+1");
     assert_eq!(app.cursor, CellAddr::new(0, 2));
-    app.handle_key(ctrl('z'));
+    press(&mut app, "ctrl+z");
     assert_eq!(app.cursor, CellAddr::new(0, 1));
     assert_eq!(app.current_raw(), "");
-    app.handle_key(ctrl('y'));
+    press(&mut app, "ctrl+y");
     assert_eq!(app.current_raw(), "=A1+1");
   }
 
   #[test]
+  fn editing_keys() {
+    let mut app = app();
+    type_str(&mut app, "hello");
+    press(&mut app, "up f2 home delete ctrl+right backspace esc");
+    assert_eq!(app.current_raw(), "hello", "esc cancels");
+    press(&mut app, "f2 home delete end backspace enter");
+    assert_eq!(app.book.raw(0, CellAddr::new(0, 0)), "ell");
+  }
+
+  #[test]
   fn quit_needs_confirmation_when_modified() {
-    let mut app = App::new();
-    app.handle_key(ctrl('q'));
+    let mut app = app();
+    press(&mut app, "ctrl+q");
     assert!(app.quit);
 
-    let mut app = App::new();
+    let mut app = self::app();
     type_str(&mut app, "x");
-    app.handle_key(ctrl('q'));
-    assert!(!app.quit && app.message.is_some());
-    app.handle_key(key(KeyCode::Down));
-    app.handle_key(ctrl('q'));
+    press(&mut app, "ctrl+q");
+    assert!(!app.quit);
+    assert!(app.message.as_deref().unwrap().contains("Ctrl+Q"));
+    press(&mut app, "down ctrl+q");
     assert!(!app.quit, "confirmation must be the very next key");
-    app.handle_key(ctrl('q'));
+    press(&mut app, "ctrl+q");
     assert!(app.quit);
   }
 
   #[test]
   fn sheets_keep_their_own_cursor() {
-    let mut app = App::new();
-    app.handle_key(key(KeyCode::Down));
-    app.handle_key(KeyEvent::new(KeyCode::F(11), KeyModifiers::SHIFT));
+    let mut app = app();
+    press(&mut app, "down shift+f11");
     assert_eq!((app.active_sheet, app.cursor), (1, CellAddr::new(0, 0)));
     assert_eq!(app.book.sheets[1].name, "Sheet2");
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::CONTROL));
+    press(&mut app, "ctrl+pageup");
     assert_eq!((app.active_sheet, app.cursor), (0, CellAddr::new(0, 1)));
+    press(&mut app, "ctrl+pageup");
+    assert_eq!(app.active_sheet, 1, "wraps around");
     // Undo removes the added sheet.
-    app.handle_key(ctrl('z'));
-    assert_eq!(app.book.sheets.len(), 1);
-    assert_eq!(app.active_sheet, 0);
+    press(&mut app, "ctrl+z");
+    assert_eq!((app.active_sheet, app.book.sheets.len()), (0, 1));
   }
 
   #[test]
-  fn undo_while_on_removed_sheet() {
-    let mut app = App::new();
-    app.handle_key(KeyEvent::new(KeyCode::F(11), KeyModifiers::SHIFT));
-    assert_eq!(app.active_sheet, 1);
-    app.handle_key(ctrl('z'));
-    assert_eq!((app.active_sheet, app.book.sheets.len()), (0, 1));
+  fn key_sequences_and_timeout() {
+    let nav: BTreeMap<_, _> = [
+      ("ctrl+g g".to_string(), Some("goto_first_cell".to_string())),
+      ("ctrl+g".to_string(), Some("goto_row_start".to_string())),
+    ]
+    .into();
+    let (keymap, w) = Keymap::new(&nav, &BTreeMap::new());
+    assert!(w.is_empty());
+    let mut app = App::new(Settings {
+      keymap,
+      ..Settings::default()
+    });
+
+    press(&mut app, "down right ctrl+g");
+    assert_eq!(app.pending_keys().as_deref(), Some("Ctrl+G"));
+    assert!(app.timeout().is_some());
+    press(&mut app, "g");
+    assert_eq!(
+      app.cursor,
+      CellAddr::new(0, 0),
+      "sequence ran, 'g' did not start editing"
+    );
+    assert_eq!(app.mode, Mode::Navigate);
+
+    press(&mut app, "down right ctrl+g");
+    app.on_timeout();
+    assert_eq!(
+      app.cursor,
+      CellAddr::new(0, 1),
+      "prefix's own binding runs on timeout"
+    );
+
+    press(&mut app, "ctrl+g x");
+    assert!(app.message.as_deref().unwrap().contains("not bound"));
+    assert_eq!(app.mode, Mode::Navigate);
+  }
+
+  #[test]
+  fn prompt_save_as_and_open() {
+    let dir = std::env::temp_dir().join(format!("sheet-app-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = dir.join("book");
+    let mut app = app();
+    type_str(&mut app, "42");
+    press(&mut app, "ctrl+s");
+    assert_eq!(app.mode, Mode::Prompt(PromptKind::SaveAs));
+    type_str(&mut app, &base.display().to_string());
+    assert!(!app.is_modified(), "{:?}", app.message);
+    assert!(dir.join("book.sheet.yaml").exists());
+
+    let mut other = self::app();
+    press(&mut other, "ctrl+o");
+    type_str(
+      &mut other,
+      &dir.join("book.sheet.yaml").display().to_string(),
+    );
+    assert_eq!(other.book.raw(0, CellAddr::new(0, 0)), "42");
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]
