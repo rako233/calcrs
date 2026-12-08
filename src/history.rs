@@ -1,0 +1,269 @@
+//! Undo/redo: every workbook change is an `Op` that can be applied and reverted. Ops that belong
+//! together form one `Step` (one undo).
+
+use crate::address::CellAddr;
+use crate::workbook::{SheetId, Workbook};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+  SetCell {
+    sheet: SheetId,
+    addr: CellAddr,
+    old: String,
+    new: String,
+  },
+  AddSheet {
+    id: SheetId,
+    index: usize,
+    name: String,
+  },
+}
+
+impl Op {
+  fn apply(&self, wb: &mut Workbook) {
+    match self {
+      Op::SetCell {
+        sheet, addr, new, ..
+      } => set(wb, *sheet, *addr, new),
+      Op::AddSheet { id, index, name } => wb.insert_sheet(*index, *id, name),
+    }
+  }
+
+  fn revert(&self, wb: &mut Workbook) {
+    match self {
+      Op::SetCell {
+        sheet, addr, old, ..
+      } => set(wb, *sheet, *addr, old),
+      Op::AddSheet { id, .. } => {
+        wb.remove_sheet(*id);
+      }
+    }
+  }
+}
+
+fn set(wb: &mut Workbook, id: SheetId, addr: CellAddr, raw: &str) {
+  if let Some(i) = wb.index_of(id) {
+    wb.set_cell(i, addr, raw);
+  }
+}
+
+/// Where the cursor goes when a step is undone or redone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Location {
+  pub sheet: SheetId,
+  pub cursor: CellAddr,
+}
+
+#[derive(Debug)]
+struct Step {
+  id: u64,
+  ops: Vec<Op>,
+  loc: Location,
+}
+
+pub struct History {
+  undo: Vec<Step>,
+  redo: Vec<Step>,
+  limit: usize,
+  next_id: u64,
+  /// Id of the top undo step when the file was last saved/loaded.
+  saved: Option<u64>,
+}
+
+impl History {
+  pub fn new(limit: usize) -> Self {
+    Self {
+      undo: Vec::new(),
+      redo: Vec::new(),
+      limit: limit.max(1),
+      next_id: 0,
+      saved: None,
+    }
+  }
+
+  /// Record ops that have already been applied. A new change clears the redo stack.
+  pub fn record(&mut self, ops: Vec<Op>, loc: Location) {
+    if ops.is_empty() {
+      return;
+    }
+    self.redo.clear();
+    self.undo.push(Step {
+      id: self.next_id,
+      ops,
+      loc,
+    });
+    self.next_id += 1;
+    if self.undo.len() > self.limit {
+      self.undo.remove(0);
+    }
+  }
+
+  pub fn undo(&mut self, wb: &mut Workbook) -> Option<Location> {
+    let step = self.undo.pop()?;
+    for op in step.ops.iter().rev() {
+      op.revert(wb);
+    }
+    let loc = step.loc;
+    self.redo.push(step);
+    Some(loc)
+  }
+
+  pub fn redo(&mut self, wb: &mut Workbook) -> Option<Location> {
+    let step = self.redo.pop()?;
+    for op in &step.ops {
+      op.apply(wb);
+    }
+    let loc = step.loc;
+    self.undo.push(step);
+    Some(loc)
+  }
+
+  pub fn mark_saved(&mut self) {
+    self.saved = self.undo.last().map(|s| s.id);
+  }
+
+  /// True if the workbook differs from the last saved state (undoing back to it counts as clean).
+  pub fn is_modified(&self) -> bool {
+    self.undo.last().map(|s| s.id) != self.saved
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn a(s: &str) -> CellAddr {
+    CellAddr::parse(s).unwrap()
+  }
+
+  /// Set a cell on sheet 0 and record it, like the app does.
+  fn edit(wb: &mut Workbook, h: &mut History, addr: &str, raw: &str) {
+    let old = wb.set_cell(0, a(addr), raw);
+    let sheet = wb.sheets[0].id;
+    let op = Op::SetCell {
+      sheet,
+      addr: a(addr),
+      old,
+      new: raw.into(),
+    };
+    h.record(
+      vec![op],
+      Location {
+        sheet,
+        cursor: a(addr),
+      },
+    );
+  }
+
+  #[test]
+  fn undo_redo_cells_and_recalc() {
+    let (mut wb, mut h) = (Workbook::new(), History::new(100));
+    edit(&mut wb, &mut h, "A1", "1");
+    edit(&mut wb, &mut h, "A2", "=A1*10");
+    edit(&mut wb, &mut h, "A1", "5");
+    assert_eq!(wb.value(0, a("A2")).display(), "50");
+
+    let loc = h.undo(&mut wb).unwrap();
+    assert_eq!(loc.cursor, a("A1"));
+    assert_eq!(wb.value(0, a("A2")).display(), "10");
+    h.undo(&mut wb);
+    assert_eq!(wb.raw(0, a("A2")), "");
+    h.redo(&mut wb);
+    h.redo(&mut wb);
+    assert_eq!(wb.value(0, a("A2")).display(), "50");
+    assert!(h.redo(&mut wb).is_none());
+  }
+
+  #[test]
+  fn new_change_clears_redo() {
+    let (mut wb, mut h) = (Workbook::new(), History::new(100));
+    edit(&mut wb, &mut h, "A1", "1");
+    h.undo(&mut wb);
+    edit(&mut wb, &mut h, "B1", "2");
+    assert!(h.redo(&mut wb).is_none());
+    assert_eq!(wb.raw(0, a("A1")), "");
+  }
+
+  #[test]
+  fn grouped_step_undoes_together() {
+    let (mut wb, mut h) = (Workbook::new(), History::new(100));
+    let sheet = wb.sheets[0].id;
+    let mut ops = Vec::new();
+    for (addr, raw) in [("A1", "1"), ("A2", "2")] {
+      let old = wb.set_cell(0, a(addr), raw);
+      ops.push(Op::SetCell {
+        sheet,
+        addr: a(addr),
+        old,
+        new: raw.into(),
+      });
+    }
+    h.record(
+      ops,
+      Location {
+        sheet,
+        cursor: a("A1"),
+      },
+    );
+    h.undo(&mut wb);
+    assert_eq!((wb.raw(0, a("A1")), wb.raw(0, a("A2"))), ("", ""));
+  }
+
+  #[test]
+  fn limit_drops_oldest() {
+    let (mut wb, mut h) = (Workbook::new(), History::new(2));
+    for v in ["1", "2", "3"] {
+      edit(&mut wb, &mut h, "A1", v);
+    }
+    h.undo(&mut wb);
+    h.undo(&mut wb);
+    assert!(h.undo(&mut wb).is_none());
+    assert_eq!(wb.raw(0, a("A1")), "1");
+  }
+
+  #[test]
+  fn modified_tracking() {
+    let (mut wb, mut h) = (Workbook::new(), History::new(100));
+    assert!(!h.is_modified());
+    edit(&mut wb, &mut h, "A1", "1");
+    assert!(h.is_modified());
+    h.mark_saved();
+    assert!(!h.is_modified());
+    edit(&mut wb, &mut h, "A1", "2");
+    assert!(h.is_modified());
+    h.undo(&mut wb);
+    assert!(!h.is_modified());
+    h.undo(&mut wb);
+    assert!(h.is_modified());
+  }
+
+  #[test]
+  fn add_sheet_undo_redo_keeps_identity() {
+    let (mut wb, mut h) = (Workbook::new(), History::new(100));
+    edit(&mut wb, &mut h, "A1", "=Data!A1+1");
+    let index = wb.add_sheet("Data");
+    let id = wb.sheets[index].id;
+    let loc = Location {
+      sheet: id,
+      cursor: a("A1"),
+    };
+    h.record(
+      vec![Op::AddSheet {
+        id,
+        index,
+        name: "Data".into(),
+      }],
+      loc,
+    );
+    wb.set_cell(index, a("A1"), "1");
+    // (cell edit on Data intentionally not recorded; sheet removal discards it)
+    assert_eq!(wb.value(0, a("A1")).display(), "2");
+
+    h.undo(&mut wb);
+    assert_eq!(wb.sheets.len(), 1);
+    assert_eq!(wb.value(0, a("A1")).display(), "#REF!");
+    h.redo(&mut wb);
+    assert_eq!(wb.sheets[1].id, id);
+    assert_eq!(wb.value(0, a("A1")).display(), "1");
+  }
+}

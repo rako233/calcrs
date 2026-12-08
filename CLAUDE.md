@@ -44,6 +44,8 @@ From top to bottom:
   - `value`: `Value`, `ErrorKind`, coercion, comparison, number formatting
   - `formula/`: `lexer`, `parser` (AST), `eval` (`Ctx`, `Lookup` trait), `functions` (table)
   - `workbook`: sheets, cells, dependency graph, recalculation
+  - `history`: undo/redo operations
+  - `file`: YAML load/save
   - `app`: UI state, modes, input; `ui`: rendering
 - Check before committing: `cargo fmt`, `cargo clippy`, `cargo test`.
 
@@ -141,14 +143,21 @@ Rules that keep it robust and extendable:
 - Typed schema via `serde` structs; unknown fields are ignored on load (forward compatibility),
   so new features add optional fields instead of changing existing ones.
 - Cells are stored **sparse** (only non-empty cells), keyed by address.
-- Cell content is always stored as a quoted string, exactly as typed by the user (`"=SUM(A1:A3)"`,
-  `"42"`, `"'007"`). This avoids YAML type guessing (`no` -> false, `1.10` -> 1.1, etc.).
+- Cell content is stored as a string, exactly as typed by the user. The writer quotes every value
+  that YAML would otherwise read as another type (`'42'`, `'no'`, `'1.10'`); values that are
+  unambiguous strings stay bare (`=SUM(A1:A3)`, `Rent`). The loader also accepts unquoted scalars
+  in hand-written files (`value: 42` -> `42`, `value: true` -> `TRUE`).
+- Cells are written in row-major order (`A1`, `B1`, `A2`, ...) so diffs stay stable; any order
+  is accepted on load. Cell addresses are case-insensitive on load.
+- The loader rejects with a clear message: missing `format_version`, a newer version, no sheets,
+  empty or duplicate (case-insensitive) sheet names, invalid cell addresses, non-scalar values.
 - Computed values are not stored; they are recomputed on load.
 - Styles are stored as named styles referenced by cells, to avoid repeating attributes.
 - Saving writes to a temp file in the same directory and renames it (atomic save, no corrupt file
   on crash).
 
-Example:
+Example (target format; `styles` and `column_widths` are not implemented yet). The writer
+currently emits block style, not the flow style `{ value: ... }` shown here; both are valid.
 
 ```yaml
 format_version: 1
@@ -170,6 +179,17 @@ sheets:
 
 YAML crate: `serde_norway` (maintained drop-in fork of the unmaintained `serde_yaml`).
 
+Opening and saving:
+
+- `sheet <file>` opens a file; if it does not exist, an empty workbook is created and saved there
+  on the first save.
+- `Ctrl+S` saves; without a file name it asks with a "Save as" prompt in the status line.
+  `Ctrl+O` asks for a file to open. In prompts `~/` is expanded, and a name without extension
+  gets `.sheet.yaml`.
+- Quitting (`Ctrl+Q`) or opening another file with unsaved changes shows a warning; pressing the
+  same key again directly afterwards discards the changes.
+- The status line shows the file name and `[+]` when there are unsaved changes.
+
 ### Configuration and themes
 
 - Config directory follows XDG: `$XDG_CONFIG_HOME/sheet/` (default `~/.config/sheet/`).
@@ -190,7 +210,11 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   Backspace/Delete). `Enter` commits and moves down, `Tab` commits and moves right, `Esc`
   cancels.
 - **Menu**: entered via key combo (e.g. `Alt+F` for File) or `F10`; arrows/letters to choose,
-  `Esc` to leave.
+  `Esc` to leave. (Not implemented yet.)
+- **Prompt**: one-line input in the status line (file name for Save as / Open). `Enter` accepts,
+  `Esc` cancels.
+
+Key bindings are currently hard-coded in `app.rs` until the configurable keymap exists.
 
 Key bindings are configurable like vim mappings: per mode, in `config.yaml`, mapping a key or a
 **key sequence** to a named action. Sequences have a timeout (configurable).
@@ -219,12 +243,22 @@ any later command line call the same action layer.
 - History depth configurable in `config.yaml` (default 1000 steps).
 - Default keys: `Ctrl+Z` undo, `Ctrl+Y` redo.
 - Cursor position is restored on undo/redo to the location of the change.
+- Implementation (`history.rs`): `Op` (currently `SetCell`, `AddSheet`) with `apply`/`revert`;
+  a `Step` is a group of ops plus the cursor location. Ops refer to sheets by `SheetId`, so they
+  stay valid when sheets move; undoing `AddSheet` removes the sheet and redo re-inserts it with
+  the same id.
+- Entering the same content a cell already has is not recorded.
+- "Modified" is tracked by the id of the top undo step at save time, so undoing back to the saved
+  state counts as unmodified.
 
 ### Multiple sheets
 
 - A workbook contains one or more sheets, each with a unique name.
 - Sheet tabs are shown in the tab line below the table.
 - Actions: add, rename, delete, move, switch (`Ctrl+PageUp`/`Ctrl+PageDown` by default).
+  Implemented so far: add (`Shift+F11`, named `SheetN`, undoable) and switch.
+- Each sheet remembers its own cursor and scroll position.
+- The last sheet cannot be deleted.
 - Formulas can reference other sheets (`Sheet2!A1`). Renaming a sheet updates references;
   deleting a referenced sheet turns those references into `#REF!`.
 
