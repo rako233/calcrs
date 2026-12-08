@@ -229,10 +229,10 @@ Opening and saving:
   `COLORTERM` is `truecolor` or `24bit`.
 - Theme elements: `menu`, `menu_key`, `menu_active`, `menu_selected`, `menu_disabled`,
   `edit_address`, `edit_content`, `header`, `header_active`,
-  `cell`, `cell_cursor`, `cell_error`, `tabs`, `tab_active`, `status`. Elements missing in a theme
+  `cell`, `cell_cursor`, `cell_selected`, `cell_error`, `tabs`, `tab_active`, `status`. Elements missing in a theme
   file use the built-in default. `cell_error` and `cell_cursor` are applied on top of `cell`.
-- The built-in default theme uses only reverse video, bold, underline and basic red, so it works
-  on any terminal.
+- The built-in default theme uses only reverse video, bold, underline and basic ANSI colors
+  (red for errors, white on blue for the selection), so it works on any terminal.
 - `config.yaml` keys: `theme` (default `default`), `undo_limit` (1000), `key_timeout_ms` (1000),
   `leader` (`ctrl+space`), `keymap`. All optional.
 - Loading config never stops the app: an invalid `config.yaml`, a missing or invalid theme, or bad
@@ -300,7 +300,8 @@ layer. Current actions:
 
 - Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
-  `page_down`, `goto_row_start`, `goto_first_cell`, `edit_cell`, `clear_cell`, `menu` (opens
+  `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
+  `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
   File), `menu_file`, `menu_edit`, `menu_sheet`, `menu_format`, `menu_data`.
 - Menu: `menu_left`, `menu_right`, `menu_up`, `menu_down`, `menu_select`, `menu_close`.
 - Edit: `commit_down`, `commit_right`, `cancel`, `cursor_left/right`, `cursor_word_left/right`,
@@ -309,19 +310,33 @@ layer. Current actions:
 Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f12` save as, `ctrl+o` open, `ctrl+z` /
 `ctrl+y` undo/redo, `shift+f11` new sheet, `ctrl+pageup/pagedown` switch sheet, arrows, `tab` /
 `backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell,
-`enter`/`f2` edit, `delete` clear, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
+`shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
 format, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`.
+
+### Selection
+
+- A selection is the rectangle between an anchor and the cursor (`App.anchor`, `None` = only the
+  cursor cell). `shift+arrows` start or extend it; any plain movement, `esc`, editing a cell,
+  switching sheets or opening a file clears it.
+- Operations on the selection: clear contents (`delete`, formats are kept), bold / italic /
+  underline / clear formatting. Each is one undo step (grouped ops).
+- Undo/redo restores the cursor and the selection of the step (`Location.anchor`).
+- Display: the address box shows the range (`A1:B3`) instead of the cursor cell; the edit line
+  still shows the cursor cell's content. Selected cells use `cell_selected`, the cursor cell
+  keeps `cell_cursor`; column and row headers of the whole range use `header_active`.
 
 ### Cell formatting
 
 - A cell's format (`CellFormat`: `bold`, `italic`, `underline`) is stored per sheet separately
   from its content (`Sheet.formats`), like Excel: a cell can be formatted before it has content,
   and clearing the content (`Delete`) keeps the format. Default formats are not stored.
-- Bold/italic/underline toggle on the current cell; `clear_format` resets it. Every change is an
-  undoable `Op::SetFormat`. (Ranges/selection come later; then these apply to the selection.)
+- Bold/italic/underline toggle on the selection (or the cursor cell); `clear_format` resets it.
+  Toggles follow the cursor cell like Excel: if it has the attribute, the whole selection loses
+  it, otherwise the whole selection gets it. Every change is an undoable `Op::SetFormat`; a
+  range change is one undo step.
 - Rendering: the format's attributes are added on top of the theme's `cell` style (and below
   error/cursor highlighting).
 - Italic is `<leader> i` (no direct default: `Ctrl+I` is the same byte as `Tab` in most
@@ -331,7 +346,7 @@ sheet. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 ### Menu
 
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Edit
-  cell, Clear cell, Go to first cell), **Sheet** (New sheet, Next sheet, Previous sheet),
+  cell, Clear contents, Go to first cell), **Sheet** (New sheet, Next sheet, Previous sheet),
   **Format** (Bold, Italic, Underline, Clear formatting), **Data** (Sort ascending, Sort
   descending). Data items are shown disabled until implemented.
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for

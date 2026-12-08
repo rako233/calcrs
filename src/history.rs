@@ -70,6 +70,8 @@ fn set_format(wb: &mut Workbook, id: SheetId, addr: CellAddr, f: CellFormat) {
 pub struct Location {
   pub sheet: SheetId,
   pub cursor: CellAddr,
+  /// Selection anchor at the time of the change, restored with the cursor.
+  pub anchor: Option<CellAddr>,
 }
 
 #[derive(Debug)]
@@ -169,6 +171,7 @@ mod tests {
       Location {
         sheet,
         cursor: a(addr),
+        anchor: None,
       },
     );
   }
@@ -212,6 +215,7 @@ mod tests {
       Location {
         sheet,
         cursor: a("B2"),
+        anchor: None,
       },
     );
     h.undo(&mut wb);
@@ -253,6 +257,7 @@ mod tests {
       Location {
         sheet,
         cursor: a("A1"),
+        anchor: None,
       },
     );
     h.undo(&mut wb);
@@ -296,6 +301,7 @@ mod tests {
     let loc = Location {
       sheet: id,
       cursor: a("A1"),
+      anchor: None,
     };
     h.record(
       vec![Op::AddSheet {
