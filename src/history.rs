@@ -2,7 +2,7 @@
 //! together form one `Step` (one undo).
 
 use crate::address::CellAddr;
-use crate::workbook::{SheetId, Workbook};
+use crate::workbook::{CellFormat, SheetId, Workbook};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
@@ -11,6 +11,12 @@ pub enum Op {
     addr: CellAddr,
     old: String,
     new: String,
+  },
+  SetFormat {
+    sheet: SheetId,
+    addr: CellAddr,
+    old: CellFormat,
+    new: CellFormat,
   },
   AddSheet {
     id: SheetId,
@@ -25,6 +31,9 @@ impl Op {
       Op::SetCell {
         sheet, addr, new, ..
       } => set(wb, *sheet, *addr, new),
+      Op::SetFormat {
+        sheet, addr, new, ..
+      } => set_format(wb, *sheet, *addr, *new),
       Op::AddSheet { id, index, name } => wb.insert_sheet(*index, *id, name),
     }
   }
@@ -34,6 +43,9 @@ impl Op {
       Op::SetCell {
         sheet, addr, old, ..
       } => set(wb, *sheet, *addr, old),
+      Op::SetFormat {
+        sheet, addr, old, ..
+      } => set_format(wb, *sheet, *addr, *old),
       Op::AddSheet { id, .. } => {
         wb.remove_sheet(*id);
       }
@@ -44,6 +56,12 @@ impl Op {
 fn set(wb: &mut Workbook, id: SheetId, addr: CellAddr, raw: &str) {
   if let Some(i) = wb.index_of(id) {
     wb.set_cell(i, addr, raw);
+  }
+}
+
+fn set_format(wb: &mut Workbook, id: SheetId, addr: CellAddr, f: CellFormat) {
+  if let Some(i) = wb.index_of(id) {
+    wb.set_format(i, addr, f);
   }
 }
 
@@ -172,6 +190,38 @@ mod tests {
     h.redo(&mut wb);
     assert_eq!(wb.value(0, a("A2")).display(), "50");
     assert!(h.redo(&mut wb).is_none());
+  }
+
+  #[test]
+  fn undo_redo_format() {
+    let (mut wb, mut h) = (Workbook::new(), History::new(100));
+    let sheet = wb.sheets[0].id;
+    let bold = CellFormat {
+      bold: true,
+      ..Default::default()
+    };
+    let old = wb.set_format(0, a("B2"), bold);
+    let op = Op::SetFormat {
+      sheet,
+      addr: a("B2"),
+      old,
+      new: bold,
+    };
+    h.record(
+      vec![op],
+      Location {
+        sheet,
+        cursor: a("B2"),
+      },
+    );
+    h.undo(&mut wb);
+    assert!(wb.format(0, a("B2")).is_default());
+    assert!(
+      wb.sheets[0].formats.is_empty(),
+      "default format is not stored"
+    );
+    h.redo(&mut wb);
+    assert!(wb.format(0, a("B2")).bold);
   }
 
   #[test]

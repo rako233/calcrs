@@ -1,6 +1,6 @@
 //! Workbook file format: YAML, see CLAUDE.md "File format".
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -10,14 +10,67 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::address::CellAddr;
-use crate::workbook::Workbook;
+use crate::workbook::{self, CellFormat, Workbook};
 
 pub const FORMAT_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 struct FileData {
   format_version: u32,
+  /// Named cell styles, referenced by `style:` in cells.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  styles: BTreeMap<String, StyleData>,
   sheets: Vec<SheetData>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy)]
+#[serde(default)]
+struct StyleData {
+  #[serde(skip_serializing_if = "is_false")]
+  bold: bool,
+  #[serde(skip_serializing_if = "is_false")]
+  italic: bool,
+  #[serde(skip_serializing_if = "is_false")]
+  underline: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+  !b
+}
+
+impl From<CellFormat> for StyleData {
+  fn from(f: CellFormat) -> Self {
+    Self {
+      bold: f.bold,
+      italic: f.italic,
+      underline: f.underline,
+    }
+  }
+}
+
+impl From<StyleData> for CellFormat {
+  fn from(s: StyleData) -> Self {
+    Self {
+      bold: s.bold,
+      italic: s.italic,
+      underline: s.underline,
+    }
+  }
+}
+
+/// Style names are generated from the attributes on save (`bold`, `bold_italic`, ...), so files
+/// stay readable; hand-written files may use any name.
+fn style_name(f: CellFormat) -> String {
+  [
+    (f.bold, "bold"),
+    (f.italic, "italic"),
+    (f.underline, "underline"),
+  ]
+  .iter()
+  .filter(|(on, _)| *on)
+  .map(|(_, n)| *n)
+  .collect::<Vec<_>>()
+  .join("_")
 }
 
 #[derive(Serialize, Deserialize)]
@@ -34,8 +87,15 @@ struct Cells(Vec<(CellAddr, CellData)>);
 
 #[derive(Serialize, Deserialize)]
 struct CellData {
-  #[serde(deserialize_with = "scalar_as_string")]
+  /// Raw content; empty for a cell that only has a style.
+  #[serde(
+    default,
+    deserialize_with = "scalar_as_string",
+    skip_serializing_if = "String::is_empty"
+  )]
   value: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  style: Option<String>,
 }
 
 impl Serialize for Cells {
@@ -76,28 +136,46 @@ fn scalar_as_string<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error>
 }
 
 pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
+  let mut styles = BTreeMap::new();
+  let sheets = wb
+    .sheets
+    .iter()
+    .map(|s| {
+      // Union of cells with content and cells with a format.
+      let mut cells: BTreeMap<CellAddr, CellData> = s
+        .cells
+        .iter()
+        .map(|(a, c)| {
+          (
+            *a,
+            CellData {
+              value: c.raw.clone(),
+              style: None,
+            },
+          )
+        })
+        .collect();
+      for (a, f) in &s.formats {
+        let name = style_name(*f);
+        styles.insert(name.clone(), StyleData::from(*f));
+        cells
+          .entry(*a)
+          .or_insert(CellData {
+            value: String::new(),
+            style: None,
+          })
+          .style = Some(name);
+      }
+      SheetData {
+        name: s.name.clone(),
+        cells: Cells(cells.into_iter().collect()),
+      }
+    })
+    .collect();
   let data = FileData {
     format_version: FORMAT_VERSION,
-    sheets: wb
-      .sheets
-      .iter()
-      .map(|s| SheetData {
-        name: s.name.clone(),
-        cells: Cells(
-          s.cells
-            .iter()
-            .map(|(a, c)| {
-              (
-                *a,
-                CellData {
-                  value: c.raw.clone(),
-                },
-              )
-            })
-            .collect(),
-        ),
-      })
-      .collect(),
+    styles,
+    sheets,
   };
   Ok(serde_norway::to_string(&data)?)
 }
@@ -126,18 +204,29 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
     }
     seen.push(s.name.clone());
   }
-  Ok(Workbook::from_sheets(
-    data
-      .sheets
-      .into_iter()
-      .map(|s| {
-        (
-          s.name,
-          s.cells.0.into_iter().map(|(a, c)| (a, c.value)).collect(),
-        )
-      })
-      .collect(),
-  ))
+  let mut sheets = Vec::with_capacity(data.sheets.len());
+  for s in data.sheets {
+    let mut cells = Vec::new();
+    let mut formats = Vec::new();
+    for (addr, c) in s.cells.0 {
+      if let Some(name) = c.style {
+        let Some(style) = data.styles.get(&name) else {
+          bail!(
+            "cell {addr} in sheet '{}' uses unknown style '{name}'",
+            s.name
+          );
+        };
+        formats.push((addr, CellFormat::from(*style)));
+      }
+      cells.push((addr, c.value));
+    }
+    sheets.push(workbook::SheetData {
+      name: s.name,
+      cells,
+      formats,
+    });
+  }
+  Ok(Workbook::from_sheets(sheets))
 }
 
 pub fn load(path: &Path) -> anyhow::Result<Workbook> {
@@ -208,6 +297,62 @@ mod tests {
   }
 
   #[test]
+  fn styles_roundtrip() {
+    let mut wb = Workbook::new();
+    let bold = CellFormat {
+      bold: true,
+      ..Default::default()
+    };
+    let all = CellFormat {
+      bold: true,
+      italic: true,
+      underline: true,
+    };
+    wb.set_cell(0, a("A1"), "Title");
+    wb.set_format(0, a("A1"), bold);
+    wb.set_format(0, a("B1"), all); // formatted but empty
+    wb.set_format(0, a("C1"), bold);
+    let yaml = to_yaml(&wb).unwrap();
+    assert!(
+      yaml.contains("styles:\n  bold:\n    bold: true\n"),
+      "{yaml}"
+    );
+    assert!(yaml.contains("bold_italic_underline:"), "{yaml}");
+    assert!(
+      !yaml.contains("italic: false"),
+      "false attributes are omitted:\n{yaml}"
+    );
+    let wb2 = from_yaml(&yaml).unwrap();
+    assert_eq!(wb2.format(0, a("A1")), bold);
+    assert_eq!(wb2.format(0, a("B1")), all);
+    assert_eq!(wb2.raw(0, a("B1")), "");
+    assert!(
+      !wb2.sheets[0].cells.contains_key(&a("B1")),
+      "style-only cell has no content"
+    );
+    assert_eq!(to_yaml(&wb2).unwrap(), yaml);
+  }
+
+  #[test]
+  fn hand_written_style_names() {
+    let text = r#"
+format_version: 1
+styles:
+  header: { bold: true, underline: true }
+sheets:
+  - name: S
+    cells:
+      A1: { value: Name, style: header }
+"#;
+    let wb = from_yaml(text).unwrap();
+    let f = wb.format(0, a("A1"));
+    assert!(f.bold && f.underline && !f.italic);
+    let bad = text.replace("style: header", "style: nope");
+    let err = format!("{:#}", from_yaml(&bad).err().unwrap());
+    assert!(err.contains("unknown style 'nope'"), "{err}");
+  }
+
+  #[test]
   fn cells_written_row_major() {
     let mut wb = Workbook::new();
     for addr in ["B2", "A10", "A2", "B1", "A1"] {
@@ -230,7 +375,7 @@ sheets:
   - name: S
     cells:
       a1: { value: 42 }
-      A2: { value: true, style: bold }
+      A2: { value: true }
       A3: { value: '=A1+1' }
   - name: Empty
 "#;

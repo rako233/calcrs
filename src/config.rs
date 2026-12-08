@@ -178,7 +178,6 @@ key_timeout_ms: {timeout}
 #     "ctrl+g t": next_sheet
 #     "f5": null
 #   edit:
-#     "ctrl+a": cursor_line_start
 #     "ctrl+e": cursor_line_end
 "#,
     theme = d.theme,

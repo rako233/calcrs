@@ -44,6 +44,30 @@ pub struct Sheet {
   pub id: SheetId,
   pub name: String,
   pub cells: HashMap<CellAddr, Cell>,
+  /// Cell formatting, independent of content (a formatted cell may be empty). Cells with the
+  /// default format are not stored.
+  pub formats: HashMap<CellAddr, CellFormat>,
+}
+
+/// Text attributes of a cell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CellFormat {
+  pub bold: bool,
+  pub italic: bool,
+  pub underline: bool,
+}
+
+impl CellFormat {
+  pub fn is_default(&self) -> bool {
+    *self == Self::default()
+  }
+}
+
+/// Loaded sheet data for `Workbook::from_sheets`.
+pub struct SheetData {
+  pub name: String,
+  pub cells: Vec<(CellAddr, String)>,
+  pub formats: Vec<(CellAddr, CellFormat)>,
 }
 
 pub struct Workbook {
@@ -66,21 +90,32 @@ impl Workbook {
   }
 
   /// Build a workbook from loaded data: (sheet name, [(address, raw content)]).
-  pub fn from_sheets(sheets: Vec<(String, Vec<(CellAddr, String)>)>) -> Self {
+  pub fn from_sheets(sheets: Vec<SheetData>) -> Self {
     let mut wb = Self {
       sheets: Vec::new(),
       next_id: 0,
       deps: Deps::default(),
     };
-    for (name, cells) in sheets {
+    for data in sheets {
       let id = wb.next_id;
       wb.next_id += 1;
-      let cells = cells
+      let cells = data
+        .cells
         .into_iter()
         .filter(|(_, raw)| !raw.is_empty())
         .map(|(addr, raw)| (addr, Cell::new(raw)))
         .collect();
-      wb.sheets.push(Sheet { id, name, cells });
+      let formats = data
+        .formats
+        .into_iter()
+        .filter(|(_, f)| !f.is_default())
+        .collect();
+      wb.sheets.push(Sheet {
+        id,
+        name: data.name,
+        cells,
+        formats,
+      });
     }
     wb.rebuild();
     wb
@@ -103,6 +138,7 @@ impl Workbook {
         id,
         name: name.to_string(),
         cells: HashMap::new(),
+        formats: HashMap::new(),
       },
     );
     // References to this name may have been dangling until now.
@@ -136,6 +172,25 @@ impl Workbook {
       .cells
       .get(&addr)
       .map_or("", |c| c.raw.as_str())
+  }
+
+  pub fn format(&self, sheet: usize, addr: CellAddr) -> CellFormat {
+    self.sheets[sheet]
+      .formats
+      .get(&addr)
+      .copied()
+      .unwrap_or_default()
+  }
+
+  /// Set a cell's format and return the previous one.
+  pub fn set_format(&mut self, sheet: usize, addr: CellAddr, format: CellFormat) -> CellFormat {
+    let formats = &mut self.sheets[sheet].formats;
+    let old = if format.is_default() {
+      formats.remove(&addr)
+    } else {
+      formats.insert(addr, format)
+    };
+    old.unwrap_or_default()
   }
 
   pub fn value(&self, sheet: usize, addr: CellAddr) -> &Value {
