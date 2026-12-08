@@ -1,0 +1,18 @@
+# Example dark theme. Copy to ~/.config/sheet/themes/dark.yaml and set `theme: dark`.
+# Colors: "#rrggbb" (24 bit, converted to the nearest 256 color if the terminal does not set
+# COLORTERM=truecolor), a 256-color index (0..255), or a name (black, red, green, yellow, blue,
+# magenta, cyan, gray, darkgray, light_red, ..., white, default).
+# Attributes: bold, italic, underline, reverse. Elements left out use the built-in default.
+
+menu:          { fg: "#d8dee9", bg: "#3b4252" }
+menu_key:      { fg: "#88c0d0", bg: "#3b4252", underline: true }
+edit_address:  { fg: "#88c0d0", bold: true }
+edit_content:  { fg: "#eceff4" }
+header:        { fg: "#d8dee9", bg: "#434c5e" }
+header_active: { fg: "#2e3440", bg: "#88c0d0", bold: true }
+cell:          { fg: "#e5e9f0", bg: "#2e3440" }
+cell_cursor:   { fg: "#2e3440", bg: "#88c0d0" }
+cell_error:    { fg: "#bf616a", bold: true }
+tabs:          { fg: "#d8dee9", bg: "#3b4252" }
+tab_active:    { fg: "#2e3440", bg: "#a3be8c", bold: true }
+status:        { fg: "#eceff4", bg: "#4c566a" }
