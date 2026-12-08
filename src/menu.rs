@@ -73,7 +73,13 @@ pub static MENUS: &[Menu] = &[
   },
   Menu {
     title: "F&ormat",
-    items: &[todo("&Bold"), todo("&Italic"), todo("&Underline")],
+    items: &[
+      item("&Bold", Action::ToggleBold),
+      item("&Italic", Action::ToggleItalic),
+      item("&Underline", Action::ToggleUnderline),
+      sep(),
+      item("&Clear formatting", Action::ClearFormat),
+    ],
   },
   Menu {
     title: "&Data",
@@ -203,8 +209,8 @@ mod tests {
     assert_eq!(file.next_item(1, 1), 3, "skips separator");
     assert_eq!(file.next_item(0, -1), 6, "wraps to Quit");
     assert_eq!(file.item_for_key('Q'), Some(6));
-    let format = &MENUS[3];
-    assert_eq!(format.next_item(0, 1), 0, "nothing selectable");
-    assert_eq!(format.item_for_key('b'), None);
+    let data = &MENUS[4];
+    assert_eq!(data.next_item(0, 1), 0, "nothing selectable");
+    assert_eq!(data.item_for_key('a'), None);
   }
 }

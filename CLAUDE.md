@@ -160,10 +160,14 @@ Rules that keep it robust and extendable:
   empty or duplicate (case-insensitive) sheet names, invalid cell addresses, non-scalar values.
 - Computed values are not stored; they are recomputed on load.
 - Styles are stored as named styles referenced by cells, to avoid repeating attributes.
+  On save the names are generated from the attributes (`bold`, `bold_italic`,
+  `bold_italic_underline`, ...) and only `true` attributes are written; hand-written files may use
+  any name. A cell referencing an undefined style is a load error. A cell may have only a style
+  and no `value` (formatted but empty).
 - Saving writes to a temp file in the same directory and renames it (atomic save, no corrupt file
   on crash).
 
-Example (target format; `styles` and `column_widths` are not implemented yet). The writer
+Example (target format; `column_widths` and `number_format` are not implemented yet). The writer
 currently emits block style, not the flow style `{ value: ... }` shown here; both are valid.
 
 ```yaml
@@ -278,7 +282,7 @@ keymap:
 All actions are named, and menus, key bindings and any later command line call the same action
 layer. Current actions:
 
-- Navigate: `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
+- Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `goto_row_start`, `goto_first_cell`, `edit_cell`, `clear_cell`, `menu` (opens
   File), `menu_file`, `menu_edit`, `menu_sheet`, `menu_format`, `menu_data`.
@@ -289,16 +293,29 @@ layer. Current actions:
 Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f12` save as, `ctrl+o` open, `ctrl+z` /
 `ctrl+y` undo/redo, `shift+f11` new sheet, `ctrl+pageup/pagedown` switch sheet, arrows, `tab` /
 `backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell,
-`enter`/`f2` edit, `delete` clear, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
+`enter`/`f2` edit, `delete` clear, `ctrl+b` bold, `alt+i` italic, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
 select, `esc`/`f10` close. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`.
+
+### Cell formatting
+
+- A cell's format (`CellFormat`: `bold`, `italic`, `underline`) is stored per sheet separately
+  from its content (`Sheet.formats`), like Excel: a cell can be formatted before it has content,
+  and clearing the content (`Delete`) keeps the format. Default formats are not stored.
+- Bold/italic/underline toggle on the current cell; `clear_format` resets it. Every change is an
+  undoable `Op::SetFormat`. (Ranges/selection come later; then these apply to the selection.)
+- Rendering: the format's attributes are added on top of the theme's `cell` style (and below
+  error/cursor highlighting).
+- Italic defaults to `Alt+I` because `Ctrl+I` is the same byte as `Tab` in most terminals. It can
+  be rebound in `config.yaml`. `Ctrl+B` is free here: the user's tmux prefix is `Ctrl+A`, so
+  default bindings and config examples must not use `Ctrl+A`.
 
 ### Menu
 
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Edit
   cell, Clear cell, Go to first cell), **Sheet** (New sheet, Next sheet, Previous sheet),
-  **Format** (Bold, Italic, Underline), **Data** (Sort ascending, Sort descending). Format and
-  Data items are shown disabled until implemented.
+  **Format** (Bold, Italic, Underline, Clear formatting), **Data** (Sort ascending, Sort
+  descending). Data items are shown disabled until implemented.
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
   confirmation like `Open`/`Quit` when there are unsaved changes.
 - `&` in a label marks the accelerator letter (underlined). Accelerators are unique per menu and

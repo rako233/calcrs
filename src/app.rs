@@ -12,7 +12,7 @@ use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
 use crate::theme::Styles;
-use crate::workbook::{SheetId, Workbook};
+use crate::workbook::{CellFormat, SheetId, Workbook};
 
 pub const FILE_EXT: &str = ".sheet.yaml";
 
@@ -445,6 +445,16 @@ impl App {
         self.mode = Mode::Edit;
       }
       Action::ClearCell => self.set_current(""),
+      Action::ToggleBold => self.change_format(|f| CellFormat { bold: !f.bold, ..f }),
+      Action::ToggleItalic => self.change_format(|f| CellFormat {
+        italic: !f.italic,
+        ..f
+      }),
+      Action::ToggleUnderline => self.change_format(|f| CellFormat {
+        underline: !f.underline,
+        ..f
+      }),
+      Action::ClearFormat => self.change_format(|_| CellFormat::default()),
       // Actions of other modes cannot be bound in navigate mode (rejected by the keymap).
       _ => {}
     }
@@ -493,6 +503,23 @@ impl App {
         addr: loc.cursor,
         old,
         new: raw.to_string(),
+      };
+      self.history.record(vec![op], loc);
+    }
+  }
+
+  /// Change the current cell's format and record it for undo.
+  fn change_format(&mut self, change: impl FnOnce(CellFormat) -> CellFormat) {
+    let loc = self.location();
+    let old = self.book.format(self.active_sheet, self.cursor);
+    let new = change(old);
+    if new != old {
+      self.book.set_format(self.active_sheet, self.cursor, new);
+      let op = Op::SetFormat {
+        sheet: loc.sheet,
+        addr: loc.cursor,
+        old,
+        new,
       };
       self.history.record(vec![op], loc);
     }
@@ -754,9 +781,9 @@ mod tests {
     assert_eq!(app.active_sheet, 0, "Sheet > Next sheet wraps");
 
     // Disabled items do nothing and keep the menu open.
-    press(&mut app, "alt+o enter");
-    assert_eq!(app.mode, Mode::Menu { menu: 3, item: 0 });
-    app.handle_key(Chord::parse("b").unwrap());
+    press(&mut app, "alt+d enter");
+    assert_eq!(app.mode, Mode::Menu { menu: 4, item: 0 });
+    app.handle_key(Chord::parse("a").unwrap());
     assert!(matches!(app.mode, Mode::Menu { .. }));
   }
 
@@ -767,6 +794,32 @@ mod tests {
     app.handle_key(Chord::parse("z").unwrap());
     assert!(matches!(app.mode, Mode::Menu { .. }));
     assert_eq!(app.current_raw(), "");
+  }
+
+  #[test]
+  fn formatting_toggles_undo_and_survives_clear() {
+    let mut app = app();
+    type_str(&mut app, "x");
+    press(&mut app, "up ctrl+b alt+i");
+    let f = app.book.format(0, app.cursor);
+    assert!(f.bold && f.italic && !f.underline);
+    press(&mut app, "ctrl+b");
+    assert!(!app.book.format(0, app.cursor).bold, "toggles off");
+    press(&mut app, "ctrl+z");
+    assert!(app.book.format(0, app.cursor).bold, "undo");
+    press(&mut app, "delete");
+    assert_eq!(app.current_raw(), "");
+    assert!(
+      app.book.format(0, app.cursor).bold,
+      "clearing content keeps format"
+    );
+    // Format menu: Underline via accelerator, then Clear formatting.
+    press(&mut app, "alt+o");
+    app.handle_key(Chord::parse("u").unwrap());
+    assert!(app.book.format(0, app.cursor).underline);
+    press(&mut app, "alt+o");
+    app.handle_key(Chord::parse("c").unwrap());
+    assert!(app.book.format(0, app.cursor).is_default());
   }
 
   #[test]

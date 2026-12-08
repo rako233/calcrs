@@ -14,6 +14,7 @@ use crate::{
   keymap::{Action, KeyMode},
   menu::{MENUS, SEPARATOR, plain_label, split_label},
   value::Value,
+  workbook::CellFormat,
 };
 
 const COL_WIDTH: u16 = 10;
@@ -221,7 +222,9 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
     for col in app.scroll.col..app.scroll.col + visible_cols {
       let addr = CellAddr::new(col, row);
       let value = app.book.value(app.active_sheet, addr);
-      let mut style = st.cell;
+      let mut style = st
+        .cell
+        .add_modifier(format_modifiers(app.book.format(app.active_sheet, addr)));
       if matches!(value, Value::Error(_)) {
         style = style.patch(st.cell_error);
       }
@@ -294,6 +297,20 @@ fn key_hints(app: &App) -> String {
   .filter_map(|(a, label)| app.hint(*a).map(|k| format!("{k} {label}")))
   .collect::<Vec<_>>()
   .join("  ")
+}
+
+fn format_modifiers(f: CellFormat) -> Modifier {
+  let mut m = Modifier::empty();
+  if f.bold {
+    m |= Modifier::BOLD;
+  }
+  if f.italic {
+    m |= Modifier::ITALIC;
+  }
+  if f.underline {
+    m |= Modifier::UNDERLINED;
+  }
+  m
 }
 
 /// Render a value into exactly `w` chars with a 1-char gap on the right. Text is left aligned
