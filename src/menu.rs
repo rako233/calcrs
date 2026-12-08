@@ -58,7 +58,7 @@ pub static MENUS: &[Menu] = &[
       item("&Redo", Action::Redo),
       sep(),
       item("&Edit cell", Action::EditCell),
-      item("&Clear cell", Action::ClearCell),
+      item("&Clear contents", Action::ClearCell),
       sep(),
       item("Go to &first cell", Action::FirstCell),
     ],

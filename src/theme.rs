@@ -183,6 +183,8 @@ theme! {
   cell,
   /// The cell under the cursor (applied on top of `cell`).
   cell_cursor,
+  /// Selected cells other than the cursor cell (applied on top of `cell`).
+  cell_selected,
   /// Cells showing an error value (applied on top of `cell`).
   cell_error,
   /// Sheet tab line.
@@ -194,7 +196,7 @@ theme! {
 }
 
 impl Default for Theme {
-  /// Works on any terminal: only reverse video, bold, underline and the basic red.
+  /// Works on any terminal: only reverse video, bold, underline and basic ANSI colors.
   fn default() -> Self {
     let bold = StyleDef {
       bold: true,
@@ -221,6 +223,11 @@ impl Default for Theme {
       },
       cell: StyleDef::default(),
       cell_cursor: StyleDef::reverse(),
+      cell_selected: StyleDef {
+        fg: Some(ColorDef::Named(Color::White)),
+        bg: Some(ColorDef::Named(Color::Blue)),
+        ..Default::default()
+      },
       cell_error: StyleDef {
         fg: Some(ColorDef::Named(Color::Red)),
         ..Default::default()

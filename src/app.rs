@@ -146,6 +146,8 @@ pub struct App {
   history: History,
   pub active_sheet: usize,
   pub cursor: CellAddr,
+  /// Other corner of the selection; `None` = only the cursor cell is selected.
+  pub anchor: Option<CellAddr>,
   /// Top-left visible cell, adjusted by the UI to keep the cursor visible.
   pub scroll: CellAddr,
   /// Visible table rows, set by the UI; used for page up/down.
@@ -177,6 +179,7 @@ impl App {
       history: History::new(settings.undo_limit),
       active_sheet: 0,
       cursor: CellAddr::default(),
+      anchor: None,
       scroll: CellAddr::default(),
       page_rows: 20,
       views: HashMap::new(),
@@ -263,6 +266,7 @@ impl App {
     Location {
       sheet: self.active_id(),
       cursor: self.cursor,
+      anchor: self.anchor,
     }
   }
 
@@ -443,36 +447,53 @@ impl App {
         let n = self.book.sheets.len();
         self.switch_sheet((self.active_sheet + n - 1) % n);
       }
-      Action::MoveLeft => self.move_cursor(-1, 0),
-      Action::MoveRight => self.move_cursor(1, 0),
-      Action::MoveUp => self.move_cursor(0, -1),
-      Action::MoveDown => self.move_cursor(0, 1),
+      Action::MoveLeft => self.move_to(-1, 0, false),
+      Action::MoveRight => self.move_to(1, 0, false),
+      Action::MoveUp => self.move_to(0, -1, false),
+      Action::MoveDown => self.move_to(0, 1, false),
+      Action::SelectLeft => self.move_to(-1, 0, true),
+      Action::SelectRight => self.move_to(1, 0, true),
+      Action::SelectUp => self.move_to(0, -1, true),
+      Action::SelectDown => self.move_to(0, 1, true),
+      Action::ClearSelection => self.anchor = None,
       Action::PageUp => {
-        self.move_cursor(0, -page);
+        self.move_to(0, -page, false);
         self.scroll.row = self.scroll.row.saturating_sub(page as u32);
       }
       Action::PageDown => {
-        self.move_cursor(0, page);
+        self.move_to(0, page, false);
         self.scroll.row += page as u32;
       }
-      Action::RowStart => self.cursor.col = 0,
-      Action::FirstCell => self.cursor = CellAddr::default(),
+      Action::RowStart => {
+        self.anchor = None;
+        self.cursor.col = 0;
+      }
+      Action::FirstCell => {
+        self.anchor = None;
+        self.cursor = CellAddr::default();
+      }
       Action::EditCell => {
+        self.anchor = None;
         let raw = self.current_raw().to_string();
         self.edit.start(&raw);
         self.mode = Mode::Edit;
       }
-      Action::ClearCell => self.set_current(""),
-      Action::ToggleBold => self.change_format(|f| CellFormat { bold: !f.bold, ..f }),
-      Action::ToggleItalic => self.change_format(|f| CellFormat {
-        italic: !f.italic,
+      Action::ClearCell => self.clear_selection_contents(),
+      // Toggles follow the cursor cell, like common spreadsheets: if it is bold, the selection becomes
+      // not bold, otherwise all of it becomes bold.
+      Action::ToggleBold => self.change_format(|cur, f| CellFormat {
+        bold: !cur.bold,
         ..f
       }),
-      Action::ToggleUnderline => self.change_format(|f| CellFormat {
-        underline: !f.underline,
+      Action::ToggleItalic => self.change_format(|cur, f| CellFormat {
+        italic: !cur.italic,
         ..f
       }),
-      Action::ClearFormat => self.change_format(|_| CellFormat::default()),
+      Action::ToggleUnderline => self.change_format(|cur, f| CellFormat {
+        underline: !cur.underline,
+        ..f
+      }),
+      Action::ClearFormat => self.change_format(|_, _| CellFormat::default()),
       // Actions of other modes cannot be bound in navigate mode (rejected by the keymap).
       _ => {}
     }
@@ -526,21 +547,77 @@ impl App {
     }
   }
 
-  /// Change the current cell's format and record it for undo.
-  fn change_format(&mut self, change: impl FnOnce(CellFormat) -> CellFormat) {
+  /// Selected range as (top-left, bottom-right).
+  pub fn selection(&self) -> (CellAddr, CellAddr) {
+    let a = self.anchor.unwrap_or(self.cursor);
+    let c = self.cursor;
+    (
+      CellAddr::new(a.col.min(c.col), a.row.min(c.row)),
+      CellAddr::new(a.col.max(c.col), a.row.max(c.row)),
+    )
+  }
+
+  /// More than one cell selected.
+  pub fn has_range(&self) -> bool {
+    self.anchor.is_some_and(|a| a != self.cursor)
+  }
+
+  pub fn is_selected(&self, addr: CellAddr) -> bool {
+    let (lo, hi) = self.selection();
+    (lo.col..=hi.col).contains(&addr.col) && (lo.row..=hi.row).contains(&addr.row)
+  }
+
+  fn selected_cells(&self) -> impl Iterator<Item = CellAddr> + use<> {
+    let (lo, hi) = self.selection();
+    (lo.row..=hi.row).flat_map(move |r| (lo.col..=hi.col).map(move |c| CellAddr::new(c, r)))
+  }
+
+  /// Clear the content of all selected cells as one undo step (formats are kept).
+  fn clear_selection_contents(&mut self) {
     let loc = self.location();
-    let old = self.book.format(self.active_sheet, self.cursor);
-    let new = change(old);
-    if new != old {
-      self.book.set_format(self.active_sheet, self.cursor, new);
-      let op = Op::SetFormat {
-        sheet: loc.sheet,
-        addr: loc.cursor,
-        old,
-        new,
-      };
-      self.history.record(vec![op], loc);
+    let id = loc.sheet;
+    let mut addrs: Vec<CellAddr> = self.book.sheets[self.active_sheet]
+      .cells
+      .keys()
+      .copied()
+      .filter(|a| self.is_selected(*a))
+      .collect();
+    addrs.sort_by_key(|a| (a.row, a.col));
+    let ops = addrs
+      .into_iter()
+      .map(|addr| {
+        let old = self.book.set_cell(self.active_sheet, addr, "");
+        Op::SetCell {
+          sheet: id,
+          addr,
+          old,
+          new: String::new(),
+        }
+      })
+      .collect();
+    self.history.record(ops, loc);
+  }
+
+  /// Change the format of all selected cells as one undo step. `change` gets the cursor cell's
+  /// format and the cell's own format.
+  fn change_format(&mut self, change: impl Fn(CellFormat, CellFormat) -> CellFormat) {
+    let loc = self.location();
+    let cur = self.book.format(self.active_sheet, self.cursor);
+    let mut ops = Vec::new();
+    for addr in self.selected_cells() {
+      let old = self.book.format(self.active_sheet, addr);
+      let new = change(cur, old);
+      if new != old {
+        self.book.set_format(self.active_sheet, addr, new);
+        ops.push(Op::SetFormat {
+          sheet: loc.sheet,
+          addr,
+          old,
+          new,
+        });
+      }
     }
+    self.history.record(ops, loc);
   }
 
   fn undo(&mut self) {
@@ -563,6 +640,7 @@ impl App {
       Some(i) => {
         self.switch_sheet(i);
         self.cursor = loc.cursor;
+        self.anchor = loc.anchor;
       }
       None => self.switch_sheet(self.active_sheet.min(self.book.sheets.len() - 1)),
     }
@@ -587,6 +665,7 @@ impl App {
       self.views.insert(s.id, (self.cursor, self.scroll));
     }
     self.active_sheet = index;
+    self.anchor = None;
     let (cursor, scroll) = self
       .views
       .get(&self.active_id())
@@ -608,6 +687,16 @@ impl App {
       }
       Err(e) => self.message = Some(format!("{e:#}")),
     }
+  }
+
+  /// Move the cursor; `extend` grows the selection, otherwise it is cleared.
+  fn move_to(&mut self, dc: i64, dr: i64, extend: bool) {
+    if !extend {
+      self.anchor = None;
+    } else if self.anchor.is_none() {
+      self.anchor = Some(self.cursor);
+    }
+    self.move_cursor(dc, dr);
   }
 
   fn move_cursor(&mut self, dc: i64, dr: i64) {
@@ -860,6 +949,44 @@ mod tests {
     // A plain letter after the leader does not start editing.
     press(&mut app, "ctrl+space z");
     assert_eq!(app.mode, Mode::Navigate);
+  }
+
+  #[test]
+  fn range_selection_format_and_clear() {
+    let mut app = app();
+    for s in ["1", "2", "3"] {
+      type_str(&mut app, s);
+    }
+    press(&mut app, "ctrl+home shift+down shift+down shift+right");
+    assert_eq!(app.selection(), (CellAddr::new(0, 0), CellAddr::new(1, 2)));
+    assert!(app.has_range());
+    press(&mut app, "ctrl+b");
+    for r in 0..3 {
+      for c in 0..2 {
+        assert!(app.book.format(0, CellAddr::new(c, r)).bold, "{c},{r}");
+      }
+    }
+    press(&mut app, "ctrl+b");
+    assert!(
+      app.book.sheets[0].formats.is_empty(),
+      "toggle follows the cursor cell"
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(
+      app.book.sheets[0].formats.len(),
+      6,
+      "one undo step for the range"
+    );
+
+    press(&mut app, "delete");
+    assert!(app.book.sheets[0].cells.is_empty());
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[0].cells.len(), 3, "clear is one undo step");
+
+    press(&mut app, "esc");
+    assert!(!app.has_range());
+    press(&mut app, "shift+right right");
+    assert!(!app.has_range(), "plain move clears the selection");
   }
 
   #[test]

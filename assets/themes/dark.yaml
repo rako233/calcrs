@@ -12,6 +12,7 @@ header:        { fg: "#d8dee9", bg: "#434c5e" }
 header_active: { fg: "#2e3440", bg: "#88c0d0", bold: true }
 cell:          { fg: "#e5e9f0", bg: "#2e3440" }
 cell_cursor:   { fg: "#2e3440", bg: "#88c0d0" }
+cell_selected: { fg: "#eceff4", bg: "#4c566a" }
 cell_error:    { fg: "#bf616a", bold: true }
 tabs:          { fg: "#d8dee9", bg: "#3b4252" }
 tab_active:    { fg: "#2e3440", bg: "#a3be8c", bold: true }

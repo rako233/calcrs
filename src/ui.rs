@@ -166,7 +166,14 @@ fn draw_dropdown(f: &mut Frame, app: &App, bar: Rect, menu: usize, selected: usi
 
 fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
   let st = &app.styles;
-  let addr = format!(" {:<8}│ ", app.cursor.to_string());
+  // The address box shows the selected range, or the cursor cell.
+  let label = if app.has_range() {
+    let (lo, hi) = app.selection();
+    format!("{lo}:{hi}")
+  } else {
+    app.cursor.to_string()
+  };
+  let addr = format!(" {label:<8}│ ");
   let prefix_len = addr.chars().count() as u16;
   let content = match app.mode {
     Mode::Edit => app.edit.as_string(),
@@ -205,19 +212,23 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
 
   let st = &app.styles;
   let hdr = |active: bool| if active { st.header_active } else { st.header };
+  let (sel_lo, sel_hi) = app.selection();
   let mut lines = Vec::with_capacity(visible_rows as usize + 1);
 
   let mut header = vec![Span::styled(" ".repeat(ROW_HDR_WIDTH as usize), st.header)];
   for col in app.scroll.col..app.scroll.col + visible_cols {
     let label = format!("{:^w$}", col_to_letters(col), w = COL_WIDTH as usize);
-    header.push(Span::styled(label, hdr(col == app.cursor.col)));
+    header.push(Span::styled(
+      label,
+      hdr((sel_lo.col..=sel_hi.col).contains(&col)),
+    ));
   }
   lines.push(Line::from(header));
 
   for row in app.scroll.row..app.scroll.row + visible_rows {
     let mut spans = vec![Span::styled(
       format!("{:>4} ", row + 1),
-      hdr(row == app.cursor.row),
+      hdr((sel_lo.row..=sel_hi.row).contains(&row)),
     )];
     for col in app.scroll.col..app.scroll.col + visible_cols {
       let addr = CellAddr::new(col, row);
@@ -230,6 +241,8 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
       }
       if addr == app.cursor {
         style = style.patch(st.cell_cursor);
+      } else if app.is_selected(addr) {
+        style = style.patch(st.cell_selected);
       }
       spans.push(Span::styled(cell_text(value, COL_WIDTH as usize), style));
     }
