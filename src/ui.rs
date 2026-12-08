@@ -55,7 +55,7 @@ fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
   let prefix_len = addr.chars().count() as u16;
   let content = match app.mode {
     Mode::Edit => app.edit.as_string(),
-    Mode::Navigate => app.current_raw().to_string(),
+    Mode::Navigate | Mode::Prompt(_) => app.current_raw().to_string(),
   };
   f.render_widget(
     Paragraph::new(Line::from(vec![Span::raw(addr).bold(), Span::raw(content)])),
@@ -146,7 +146,24 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
-  let text = format!(" {} │ [no file] │ Ctrl+Q quit", app.mode.label());
+  if let Mode::Prompt(kind) = app.mode {
+    let label = kind.label();
+    let text = format!(" {label}{}", app.prompt.as_string());
+    f.render_widget(Paragraph::new(text).reversed(), area);
+    let x = area.x + 1 + label.chars().count() as u16 + app.prompt.cursor as u16;
+    f.set_cursor_position(Position::new(x, area.y));
+    return;
+  }
+  let file = app
+    .path
+    .as_ref()
+    .map_or("[no file]".to_string(), |p| p.display().to_string());
+  let modified = if app.is_modified() { " [+]" } else { "" };
+  let tail = app
+    .message
+    .as_deref()
+    .unwrap_or("Ctrl+S save  Ctrl+O open  Ctrl+Z/Y undo/redo  Shift+F11 new sheet  Ctrl+Q quit");
+  let text = format!(" {} │ {file}{modified} │ {tail}", app.mode.label());
   f.render_widget(Paragraph::new(text).reversed(), area);
 }
 

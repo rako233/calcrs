@@ -21,6 +21,24 @@ pub struct Cell {
   pub value: Value,
 }
 
+impl Cell {
+  /// Parse raw content. Formula values are filled in by recalculation.
+  fn new(raw: String) -> Self {
+    match raw.strip_prefix('=') {
+      Some(src) => Cell {
+        formula: Some(formula::parse(src)),
+        raw,
+        value: Value::Empty,
+      },
+      None => Cell {
+        value: Value::from_literal(&raw),
+        formula: None,
+        raw,
+      },
+    }
+  }
+}
+
 #[derive(Debug)]
 pub struct Sheet {
   pub id: SheetId,
@@ -47,18 +65,70 @@ impl Workbook {
     wb
   }
 
+  /// Build a workbook from loaded data: (sheet name, [(address, raw content)]).
+  pub fn from_sheets(sheets: Vec<(String, Vec<(CellAddr, String)>)>) -> Self {
+    let mut wb = Self {
+      sheets: Vec::new(),
+      next_id: 0,
+      deps: Deps::default(),
+    };
+    for (name, cells) in sheets {
+      let id = wb.next_id;
+      wb.next_id += 1;
+      let cells = cells
+        .into_iter()
+        .filter(|(_, raw)| !raw.is_empty())
+        .map(|(addr, raw)| (addr, Cell::new(raw)))
+        .collect();
+      wb.sheets.push(Sheet { id, name, cells });
+    }
+    wb.rebuild();
+    wb
+  }
+
   /// Appends a sheet and returns its index.
   pub fn add_sheet(&mut self, name: &str) -> usize {
     let id = self.next_id;
-    self.next_id += 1;
-    self.sheets.push(Sheet {
-      id,
-      name: name.to_string(),
-      cells: HashMap::new(),
-    });
+    self.insert_sheet(self.sheets.len(), id, name);
+    self.sheets.len() - 1
+  }
+
+  /// Insert an empty sheet with a given id (used by redo to restore the same identity).
+  pub fn insert_sheet(&mut self, index: usize, id: SheetId, name: &str) {
+    self.next_id = self.next_id.max(id + 1);
+    let index = index.min(self.sheets.len());
+    self.sheets.insert(
+      index,
+      Sheet {
+        id,
+        name: name.to_string(),
+        cells: HashMap::new(),
+      },
+    );
     // References to this name may have been dangling until now.
     self.rebuild();
-    self.sheets.len() - 1
+  }
+
+  /// Remove a sheet; formulas referencing it become `#REF!`. The last sheet cannot be removed.
+  pub fn remove_sheet(&mut self, id: SheetId) -> Option<Sheet> {
+    if self.sheets.len() <= 1 {
+      return None;
+    }
+    let sheet = self.sheets.remove(self.index_of(id)?);
+    self.rebuild();
+    Some(sheet)
+  }
+
+  pub fn index_of(&self, id: SheetId) -> Option<usize> {
+    self.sheets.iter().position(|s| s.id == id)
+  }
+
+  /// First free name of the form `SheetN`.
+  pub fn unique_sheet_name(&self) -> String {
+    (1..)
+      .map(|n| format!("Sheet{n}"))
+      .find(|n| self.sheet_by_name(n).is_none())
+      .expect("infinite range")
   }
 
   pub fn raw(&self, sheet: usize, addr: CellAddr) -> &str {
@@ -84,29 +154,12 @@ impl Workbook {
       self.deps.set(key, Vec::new());
       self.sheets[sheet].cells.remove(&addr)
     } else {
-      let cell = match raw.strip_prefix('=') {
-        Some(src) => {
-          let parsed = formula::parse(src);
-          let precs = parsed
-            .as_ref()
-            .map(|e| self.precedents(id, e))
-            .unwrap_or_default();
-          self.deps.set(key, precs);
-          Cell {
-            raw: raw.to_string(),
-            formula: Some(parsed),
-            value: Value::Empty,
-          }
-        }
-        None => {
-          self.deps.set(key, Vec::new());
-          Cell {
-            raw: raw.to_string(),
-            formula: None,
-            value: Value::from_literal(raw),
-          }
-        }
+      let cell = Cell::new(raw.to_string());
+      let precs = match &cell.formula {
+        Some(Ok(e)) => self.precedents(id, e),
+        _ => Vec::new(),
       };
+      self.deps.set(key, precs);
       self.sheets[sheet].cells.insert(addr, cell)
     };
     self.recalc_from(key);
