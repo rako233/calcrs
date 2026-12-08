@@ -197,7 +197,7 @@ impl KeyMode {
 
 /// User key bindings from `config.yaml`, per mode: key or key sequence -> action name
 /// (`null` or `none` removes a binding).
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
 pub struct KeymapConfig {
   pub navigate: BTreeMap<String, Option<String>>,
