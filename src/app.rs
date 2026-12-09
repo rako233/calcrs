@@ -3045,7 +3045,7 @@ mod tests {
 
   #[test]
   fn export_csv_asks_before_overwriting() {
-    let dir = std::env::temp_dir().join(format!("sheet-csv-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("calcrs-csv-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut app = app();
     fill(&mut app, "A", &["a", "1"]);
@@ -3290,7 +3290,7 @@ mod tests {
 
   #[test]
   fn settings_dialog_previews_saves_and_applies() {
-    let dir = std::env::temp_dir().join(format!("sheet-settings-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("calcrs-settings-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     config::ensure_default_files(&dir).unwrap();
     let mut app = app();
@@ -3945,7 +3945,7 @@ mod tests {
 
   #[test]
   fn prompt_save_as_and_open() {
-    let dir = std::env::temp_dir().join(format!("sheet-app-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("calcrs-app-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let base = dir.join("book");
     let mut app = app();

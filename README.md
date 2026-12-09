@@ -1,4 +1,4 @@
-# sheet
+# calcrs
 
 A spreadsheet for the Linux terminal, written in Rust. Its layout and behaviour follow Excel:
 a menu line, an edit line and the table. It stores workbooks as plain YAML text files.
@@ -59,13 +59,13 @@ cd calcrs
 cargo install --path .
 ```
 
-This installs the `sheet` binary into `~/.cargo/bin`, which must be in your `PATH`.
+This installs the `calcrs` binary into `~/.cargo/bin`, which must be in your `PATH`.
 
 ## Usage
 
 ```sh
-sheet                      # empty workbook
-sheet budget.sheet.yaml    # open a file; it is created on the first save if it does not exist
+calcrs                     # empty workbook
+calcrs budget.sheet.yaml   # open a file; it is created on the first save if it does not exist
 ```
 
 | Key | Action |
@@ -95,12 +95,12 @@ The user documentation is in [`doc/`](doc/README.md):
 
 ## Configuration
 
-Settings are in `~/.config/sheet/config.yaml` (or `$XDG_CONFIG_HOME/sheet/`). The file is
-created with comments on the first start. Themes are in `~/.config/sheet/themes/`. The
+Settings are in `~/.config/calcrs/config.yaml` (or `$XDG_CONFIG_HOME/calcrs/`). The file is
+created with comments on the first start. Themes are in `~/.config/calcrs/themes/`. The
 easiest way to change settings is the Settings dialog (`Ctrl+Space o`). Key bindings are
 edited in `config.yaml`; see [Settings and themes](doc/settings.md).
 
-`SHEET_CONFIG_DIR=/some/dir` uses another config folder. Debug builds (`cargo run`) use
+`CALCRS_CONFIG_DIR=/some/dir` uses another config folder. Debug builds (`cargo run`) use
 `dev-config/` in the source folder, so development never touches your real configuration.
 
 ## Development
