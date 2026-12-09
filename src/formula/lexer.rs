@@ -9,6 +9,8 @@ pub enum Token {
   Ident(String),
   /// `'My Sheet'`, `''` inside is an escaped quote.
   QuotedName(String),
+  /// `#REF!`: a reference that was moved outside the sheet (by paste).
+  RefError,
   LParen,
   RParen,
   Comma,
@@ -51,6 +53,16 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
       '^' => Token::Caret,
       '&' => Token::Amp,
       '%' => Token::Percent,
+      '#'
+        if chars[i..]
+          .iter()
+          .take(4)
+          .collect::<String>()
+          .eq_ignore_ascii_case("REF!") =>
+      {
+        i += 4;
+        Token::RefError
+      }
       '=' => Token::Eq,
       '<' if next == Some('>') => {
         i += 1;
