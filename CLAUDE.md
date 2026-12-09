@@ -543,13 +543,23 @@ Concept (2026-12-09), implemented.
   block. A single copied cell pasted into a multi-cell selection fills the whole selection.
 - Formulas are adjusted on paste like Excel: relative parts of references move by the offset
   between source and target, `$` parts stay. A reference moved outside the sheet becomes `#REF!`.
-- Cut + paste moves: content and format are pasted unchanged (formulas not shifted) and the
-  source is cleared. Updating other formulas that point to the moved cells comes later.
+- Cut + paste **moves the block like Excel** (decided 2026-12-09), also to another sheet:
+  - the block is pasted at the cursor in its own size (no fill), with the content as it is at
+    paste time (it may have changed since the cut), and the source is cleared;
+  - references in all formulas of the workbook that point into the block follow it (`$` or
+    not; a range only if it lies completely inside the block), getting a sheet prefix when the
+    block went to another sheet;
+  - formulas inside the block keep pointing at the same cells: references into the block
+    move along, others stay (with a prefix for the old sheet if the block changed sheets);
+  - references to cells the block was pasted over (outside the source) become `#REF!`;
+  - range formats completely inside the block move with it; partly covered ones stay;
+  - paste content only / format only after a cut moves only that part (references are
+    updated only when content moves).
+  Implemented with `formula::BlockMove` and `move_references`.
 - Content only: formats at the target stay. Format only: contents at the target stay.
 - A paste (including the clearing of a cut source) is one undo step.
 - After pasting, the pasted area is selected. A cut can be pasted once (then the clipboard is
-  empty); the cut source loses what is pasted (content and/or cell formats; range and sheet
-  formats stay).
+  empty).
 - Pasted formats are stored without the attributes the target cell inherits anyway.
 - Implementation: `formula::shift_references` rewrites the formula source text (spacing and
   case stay; shifted references are written upper case, a range as `A1:B2`). A reference or

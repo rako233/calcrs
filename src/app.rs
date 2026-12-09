@@ -11,14 +11,14 @@ use crate::dialog::{FormatDialog, Level, Outcome};
 use crate::file;
 use crate::format::{Format, NumberSettings, RangeFormat, display_value};
 use crate::formula::{
-  Axis, Shift, adjust_references, remove_sheet_references, rename_sheet_references,
-  shift_references,
+  Axis, BlockMove, Shift, adjust_references, move_references, remove_sheet_references,
+  rename_sheet_references, shift_references,
 };
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
 use crate::theme::Styles;
-use crate::workbook::{MAX_COL_WIDTH, MIN_COL_WIDTH, SheetId, Workbook};
+use crate::workbook::{MAX_COL_WIDTH, MIN_COL_WIDTH, Sheet, SheetId, Workbook};
 
 pub const FILE_EXT: &str = ".sheet.yaml";
 
@@ -937,16 +937,20 @@ impl App {
   }
 
   /// Paste at the selection as one undo step. A single copied cell fills the whole selection;
-  /// otherwise the block goes to the selection's top-left corner. After a cut the source is
-  /// cleared (content and/or cell formats, whatever is pasted) and formulas are not shifted.
+  /// otherwise the block goes to the selection's top-left corner. After a cut the block is
+  /// moved instead (`move_block`).
   fn paste(&mut self, kind: PasteKind) {
     let Some(clip) = self.clipboard.clone() else {
       self.message = Some("Clipboard is empty".into());
       return;
     };
+    if let Some(src_id) = clip.cut {
+      self.clipboard = None;
+      self.move_block(&clip, src_id, kind);
+      return;
+    }
     let loc = self.location();
     let sheet = self.active_sheet;
-    let id = loc.sheet;
     let (lo, hi) = self.selection();
     let (w, h) = if clip.width == 1 && clip.height == 1 {
       (hi.col - lo.col + 1, hi.row - lo.row + 1)
@@ -956,40 +960,6 @@ impl App {
     let content = kind != PasteKind::Format;
     let format = kind != PasteKind::Content;
     let mut ops = Vec::new();
-
-    // A cut source is cleared first, so cells pasted over it keep the pasted values.
-    if let Some(src_id) = clip.cut
-      && let Some(src) = self.book.index_of(src_id)
-    {
-      for r in 0..clip.height {
-        for c in 0..clip.width {
-          let addr = CellAddr::new(clip.origin.col + c, clip.origin.row + r);
-          if content {
-            let old = self.book.set_cell(src, addr, "");
-            if !old.is_empty() {
-              ops.push(Op::SetCell {
-                sheet: src_id,
-                addr,
-                old,
-                new: String::new(),
-              });
-            }
-          }
-          if format {
-            let old = self.book.set_format(src, addr, Format::default());
-            if !old.is_empty() {
-              ops.push(Op::SetFormat {
-                sheet: src_id,
-                addr,
-                old,
-                new: Format::default(),
-              });
-            }
-          }
-        }
-      }
-    }
-
     for r in 0..h {
       for c in 0..w {
         let addr = CellAddr::new(lo.col + c, lo.row + r);
@@ -1000,46 +970,169 @@ impl App {
             clip.origin.row + r % clip.height,
           );
           let new = match cell.raw.strip_prefix('=') {
-            Some(f) if clip.cut.is_none() => {
+            Some(f) => {
               let dc = addr.col as i64 - source.col as i64;
               let dr = addr.row as i64 - source.row as i64;
               format!("={}", shift_references(f, dc, dr))
             }
-            _ => cell.raw.clone(),
+            None => cell.raw.clone(),
           };
-          let old = self.book.set_cell(sheet, addr, &new);
-          if old != new {
-            ops.push(Op::SetCell {
-              sheet: id,
-              addr,
-              old,
-              new,
-            });
-          }
+          self.set_cell_op(&mut ops, sheet, addr, &new);
         }
         if format {
-          // Stored on cell level, without what the target inherits anyway.
-          let inherited = self.book.inherited_format(sheet, addr);
-          let new = cell.format.without_inherited(&inherited);
-          let old = self.book.set_format(sheet, addr, new);
-          if old != new {
-            ops.push(Op::SetFormat {
-              sheet: id,
-              addr,
-              old,
-              new,
-            });
-          }
+          let new = cell.format;
+          self.set_visible_format_op(&mut ops, sheet, addr, new);
         }
       }
     }
-    if clip.cut.is_some() {
-      self.clipboard = None;
-    }
     self.history.record(ops, loc);
-    // Select what was pasted.
+    self.select_pasted(lo, w, h);
+  }
+
+  /// Select a pasted block.
+  fn select_pasted(&mut self, lo: CellAddr, w: u32, h: u32) {
     self.cursor = lo;
     self.anchor = (w > 1 || h > 1).then(|| CellAddr::new(lo.col + w - 1, lo.row + h - 1));
+  }
+
+  /// Set a cell and record the op if it changed.
+  fn set_cell_op(&mut self, ops: &mut Vec<Op>, sheet: usize, addr: CellAddr, new: &str) {
+    let old = self.book.set_cell(sheet, addr, new);
+    if old != new {
+      ops.push(Op::SetCell {
+        sheet: self.book.sheets[sheet].id,
+        addr,
+        old,
+        new: new.to_string(),
+      });
+    }
+  }
+
+  /// Give a cell the look of `visible` (an effective format) with a cell-level format, leaving
+  /// out what it inherits anyway; record the op if it changed.
+  fn set_visible_format_op(
+    &mut self,
+    ops: &mut Vec<Op>,
+    sheet: usize,
+    addr: CellAddr,
+    visible: Format,
+  ) {
+    let inherited = self.book.inherited_format(sheet, addr);
+    self.set_format_op(ops, sheet, addr, visible.without_inherited(&inherited));
+  }
+
+  fn set_format_op(&mut self, ops: &mut Vec<Op>, sheet: usize, addr: CellAddr, new: Format) {
+    let old = self.book.set_format(sheet, addr, new);
+    if old != new {
+      ops.push(Op::SetFormat {
+        sheet: self.book.sheets[sheet].id,
+        addr,
+        old,
+        new,
+      });
+    }
+  }
+
+  /// Move a cut block to the cursor like Excel, as one undo step: references in all formulas
+  /// that point into the block follow it (also to another sheet), references to the cells it
+  /// is pasted over become `#REF!`, range formats completely inside the block move with it.
+  /// `PasteKind::Content` moves only content, `PasteKind::Format` only formats.
+  fn move_block(&mut self, clip: &Clipboard, src_id: SheetId, kind: PasteKind) {
+    let Some(src) = self.book.index_of(src_id) else {
+      self.message = Some("The sheet of the cut cells no longer exists".into());
+      return;
+    };
+    let loc = self.location();
+    let dst = self.active_sheet;
+    let to_lo = self.selection().0;
+    let (w, h) = (clip.width, clip.height);
+    let from_lo = clip.origin;
+    if src == dst && to_lo == from_lo {
+      return;
+    }
+    let from_name = self.book.sheets[src].name.clone();
+    let to_name = self.book.sheets[dst].name.clone();
+    let mv = BlockMove {
+      from_sheet: &from_name,
+      from_lo,
+      from_hi: CellAddr::new(from_lo.col + w - 1, from_lo.row + h - 1),
+      to_sheet: &to_name,
+      to_lo,
+    };
+    let content = kind != PasteKind::Format;
+    let format = kind != PasteKind::Content;
+    // The block as it is now (it may have changed since the cut).
+    let cells: Vec<(CellAddr, String, Format)> = (0..h)
+      .flat_map(|r| (0..w).map(move |c| CellAddr::new(from_lo.col + c, from_lo.row + r)))
+      .map(|a| {
+        let raw = self.book.raw(src, a).to_string();
+        (a, raw, self.book.effective_format(src, a))
+      })
+      .collect();
+    let mut ops = Vec::new();
+
+    if content {
+      // Formulas outside the block and outside the area pasted over.
+      ops.extend(self.rewrite_formulas(|sheet, addr, f| {
+        if mv.in_source(&sheet.name, addr) || mv.in_target(&sheet.name, addr) {
+          f.to_string()
+        } else {
+          move_references(f, &sheet.name, &sheet.name, &mv)
+        }
+      }));
+    }
+    for (addr, ..) in &cells {
+      if content {
+        self.set_cell_op(&mut ops, src, *addr, "");
+      }
+      if format {
+        self.set_format_op(&mut ops, src, *addr, Format::default());
+      }
+    }
+    if format {
+      let (moving, staying): (Vec<RangeFormat>, Vec<RangeFormat>) = self.book.sheets[src]
+        .ranges
+        .iter()
+        .cloned()
+        .partition(|r| mv.in_source(&from_name, r.lo) && mv.in_source(&from_name, r.hi));
+      if !moving.is_empty() {
+        self.change_ranges_of(&mut ops, src, staying);
+        let mut ranges = self.book.sheets[dst].ranges.clone();
+        ranges.extend(
+          moving
+            .into_iter()
+            .map(|r| RangeFormat::new(mv.moved(r.lo), mv.moved(r.hi), r.format)),
+        );
+        self.change_ranges_of(&mut ops, dst, ranges);
+      }
+    }
+    for (addr, raw, visible) in cells {
+      let target = mv.moved(addr);
+      if content {
+        let new = match raw.strip_prefix('=') {
+          Some(f) => format!("={}", move_references(f, &from_name, &to_name, &mv)),
+          None => raw,
+        };
+        self.set_cell_op(&mut ops, dst, target, &new);
+      }
+      if format {
+        self.set_visible_format_op(&mut ops, dst, target, visible);
+      }
+    }
+    self.history.record(ops, loc);
+    self.select_pasted(to_lo, w, h);
+  }
+
+  /// Replace a sheet's range formats, recording the op.
+  fn change_ranges_of(&mut self, ops: &mut Vec<Op>, sheet: usize, ranges: Vec<RangeFormat>) {
+    let old = self.book.set_ranges(sheet, ranges.clone());
+    if old != ranges {
+      ops.push(Op::SetRanges {
+        sheet: self.book.sheets[sheet].id,
+        old,
+        new: ranges,
+      });
+    }
   }
 
   /// Change the cell-level format of all selected cells as one undo step. `change` gets the
@@ -1126,8 +1219,8 @@ impl App {
     let name = self.book.sheets[index].name.clone();
     let own_id = loc.sheet;
     let refers = |s: Option<&str>| s.is_some_and(|n| n.eq_ignore_ascii_case(&name));
-    ops.extend(self.rewrite_formulas(|sheet, src| {
-      if sheet == own_id {
+    ops.extend(self.rewrite_formulas(|sheet, _, src| {
+      if sheet.id == own_id {
         src.to_string()
       } else {
         adjust_references(src, refers, shift)
@@ -1186,7 +1279,7 @@ impl App {
 
   /// Rewrite every formula of the workbook with `f` (formula source without `=`); returns the
   /// ops of the changed cells, already applied.
-  fn rewrite_formulas(&mut self, f: impl Fn(SheetId, &str) -> String) -> Vec<Op> {
+  fn rewrite_formulas(&mut self, f: impl Fn(&Sheet, CellAddr, &str) -> String) -> Vec<Op> {
     let mut changes = Vec::new();
     for (i, s) in self.book.sheets.iter().enumerate() {
       let mut cells: Vec<_> = s
@@ -1194,7 +1287,7 @@ impl App {
         .iter()
         .filter_map(|(a, c)| Some((*a, c.raw.strip_prefix('=')?)))
         .filter_map(|(a, src)| {
-          let new = format!("={}", f(s.id, src));
+          let new = format!("={}", f(s, a, src));
           (new[1..] != *src).then_some((a, new))
         })
         .collect();
@@ -1233,7 +1326,7 @@ impl App {
       old: old.clone(),
       new: name.to_string(),
     }];
-    ops.extend(self.rewrite_formulas(|_, src| rename_sheet_references(src, &old, name)));
+    ops.extend(self.rewrite_formulas(|_, _, src| rename_sheet_references(src, &old, name)));
     self.history.record(ops, loc);
   }
 
@@ -1246,7 +1339,7 @@ impl App {
     let loc = self.location();
     let index = self.active_sheet;
     let name = self.book.sheets[index].name.clone();
-    let mut ops = self.rewrite_formulas(|_, src| remove_sheet_references(src, &name));
+    let mut ops = self.rewrite_formulas(|_, _, src| remove_sheet_references(src, &name));
     let data = self.book.sheet_data(index);
     self.book.remove_sheet(loc.sheet);
     ops.push(Op::RemoveSheet {
@@ -1576,6 +1669,83 @@ mod tests {
     );
     assert_eq!(app.book.raw(0, addr("C2")), "");
     assert_eq!(app.book.format(0, addr("A2")).bold, Some(true));
+  }
+
+  #[test]
+  fn move_updates_references_like_excel() {
+    use crate::format::RangeFormat;
+    let mut app = app();
+    type_str(&mut app, "1"); // A1
+    type_str(&mut app, "=A1+1"); // A2
+    press(&mut app, "up up right");
+    type_str(&mut app, "=SUM(A1:A2)*10"); // B1
+    type_str(&mut app, "=A1"); // B2
+    let bold = Format {
+      bold: Some(true),
+      ..Default::default()
+    };
+    app.book.sheets[0]
+      .ranges
+      .push(RangeFormat::new(addr("A1"), addr("A2"), bold));
+    app.book.sheets[0]
+      .ranges
+      .push(RangeFormat::new(addr("A1"), addr("B9"), bold));
+    // Move A1:A2 to C5:C6.
+    press(&mut app, "ctrl+home shift+down ctrl+x esc ctrl+home");
+    for _ in 0..4 {
+      press(&mut app, "down");
+    }
+    press(&mut app, "right right ctrl+v");
+    assert_eq!(
+      app.book.raw(0, addr("C6")),
+      "=C5+1",
+      "reference inside the block moves"
+    );
+    assert_eq!(
+      app.book.raw(0, addr("B1")),
+      "=SUM(C5:C6)*10",
+      "references to it follow"
+    );
+    assert_eq!(app.book.raw(0, addr("B2")), "=C5");
+    assert_eq!(app.book.value(0, addr("B1")).display(), "30");
+    let ranges = &app.book.sheets[0].ranges;
+    assert_eq!(
+      (ranges[0].lo, ranges[0].hi),
+      (addr("A1"), addr("B9")),
+      "partial range stays"
+    );
+    assert_eq!(
+      (ranges[1].lo, ranges[1].hi),
+      (addr("C5"), addr("C6")),
+      "inner range moves"
+    );
+    assert_eq!(app.selection(), (addr("C5"), addr("C6")));
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.raw(0, addr("A2")), "=A1+1", "one undo step");
+    assert_eq!(app.book.raw(0, addr("B1")), "=SUM(A1:A2)*10");
+    assert_eq!(app.book.sheets[0].ranges[0].hi, addr("A2"));
+  }
+
+  #[test]
+  fn move_over_referenced_cells_and_to_other_sheet() {
+    let mut app = app();
+    type_str(&mut app, "1"); // A1
+    press(&mut app, "up right");
+    type_str(&mut app, "2"); // B1
+    press(&mut app, "up right");
+    type_str(&mut app, "=B1+A1"); // C1
+    // Move A1 onto B1: B1's old value is gone.
+    press(&mut app, "ctrl+home ctrl+x right ctrl+v");
+    assert_eq!(app.book.raw(0, addr("C1")), "=#REF!+B1");
+    press(&mut app, "ctrl+z");
+    // Move A1 to another sheet.
+    press(
+      &mut app,
+      "shift+f11 ctrl+pageup ctrl+home ctrl+x ctrl+pagedown down ctrl+v",
+    );
+    assert_eq!(app.book.raw(1, addr("A2")), "1");
+    assert_eq!(app.book.raw(0, addr("C1")), "=B1+Sheet2!A2");
+    assert_eq!(app.book.value(0, addr("C1")).display(), "3");
   }
 
   #[test]

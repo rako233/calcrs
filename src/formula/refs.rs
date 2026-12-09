@@ -195,15 +195,15 @@ pub fn remove_sheet_references(src: &str, name: &str) -> String {
   })
 }
 
-/// A sheet name as written in formulas: bare if it is a plain identifier that cannot be read as
-/// something else, otherwise in single quotes (`'My Sheet'`, `'A1'`, `'It''s'`).
+/// A sheet name as written in formulas: bare if it is a plain identifier, otherwise in single
+/// quotes (`'My Sheet'`, `'2024'`, `'It''s'`). Names that look like cells (`Sheet2`, `A1`) can
+/// stay bare: a name followed by `!` is always read as a sheet.
 pub fn quote_sheet_name(name: &str) -> String {
   let mut chars = name.chars();
   let plain = chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
     && name
       .chars()
-      .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
-    && CellRef::parse(name).is_none();
+      .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'));
   if plain {
     name.to_string()
   } else {
@@ -233,6 +233,76 @@ fn ref_text(r: &CellRef, addr: CellAddr) -> String {
     if r.row_abs { "$" } else { "" },
     addr.row + 1
   )
+}
+
+/// A block of cells moved by cut and paste: `from_lo..=from_hi` on `from_sheet` goes to the
+/// rectangle of the same size at `to_lo` on `to_sheet` (sheet names).
+pub struct BlockMove<'a> {
+  pub from_sheet: &'a str,
+  pub from_lo: CellAddr,
+  pub from_hi: CellAddr,
+  pub to_sheet: &'a str,
+  pub to_lo: CellAddr,
+}
+
+impl BlockMove<'_> {
+  fn inside(lo: CellAddr, hi: CellAddr, a: CellAddr) -> bool {
+    (lo.col..=hi.col).contains(&a.col) && (lo.row..=hi.row).contains(&a.row)
+  }
+
+  pub fn in_source(&self, sheet: &str, a: CellAddr) -> bool {
+    sheet.eq_ignore_ascii_case(self.from_sheet) && Self::inside(self.from_lo, self.from_hi, a)
+  }
+
+  pub fn in_target(&self, sheet: &str, a: CellAddr) -> bool {
+    let hi = CellAddr::new(
+      self.to_lo.col + (self.from_hi.col - self.from_lo.col),
+      self.to_lo.row + (self.from_hi.row - self.from_lo.row),
+    );
+    sheet.eq_ignore_ascii_case(self.to_sheet) && Self::inside(self.to_lo, hi, a)
+  }
+
+  /// Where a source cell goes.
+  pub fn moved(&self, a: CellAddr) -> CellAddr {
+    CellAddr::new(
+      a.col - self.from_lo.col + self.to_lo.col,
+      a.row - self.from_lo.row + self.to_lo.row,
+    )
+  }
+}
+
+/// Adjust references for a moved block, like Excel: references to cells of the block (a range
+/// only if it lies completely inside) follow it, also to another sheet; references to cells
+/// the block was pasted over become `#REF!`. `home` is the sheet unprefixed references point
+/// to, `here` the sheet the formula is on now (they differ for formulas that move with the
+/// block to another sheet, whose other references then get a sheet prefix).
+pub fn move_references(src: &str, home: &str, here: &str, mv: &BlockMove) -> String {
+  let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+  rewrite_references(src, |s| {
+    let target = s.sheet.as_deref().unwrap_or(home);
+    let ends: Vec<&CellRef> = std::iter::once(&s.first).chain(s.second.as_ref()).collect();
+    let (sheet, refs) = if ends.iter().all(|r| mv.in_source(target, r.addr)) {
+      let texts: Vec<String> = ends.iter().map(|r| ref_text(r, mv.moved(r.addr))).collect();
+      (mv.to_sheet, Some(texts.join(":")))
+    } else if ends.iter().all(|r| mv.in_target(target, r.addr)) {
+      return Some("#REF!".into());
+    } else {
+      (target, None)
+    };
+    let same_sheet = eq(sheet, target);
+    if refs.is_none() && same_sheet && (s.sheet.is_some() || eq(home, here)) {
+      return None;
+    }
+    let refs = refs.unwrap_or_else(|| s.refs.clone());
+    let prefix = if s.sheet.is_some() && same_sheet {
+      s.prefix.clone()
+    } else if eq(sheet, here) {
+      String::new()
+    } else {
+      format!("{}!", quote_sheet_name(sheet))
+    };
+    Some(format!("{prefix}{refs}"))
+  })
 }
 
 /// Rows or columns, for inserting and deleting.
@@ -404,7 +474,7 @@ mod tests {
       "#REF!+#REF!+'Other'!A1+A1"
     );
     assert_eq!(quote_sheet_name("Data_2"), "Data_2");
-    assert_eq!(quote_sheet_name("A1"), "'A1'", "would be read as a cell");
+    assert_eq!(quote_sheet_name("Sheet2"), "Sheet2");
     assert_eq!(quote_sheet_name("It's"), "'It''s'");
     assert_eq!(quote_sheet_name("2024"), "'2024'");
   }
@@ -439,6 +509,38 @@ mod tests {
       "a1 + C1",
       "unchanged text stays"
     );
+  }
+
+  #[test]
+  fn moving_a_block() {
+    // A1:B2 on S moves to D5 on S.
+    let mv = BlockMove {
+      from_sheet: "S",
+      from_lo: CellAddr::new(0, 0),
+      from_hi: CellAddr::new(1, 1),
+      to_sheet: "S",
+      to_lo: CellAddr::new(3, 4),
+    };
+    let f = "A1+$B$2+SUM(A1:B2)+SUM(A1:C3)+C9+E6+SUM(D5:E6)+s!A2";
+    assert_eq!(
+      move_references(f, "S", "S", &mv),
+      "D5+$E$6+SUM(D5:E6)+SUM(A1:C3)+C9+#REF!+SUM(#REF!)+s!D6"
+    );
+    assert_eq!(
+      move_references("S!A1+A1", "T", "T", &mv),
+      "S!D5+A1",
+      "other sheet"
+    );
+    // To another sheet.
+    let mv = BlockMove {
+      to_sheet: "My Data",
+      ..mv
+    };
+    assert_eq!(move_references("A1+C9", "T", "T", &mv), "A1+C9");
+    assert_eq!(move_references("S!A1*2", "T", "T", &mv), "'My Data'!D5*2");
+    assert_eq!(move_references("A1+C9", "S", "S", &mv), "'My Data'!D5+C9");
+    // A formula that moves along keeps pointing at S for cells outside the block.
+    assert_eq!(move_references("A1+C9", "S", "My Data", &mv), "D5+S!C9");
   }
 
   #[test]
