@@ -3308,7 +3308,7 @@ mod tests {
     // Again: theme dark, decimal ",", thousands ".", undo steps 7.
     press(
       &mut app,
-      "ctrl+space o right down right down right down down down down",
+      "ctrl+space o right down down right down right down down down down",
     );
     for _ in 0..4 {
       press(&mut app, "backspace");

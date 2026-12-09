@@ -356,6 +356,7 @@ pub fn check_config(c: &Config) -> Result<(), String> {
     &n.currency_position,
     &n.date_format,
   )?;
+  crate::keymap::check_leader(&c.leader, &c.keymap)?;
   if c.undo_limit == 0 {
     return Err("Undo steps must be at least 1".into());
   }
@@ -365,9 +366,9 @@ pub fn check_config(c: &Config) -> Result<(), String> {
   Ok(())
 }
 
-/// Store the settings the setup dialog edits (theme, numbers, undo limit, key timeout,
-/// system clipboard) in `config.yaml`, changing only their lines: comments, the leader and
-/// key bindings stay as they are. A missing file starts from the standard config.
+/// Store the settings the setup dialog edits (theme, leader, numbers, undo limit, key
+/// timeout, system clipboard) in `config.yaml`, changing only their lines: comments and key
+/// bindings stay as they are. A missing file starts from the standard config.
 pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
   let path = dir.join("config.yaml");
   let mut text = if path.exists() {
@@ -379,6 +380,7 @@ pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
   let q = |s: &str| format!("{s:?}");
   let n = &c.number;
   text = set_top(&text, "theme", &q(&c.theme));
+  text = set_top(&text, "leader", &q(c.leader.trim()));
   text = set_top(&text, "undo_limit", &c.undo_limit.to_string());
   text = set_top(&text, "key_timeout_ms", &c.key_timeout_ms.to_string());
   text = set_top(&text, "system_clipboard", &c.system_clipboard.to_string());
@@ -393,19 +395,21 @@ pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
   }
   // Never write a file that does not load back to these settings.
   let back: Config = serde_norway::from_str(&text).map_err(|e| format!("config.yaml: {e}"))?;
-  if (
-    &back.theme,
-    back.undo_limit,
-    back.key_timeout_ms,
-    back.system_clipboard,
-    &back.number,
-  ) != (
-    &c.theme,
-    c.undo_limit,
-    c.key_timeout_ms,
-    c.system_clipboard,
-    &c.number,
-  ) {
+  if back.leader != c.leader.trim()
+    || (
+      &back.theme,
+      back.undo_limit,
+      back.key_timeout_ms,
+      back.system_clipboard,
+      &back.number,
+    ) != (
+      &c.theme,
+      c.undo_limit,
+      c.key_timeout_ms,
+      c.system_clipboard,
+      &c.number,
+    )
+  {
     return Err("config.yaml could not be updated (unusual layout?)".into());
   }
   let tmp = path.with_extension("yaml.tmp");
@@ -558,7 +562,7 @@ mod tests {
   #[test]
   fn saving_settings_keeps_the_rest() {
     let d = temp_dir("save");
-    let cfg = "# my notes\ntheme: dark\nleader: \"ctrl+g\"\nnumber: { decimal_separator: \",\", thousands_separator: \".\" }\nkeymap:\n  navigate:\n    \"f5\": null\n";
+    let cfg = "# my notes\ntheme: dark\nleader: \"f9\"\nnumber: { decimal_separator: \",\", thousands_separator: \".\" }\nkeymap:\n  navigate:\n    \"f5\": null\n";
     fs::create_dir_all(&d).unwrap();
     fs::write(d.join("config.yaml"), cfg).unwrap();
     let mut c = read_config(&d);
@@ -576,7 +580,7 @@ mod tests {
       "{text}"
     );
     assert!(
-      text.contains("leader: \"ctrl+g\"") && text.contains("\"f5\": null"),
+      text.contains("leader: \"f9\"") && text.contains("\"f5\": null"),
       "{text}"
     );
     assert!(

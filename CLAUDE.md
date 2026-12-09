@@ -344,8 +344,10 @@ Opening and saving:
 ### Settings dialog
 
 Decided 2026-12-09. File › Settings… (`<leader> o`, action `settings`, mode `SETTINGS`,
-dialog keymap) edits the settings of `config.yaml` except the leader and key bindings:
-theme (`default` and the files in `themes/`), decimal and thousands separator, currency
+dialog keymap) edits the settings of `config.yaml` except the key bindings: theme
+(`default` and the files in `themes/`), leader key (text like `ctrl+space`, stored lower
+case; refused when it is not a valid key, is a plain character, or is bound on its own in
+navigate mode, e.g. `ctrl+s`; `keymap::check_leader`), decimal and thousands separator, currency
 symbol (text, shown quoted) and position, date format, undo steps, key timeout (100..10000
 ms) and system clipboard. `left`/`right`/`space` change a choice, typed characters go into
 the text fields (digits only for numbers), `backspace` deletes, `enter` saves, `esc`
@@ -356,7 +358,7 @@ what is wrong with them).
 - `enter` checks the values (`config::check_config`, same rules as loading) and writes them
   with `config::save_settings`: only the lines of these settings change (in place, values
   double-quoted; missing ones are added, a flow-style `number: {...}` becomes block style),
-  so comments, the leader and key bindings stay. The result must load back to the same
+  so comments and key bindings stay. The result must load back to the same
   values, otherwise nothing is written; the write is atomic. A missing `config.yaml` starts
   from the standard one. Then the config is loaded again and applied to the running app
   (styles, numbers, keymap, undo limit, key timeout, clipboard); load problems go to the

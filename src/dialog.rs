@@ -530,15 +530,16 @@ pub const CURRENCY_POSITIONS: [&str; 2] = ["before", "after"];
 
 impl SettingsDialog {
   pub const THEME: usize = 0;
-  pub const DECIMAL: usize = 1;
-  pub const THOUSANDS: usize = 2;
-  pub const CURRENCY: usize = 3;
-  pub const POSITION: usize = 4;
-  pub const DATE: usize = 5;
-  pub const UNDO: usize = 6;
-  pub const TIMEOUT: usize = 7;
-  pub const CLIPBOARD: usize = 8;
-  pub const FIELDS: usize = 9;
+  pub const LEADER: usize = 1;
+  pub const DECIMAL: usize = 2;
+  pub const THOUSANDS: usize = 3;
+  pub const CURRENCY: usize = 4;
+  pub const POSITION: usize = 5;
+  pub const DATE: usize = 6;
+  pub const UNDO: usize = 7;
+  pub const TIMEOUT: usize = 8;
+  pub const CLIPBOARD: usize = 9;
+  pub const FIELDS: usize = 10;
 
   pub fn new(config: Config, themes: Vec<String>) -> Self {
     let mut themes = themes;
@@ -591,6 +592,7 @@ impl SettingsDialog {
   fn text(&mut self) -> Option<&mut String> {
     match self.field {
       Self::CURRENCY => Some(&mut self.config.number.currency_symbol),
+      Self::LEADER => Some(&mut self.config.leader),
       Self::UNDO => Some(&mut self.undo_text),
       Self::TIMEOUT => Some(&mut self.timeout_text),
       _ => None,
@@ -626,6 +628,7 @@ impl SettingsDialog {
       .timeout_text
       .parse()
       .map_err(|_| "Key timeout must be a number".to_string())?;
+    c.leader = c.leader.trim().to_ascii_lowercase();
     check_config(&c)?;
     Ok(c)
   }
@@ -774,6 +777,29 @@ mod tests {
     d.delete();
     d.delete();
     assert!(d.result().unwrap_err().contains("Key timeout"));
+    d.field = SettingsDialog::TIMEOUT;
+    for c in "500".chars() {
+      d.type_char(c);
+    }
+    d.field = SettingsDialog::LEADER;
+    for _ in 0..10 {
+      d.delete();
+    }
+    for c in "Ctrl+S".chars() {
+      d.type_char(c);
+    }
+    assert!(d.result().unwrap_err().contains("already bound to save"));
+    for _ in 0..6 {
+      d.delete();
+    }
+    d.type_char('x');
+    assert!(d.result().unwrap_err().contains("plain character"));
+    d.delete();
+    for c in "F9".chars() {
+      d.type_char(c);
+    }
+    assert_eq!(d.result().unwrap().leader, "f9");
+    d.field = SettingsDialog::TIMEOUT;
     d.move_field(1);
     assert_eq!(d.field, SettingsDialog::CLIPBOARD);
     d.move_field(1);
