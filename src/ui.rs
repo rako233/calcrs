@@ -465,7 +465,8 @@ fn draw_dropdown(f: &mut Frame, app: &App, bar: Rect, menu: usize, selected: usi
 
   let screen = f.area();
   let w = (inner_w as u16 + 2).min(screen.width);
-  let h = (m.items.len() as u16 + 2).min(screen.height.saturating_sub(bar.y + 1));
+  // Down to the line above the status line, which stays visible.
+  let h = (m.items.len() as u16 + 2).min(screen.height.saturating_sub(bar.y + 2));
   let x: u16 = bar.x
     + MENUS[..menu]
       .iter()
@@ -970,10 +971,14 @@ mod tests {
   #[test]
   fn long_menu_scrolls() {
     let mut app = App::new(crate::config::Settings::default());
-    // Edit menu (20 items) on a 12 line screen: the drop-down gets lines 1..=11, 9 items.
+    // Edit menu on a 12 line screen: the drop-down gets lines 1..=10, 8 items.
     app.mode = Mode::Menu { menu: 1, item: 0 };
     let lines = screen(&mut app, 60, 12);
-    assert!(lines[11].contains('▼'), "more below:\n{lines:#?}");
+    assert!(lines[10].contains('▼'), "more below:\n{lines:#?}");
+    assert!(
+      lines[11].starts_with(" MENU"),
+      "status line visible:\n{lines:#?}"
+    );
     assert!(!lines[1].contains('▲'), "{lines:#?}");
     // Select the last item: the window scrolls to the end.
     let last = crate::menu::MENUS[1].items.len() - 1;
@@ -987,7 +992,7 @@ mod tests {
       "{lines:#?}"
     );
     assert!(lines[1].contains('▲'), "more above:\n{lines:#?}");
-    assert!(!lines[11].contains('▼'), "{lines:#?}");
+    assert!(!lines[10].contains('▼'), "{lines:#?}");
     // Back to the first item.
     app.mode = Mode::Menu { menu: 1, item: 0 };
     let lines = screen(&mut app, 60, 12);

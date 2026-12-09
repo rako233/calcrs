@@ -300,7 +300,7 @@ No vim-style text editing. There are distinct modes, shown in the status line:
 - **Dialog** (status `FORMAT` / `RANGES` / `SORT`): the Format dialog, the range manager (see
   "Formatting") and the Sort dialog (see "Sorting").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
-  Rename). `Enter` accepts,
+  Rename, Go to target, Find text). `Enter` accepts,
   `Esc` cancels.
 
 Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`, `dialog`; prompts use the
@@ -350,7 +350,8 @@ layer. Current actions:
   `sort_descending`, `sort_dialog`, `copy`, `cut`, `paste`,
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`, `freeze_panes`,
-  `freeze_top_row`, `freeze_first_column`,
+  `freeze_top_row`, `freeze_first_column`, `go_to`, `find`, `find_next`, `find_previous`,
+  `fill_down`, `fill_right`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
@@ -364,7 +365,8 @@ layer. Current actions:
 Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f12` save as, `ctrl+o` open, `ctrl+z` /
 `ctrl+y` undo/redo, `shift+f11` new sheet, `ctrl+pageup/pagedown` switch sheet,
 `ctrl+shift+pageup/pagedown` move sheet, arrows, `tab` /
-`backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell,
+`backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell, `ctrl+g` go to, `ctrl+f` find, `f3` / `shift+f3` find next / previous,
+`ctrl+d` / `ctrl+r` fill down / right,
 `shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+c/x/v` copy/cut/paste, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
 format, `f` Format dialog, `r` range manager, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
@@ -430,6 +432,21 @@ freeze panes / top row / first column. Edit: `enter` / `tab` commit down/right, 
   format, except on a highlighted neighbour (cursor, selection), which keeps its highlight.
   Numbers never spill (`###`). Only cells in view spill (text from a cell scrolled out to
   the left is not shown). Layout: `ui::layout_row`.
+
+### Go to, Find, Fill
+
+- **Go to** (`ctrl+g`, Edit › Go to…): prompt for `B7`, a range `A1:C5` (selected, cursor at
+  its top-left), or either on another sheet (`Data!B2`, `'My Sheet'!A1:B3`, `$` allowed,
+  case-insensitive). Parsed with the formula parser; errors are shown in the status line.
+- **Find** (`ctrl+f`, Edit › Find…): prompt (pre-filled with the last search) for text that
+  is searched case-insensitively in each cell's content (formula source) and its displayed
+  value, on the active sheet. Order is row by row, wrapping; a new search may stop at the
+  cursor cell itself. `f3` / `shift+f3` (Find next / previous) repeat it. The status line
+  shows `"text": 2 of 5` or that nothing was found.
+- **Fill down / right** (`ctrl+d` / `ctrl+r`, Edit menu): the first row (column) of the
+  selection is copied into the rest of it; with one row (column) selected, the row above
+  (column left) is the source. Content with formulas shifted like copies, plus the cell
+  format. One undo step.
 
 ### Frozen panes
 
@@ -666,7 +683,8 @@ Concept (2026-12-09), implemented.
 
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Cut, Copy,
   Paste, Paste content only, Paste format only, Insert rows, Insert columns, Delete rows,
-  Delete columns, Edit cell, Clear contents, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
+  Delete columns, Edit cell, Clear contents, Fill down, Fill right, Find…, Find next, Find
+  previous, Go to…, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
   Next sheet, Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column),
   **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
   Column wider, Column narrower, Fit column width), **Data** (Sort ascending, Sort
@@ -677,7 +695,8 @@ Concept (2026-12-09), implemented.
   the `alt+` defaults match the title accelerators (checked by tests).
 - The drop-down opens under its title, over the edit line and table, with a border; each item
   shows its current key binding right aligned. Separators join the border (`├──┤`).
-- A drop-down taller than the space below the menu bar scrolls: it shows a window of items
+- A drop-down taller than the space between the menu bar and the status line (which stays
+  visible) scrolls: it shows a window of items
   that follows the selected item (moved just enough to keep it visible, also when wrapping),
   with `▲` / `▼` on the top / bottom border when items are hidden. The offset is UI state
   (`App.menu_scroll`, per open menu).

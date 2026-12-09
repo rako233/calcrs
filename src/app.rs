@@ -13,8 +13,8 @@ use crate::dialog::{FormatDialog, Level, Outcome, SortDialog, SortKey};
 use crate::file;
 use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
 use crate::formula::{
-  Axis, BlockMove, Shift, adjust_references, move_references, remove_sheet_references,
-  rename_sheet_references, shift_references,
+  self as formula, Axis, BlockMove, Expr, Shift, adjust_references, move_references,
+  remove_sheet_references, rename_sheet_references, shift_references,
 };
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
@@ -76,6 +76,8 @@ pub enum PromptKind {
   SaveAs,
   Open,
   RenameSheet,
+  GoTo,
+  Find,
 }
 
 impl PromptKind {
@@ -84,6 +86,8 @@ impl PromptKind {
       PromptKind::SaveAs => "Save as: ",
       PromptKind::Open => "Open: ",
       PromptKind::RenameSheet => "Rename sheet: ",
+      PromptKind::GoTo => "Go to: ",
+      PromptKind::Find => "Find: ",
     }
   }
 }
@@ -231,6 +235,8 @@ pub struct App {
   /// Scroll state of a drop-down taller than the screen: (menu, first visible item), kept by
   /// the UI.
   pub menu_scroll: std::cell::Cell<(usize, usize)>,
+  /// Last search text (Find, find next/previous).
+  find_query: String,
   /// Remembered cursor/scroll of sheets that are not active.
   views: HashMap<SheetId, (CellAddr, CellAddr)>,
   pub mode: Mode,
@@ -271,6 +277,7 @@ impl App {
       scroll: CellAddr::default(),
       page_rows: 20,
       menu_scroll: Default::default(),
+      find_query: String::new(),
       views: HashMap::new(),
       mode: Mode::Navigate,
       edit: EditLine::default(),
@@ -803,6 +810,15 @@ impl App {
         self.anchor = None;
         self.cursor.col = 0;
       }
+      Action::GoTo => self.start_prompt(PromptKind::GoTo, ""),
+      Action::Find => {
+        let q = self.find_query.clone();
+        self.start_prompt(PromptKind::Find, &q);
+      }
+      Action::FindNext => self.find(true, false),
+      Action::FindPrev => self.find(false, false),
+      Action::FillDown => self.fill(Axis::Row),
+      Action::FillRight => self.fill(Axis::Col),
       Action::FirstCell => {
         self.anchor = None;
         self.cursor = CellAddr::default();
@@ -872,9 +888,14 @@ impl App {
     if text.trim().is_empty() {
       return;
     }
-    if kind == PromptKind::RenameSheet {
-      self.rename_sheet(text.trim());
-      return;
+    match kind {
+      PromptKind::RenameSheet => return self.rename_sheet(text.trim()),
+      PromptKind::GoTo => return self.go_to_target(text.trim()),
+      PromptKind::Find => {
+        self.find_query = text;
+        return self.find(true, true);
+      }
+      _ => {}
     }
     let path = expand_path(text.trim());
     match kind {
@@ -882,7 +903,7 @@ impl App {
         self.path = Some(path);
         self.save();
       }
-      PromptKind::RenameSheet => {}
+      PromptKind::RenameSheet | PromptKind::GoTo | PromptKind::Find => {}
       PromptKind::Open => match file::load(&path) {
         Ok(book) => {
           self.message = Some(format!("Opened {}", path.display()));
@@ -1519,6 +1540,144 @@ impl App {
     } else {
       format!("Frozen {}", parts.join(" and "))
     });
+  }
+
+  /// Go to a cell or select a range, also on another sheet: `B7`, `A1:C5`, `Data!B2`,
+  /// `'My Sheet'!A1:B3` (`$` allowed).
+  fn go_to_target(&mut self, target: &str) {
+    let (sheet, start, end) = match formula::parse(target) {
+      Ok(Expr::Ref { sheet, cell }) => (sheet, cell.addr, None),
+      Ok(Expr::Range { sheet, start, end }) => (sheet, start.addr, Some(end.addr)),
+      _ => {
+        self.message = Some(format!("Not a cell or range: {target}"));
+        return;
+      }
+    };
+    if let Some(name) = sheet {
+      let Some(index) = self
+        .book
+        .sheets
+        .iter()
+        .position(|s| s.name.eq_ignore_ascii_case(&name))
+      else {
+        self.message = Some(format!("No sheet named '{name}'"));
+        return;
+      };
+      if index != self.active_sheet {
+        self.switch_sheet(index);
+      }
+    }
+    match end {
+      None => {
+        self.anchor = None;
+        self.cursor = start;
+      }
+      Some(end) => {
+        let lo = CellAddr::new(start.col.min(end.col), start.row.min(end.row));
+        let hi = CellAddr::new(start.col.max(end.col), start.row.max(end.row));
+        self.cursor = lo;
+        self.anchor = (lo != hi).then_some(hi);
+      }
+    }
+  }
+
+  /// Move to the next (or previous) cell of the active sheet whose content or displayed value
+  /// contains the search text (case-insensitive), row by row, wrapping around. `include` also
+  /// accepts the cursor cell itself (a new search starts there).
+  fn find(&mut self, forward: bool, include: bool) {
+    let q = self.find_query.to_lowercase();
+    if q.is_empty() {
+      self.message = Some("Nothing to find (Find… sets the search text)".into());
+      return;
+    }
+    let sheet = self.active_sheet;
+    let mut hits: Vec<CellAddr> = self.book.sheets[sheet]
+      .cells
+      .iter()
+      .filter(|(a, c)| {
+        let f = self.book.effective_format(sheet, **a);
+        c.raw.to_lowercase().contains(&q)
+          || display_value(&c.value, &f, &self.numbers)
+            .to_lowercase()
+            .contains(&q)
+      })
+      .map(|(a, _)| *a)
+      .collect();
+    if hits.is_empty() {
+      self.message = Some(format!("\"{}\" not found", self.find_query));
+      return;
+    }
+    hits.sort_by_key(|a| (a.row, a.col));
+    let key = |a: &CellAddr| (a.row, a.col);
+    let cur = key(&self.cursor);
+    let i = if forward {
+      hits
+        .iter()
+        .position(|a| if include { key(a) >= cur } else { key(a) > cur })
+        .unwrap_or(0)
+    } else {
+      hits
+        .iter()
+        .rposition(|a| if include { key(a) <= cur } else { key(a) < cur })
+        .unwrap_or(hits.len() - 1)
+    };
+    self.anchor = None;
+    self.cursor = hits[i];
+    self.message = Some(format!(
+      "\"{}\": {} of {}",
+      self.find_query,
+      i + 1,
+      hits.len()
+    ));
+  }
+
+  /// Fill down (`Axis::Row`) or right (`Axis::Col`) like Excel, as one undo step: the first
+  /// row (column) of the selection is copied into the rest of it, with content (formulas
+  /// shifted like copies) and cell format. With a single row (column) selected, the row
+  /// (column) before it is the source.
+  fn fill(&mut self, axis: Axis) {
+    let sheet = self.active_sheet;
+    let (lo, hi) = self.selection();
+    let (src, first) = if axis.get(lo) == axis.get(hi) {
+      if axis.get(lo) == 0 {
+        self.message = Some("Nothing to fill from".into());
+        return;
+      }
+      (axis.get(lo) - 1, axis.get(lo))
+    } else {
+      (axis.get(lo), axis.get(lo) + 1)
+    };
+    // Positions across the fill direction.
+    let across = match axis {
+      Axis::Row => lo.col..=hi.col,
+      Axis::Col => lo.row..=hi.row,
+    };
+    let at = |along: u32, x: u32| match axis {
+      Axis::Row => CellAddr::new(x, along),
+      Axis::Col => CellAddr::new(along, x),
+    };
+    let loc = self.location();
+    let mut ops = Vec::new();
+    for x in across {
+      let from = at(src, x);
+      let raw = self.book.raw(sheet, from).to_string();
+      let format = self.book.format(sheet, from);
+      for along in first..=axis.get(hi) {
+        let to = at(along, x);
+        let d = along as i64 - src as i64;
+        let (dc, dr) = match axis {
+          Axis::Row => (0, d),
+          Axis::Col => (d, 0),
+        };
+        let new = match raw.strip_prefix('=') {
+          Some(f) => format!("={}", shift_references(f, dc, dr)),
+          None => raw.clone(),
+        };
+        self.set_cell_op(&mut ops, sheet, to, &new);
+        self.set_format_op(&mut ops, sheet, to, format);
+      }
+    }
+    self.history.record(ops, loc);
   }
 
   fn open_sort_dialog(&mut self) {
@@ -2165,6 +2324,100 @@ mod tests {
     fill(&mut app, "B", &["Qty", "3", "10"]);
     press(&mut app, "ctrl+space d a");
     assert_eq!(column(&app, "A", 1..=3), ["Name", "apple", "cherry"]);
+  }
+
+  #[test]
+  fn go_to_cells_ranges_and_sheets() {
+    let mut app = app();
+    press(&mut app, "ctrl+g");
+    chars(&mut app, "c7");
+    press(&mut app, "enter");
+    assert_eq!((app.cursor, app.anchor), (addr("C7"), None));
+    press(&mut app, "ctrl+g");
+    chars(&mut app, "D5:B2");
+    press(&mut app, "enter");
+    assert_eq!((app.cursor, app.anchor), (addr("B2"), Some(addr("D5"))));
+    press(&mut app, "shift+f11"); // Sheet2, active
+    press(&mut app, "ctrl+g");
+    chars(&mut app, "sheet1!$B$9");
+    press(&mut app, "enter");
+    assert_eq!((app.active_sheet, app.cursor), (0, addr("B9")));
+    press(&mut app, "ctrl+g");
+    chars(&mut app, "Nope!A1");
+    press(&mut app, "enter");
+    assert_eq!(app.message.as_deref(), Some("No sheet named 'Nope'"));
+    press(&mut app, "ctrl+g");
+    chars(&mut app, "hello");
+    press(&mut app, "enter");
+    assert_eq!(app.message.as_deref(), Some("Not a cell or range: hello"));
+    assert_eq!(app.cursor, addr("B9"));
+  }
+
+  #[test]
+  fn find_next_and_previous() {
+    let mut app = app();
+    fill(
+      &mut app,
+      "A",
+      &["Apple", "pear", "=\"pine\"&\"apple\"", "plum"],
+    );
+    fill(&mut app, "C", &["", "APPLES"]);
+    app.cursor = addr("A2");
+    press(&mut app, "ctrl+f");
+    chars(&mut app, "apple");
+    press(&mut app, "enter");
+    // Row by row from the cursor: C2, then A3 (displayed value), then A1 (wrapped).
+    assert_eq!(app.cursor, addr("C2"));
+    assert_eq!(app.message.as_deref(), Some("\"apple\": 2 of 3"));
+    press(&mut app, "f3");
+    assert_eq!(app.cursor, addr("A3"));
+    press(&mut app, "f3");
+    assert_eq!(app.cursor, addr("A1"));
+    press(&mut app, "shift+f3");
+    assert_eq!(app.cursor, addr("A3"));
+    // The prompt starts with the last search text.
+    press(&mut app, "ctrl+f");
+    assert_eq!(app.prompt.as_string(), "apple");
+    press(&mut app, "esc");
+    app.find_query = "kiwi".into();
+    press(&mut app, "f3");
+    assert_eq!(app.message.as_deref(), Some("\"kiwi\" not found"));
+  }
+
+  #[test]
+  fn fill_down_and_right() {
+    let mut app = app();
+    fill(&mut app, "A", &["1", "=A1*2"]);
+    let bold = Format {
+      bold: Some(true),
+      ..Default::default()
+    };
+    app.book.set_format(0, addr("A2"), bold);
+    // Select A2:A4 and fill down.
+    app.cursor = addr("A2");
+    press(&mut app, "shift+down shift+down ctrl+d");
+    assert_eq!(app.book.raw(0, addr("A3")), "=A2*2");
+    assert_eq!(app.book.raw(0, addr("A4")), "=A3*2");
+    assert_eq!(app.book.value(0, addr("A4")).display(), "8");
+    assert_eq!(app.book.format(0, addr("A4")), bold);
+    // Single cell: copy from the cell above / to the left.
+    press(&mut app, "esc");
+    app.cursor = addr("A5");
+    press(&mut app, "ctrl+d");
+    assert_eq!(app.book.raw(0, addr("A5")), "=A4*2");
+    app.cursor = addr("B5");
+    press(&mut app, "ctrl+r");
+    assert_eq!(app.book.raw(0, addr("B5")), "=B4*2");
+    // One undo step each.
+    press(&mut app, "ctrl+z ctrl+z");
+    assert_eq!(app.book.raw(0, addr("A5")), "");
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.raw(0, addr("A3")), "");
+    // Nothing above row 1.
+    app.cursor = addr("D1");
+    app.anchor = None;
+    press(&mut app, "ctrl+d");
+    assert_eq!(app.message.as_deref(), Some("Nothing to fill from"));
   }
 
   #[test]
