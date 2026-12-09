@@ -882,24 +882,35 @@ fn hidden_spill_sources(
 ) -> Vec<RowCell> {
   const MAX_HIDDEN_SPILL: usize = 256;
   let sheet = app.active_sheet;
-  let mut out = Vec::new();
+  // Find the first filled cell cheaply; only build cells when its text reaches the view.
+  let mut passed = Vec::new();
   for col in cols.take(MAX_HIDDEN_SPILL) {
-    let c = row_cell(app, row, col, app.book.col_width(sheet, col));
-    if c.empty {
-      out.push(c);
+    if app.book.raw(sheet, CellAddr::new(col, row)).is_empty() {
+      passed.push(col);
       continue;
     }
-    let spills = match &c.spill {
+    if !matches!(
+      app.book.value(sheet, CellAddr::new(col, row)),
+      Value::Text(_)
+    ) {
+      break;
+    }
+    let source = row_cell(app, row, col, app.book.col_width(sheet, col));
+    let spills = match &source.spill {
       Some((_, Align::Center)) => true,
       Some((_, Align::Right)) => !towards_right,
       Some(_) => towards_right,
       None => false,
     };
-    if spills {
-      out.push(c);
-      return out;
+    if !spills {
+      break;
     }
-    break;
+    let mut out: Vec<RowCell> = passed
+      .into_iter()
+      .map(|c| row_cell(app, row, c, app.book.col_width(sheet, c)))
+      .collect();
+    out.push(source);
+    return out;
   }
   Vec::new()
 }
