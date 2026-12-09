@@ -363,8 +363,9 @@ sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right. Edit: 
   cursor's column, as one undo step.
 - With a selection exactly its rows are sorted (no header detection). Without one, the current
   region around the cursor is used (filled cells connected to it, diagonals included, like
-  Excel's Ctrl+A), and its first row stays on top as a header if it looks like one: its key
-  cell is text while no other key cell is, or it is bold and the next row is not. The status
+  Excel's Ctrl+A), and its first row stays on top as a header if it looks like one: in some
+  column of the region the first row is text and the rows below hold only non-text values
+  (numbers, booleans, ...), or its key cell is bold and the next row's is not. The status
   line says what was sorted and whether a header was kept.
 - Order like Excel: numbers < text (case-insensitive) < booleans < errors; descending reverses
   that; empty key cells always go last. Stable (equal keys keep their order).
