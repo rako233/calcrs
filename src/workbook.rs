@@ -990,25 +990,56 @@ struct Deps {
   precedents: HashMap<Key, Vec<Prec>>,
   /// cell -> formula cells reading it directly
   cell_rev: HashMap<Key, HashSet<Key>>,
-  /// formula cell -> ranges it reads (scanned on lookup)
-  ranges: HashMap<Key, Vec<(SheetId, CellAddr, CellAddr)>>,
+  /// Ranges read by formulas, by (sheet, column, block of `BLOCK_ROWS` rows) they cover:
+  /// (formula cell, range).
+  range_blocks: HashMap<(SheetId, u32, u32), Vec<RangeUse>>,
+  /// Ranges covering more than `MAX_BLOCKS` blocks (whole columns, ...): scanned on lookup.
+  wide: Vec<(Key, SheetId, CellAddr, CellAddr)>,
   /// formula cells calling a volatile function
   volatile: HashSet<Key>,
+}
+
+/// A formula cell reading a range.
+type RangeUse = (Key, CellAddr, CellAddr);
+
+const BLOCK_ROWS: u32 = 64;
+const MAX_BLOCKS: u64 = 4096;
+
+/// The (column, row block) pairs a range covers, unless there are too many.
+fn blocks(lo: CellAddr, hi: CellAddr) -> Option<impl Iterator<Item = (u32, u32)>> {
+  let (b0, b1) = (lo.row / BLOCK_ROWS, hi.row / BLOCK_ROWS);
+  let n = (hi.col - lo.col + 1) as u64 * (b1 - b0 + 1) as u64;
+  (n <= MAX_BLOCKS).then(|| (lo.col..=hi.col).flat_map(move |c| (b0..=b1).map(move |b| (c, b))))
 }
 
 impl Deps {
   fn set(&mut self, k: Key, precs: Vec<Prec>) {
     for p in self.precedents.remove(&k).unwrap_or_default() {
-      if let Prec::Cell(c) = p
-        && let Some(set) = self.cell_rev.get_mut(&c)
-      {
-        set.remove(&k);
-        if set.is_empty() {
-          self.cell_rev.remove(&c);
+      match p {
+        Prec::Cell(c) => {
+          if let Some(set) = self.cell_rev.get_mut(&c) {
+            set.remove(&k);
+            if set.is_empty() {
+              self.cell_rev.remove(&c);
+            }
+          }
         }
+        Prec::Range(s, lo, hi) => match blocks(lo, hi) {
+          Some(bs) => {
+            for (c, b) in bs {
+              if let Some(v) = self.range_blocks.get_mut(&(s, c, b)) {
+                v.retain(|e| e.0 != k);
+                if v.is_empty() {
+                  self.range_blocks.remove(&(s, c, b));
+                }
+              }
+            }
+          }
+          None => self.wide.retain(|e| e.0 != k),
+        },
+        Prec::Volatile => {}
       }
     }
-    self.ranges.remove(&k);
     self.volatile.remove(&k);
     if precs.is_empty() {
       return;
@@ -1018,7 +1049,18 @@ impl Deps {
         Prec::Cell(c) => {
           self.cell_rev.entry(c).or_default().insert(k);
         }
-        Prec::Range(s, lo, hi) => self.ranges.entry(k).or_default().push((s, lo, hi)),
+        Prec::Range(s, lo, hi) => match blocks(lo, hi) {
+          Some(bs) => {
+            for (c, b) in bs {
+              self
+                .range_blocks
+                .entry((s, c, b))
+                .or_default()
+                .push((k, lo, hi));
+            }
+          }
+          None => self.wide.push((k, s, lo, hi)),
+        },
         Prec::Volatile => {
           self.volatile.insert(k);
         }
@@ -1030,11 +1072,17 @@ impl Deps {
   /// Formula cells that read `k` directly.
   fn dependents(&self, (sid, a): Key) -> HashSet<Key> {
     let mut out = self.cell_rev.get(&(sid, a)).cloned().unwrap_or_default();
-    for (f, rs) in &self.ranges {
-      let covers = |(s, lo, hi): &(SheetId, CellAddr, CellAddr)| {
-        *s == sid && (lo.col..=hi.col).contains(&a.col) && (lo.row..=hi.row).contains(&a.row)
-      };
-      if rs.iter().any(covers) {
+    let covers = |lo: &CellAddr, hi: &CellAddr| {
+      (lo.col..=hi.col).contains(&a.col) && (lo.row..=hi.row).contains(&a.row)
+    };
+    let block = self.range_blocks.get(&(sid, a.col, a.row / BLOCK_ROWS));
+    for (f, lo, hi) in block.into_iter().flatten() {
+      if covers(lo, hi) {
+        out.insert(*f);
+      }
+    }
+    for (f, s, lo, hi) in &self.wide {
+      if *s == sid && covers(lo, hi) {
         out.insert(*f);
       }
     }
@@ -1628,6 +1676,34 @@ mod tests {
     wb.set_cell(0, a("A1"), "2");
     assert_eq!(val(&wb, "B1"), "5");
     assert!(wb.deps.cell_rev.is_empty());
+    // Ranges, also wide ones, are dropped from the index too.
+    wb.set_cell(0, a("E2"), "=SUM(A1:C200)+SUM(A1:A1000000)");
+    assert!(!wb.deps.range_blocks.is_empty() && wb.deps.wide.len() == 1);
+    wb.set_cell(0, a("A1"), "3");
+    assert_eq!(val(&wb, "E2"), "11", "A1 twice and B1");
+    wb.set_cell(0, a("A150"), "1");
+    assert_eq!(val(&wb, "E2"), "13");
+    wb.set_cell(0, a("A999999"), "1");
+    assert_eq!(val(&wb, "E2"), "14", "wide range");
+    wb.set_cell(0, a("E2"), "");
+    assert!(wb.deps.range_blocks.is_empty() && wb.deps.wide.is_empty());
+  }
+
+  #[test]
+  fn many_ranges_recalculate_quickly() {
+    // Running totals: B{n} = SUM(A$1:A{n}). Changing A1 updates all of them.
+    let mut wb = Workbook::new();
+    let n = 2000;
+    for r in 1..=n {
+      wb.set_cell(0, a(&format!("A{r}")), "1");
+      wb.set_cell(0, a(&format!("B{r}")), &format!("=SUM(A$1:A{r})"));
+    }
+    let start = std::time::Instant::now();
+    wb.set_cell(0, a("A1"), "2");
+    assert_eq!(val(&wb, &format!("B{n}")), (n + 1).to_string());
+    wb.set_cell(0, a(&format!("A{n}")), "2");
+    assert_eq!(val(&wb, "B1"), "2");
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
   }
 
   #[test]
