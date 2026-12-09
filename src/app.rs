@@ -20,6 +20,7 @@ use crate::formula::{
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
+use crate::series;
 use crate::theme::Styles;
 use crate::value::{Value, compare};
 use crate::workbook::{MAX_COL_WIDTH, MIN_COL_WIDTH, Sheet, SheetId, Workbook};
@@ -1023,6 +1024,8 @@ impl App {
       Action::FindNext => self.find(true, false),
       Action::FindPrev => self.find(false, false),
       Action::FillDown => self.fill(Axis::Row),
+      Action::FillSeriesDown => self.fill_series(Axis::Row),
+      Action::FillSeriesRight => self.fill_series(Axis::Col),
       Action::FillRight => self.fill(Axis::Col),
       Action::FirstCell => {
         self.anchor = None;
@@ -2088,6 +2091,74 @@ impl App {
     self.history.record(ops, loc);
   }
 
+  /// Fill series down (`Axis::Row`) or right: in each column (row) of the selection, the
+  /// filled cells at its start are the start values, the rest of the selection continues
+  /// them (`series::extend`); formulas and values without a pattern repeat (formulas shifted
+  /// like copies). Formats repeat with the values. One undo step.
+  fn fill_series(&mut self, axis: Axis) {
+    let sheet = self.active_sheet;
+    let (lo, hi) = self.selection();
+    let across = match axis {
+      Axis::Row => lo.col..=hi.col,
+      Axis::Col => lo.row..=hi.row,
+    };
+    let at = |along: u32, x: u32| match axis {
+      Axis::Row => CellAddr::new(x, along),
+      Axis::Col => CellAddr::new(along, x),
+    };
+    let (start, end) = (axis.get(lo), axis.get(hi));
+    let loc = self.location();
+    let mut ops = Vec::new();
+    for x in across {
+      let seeds: Vec<(String, Format)> = (start..=end)
+        .map(|along| at(along, x))
+        .map(|a| {
+          (
+            self.book.raw(sheet, a).to_string(),
+            self.book.format(sheet, a),
+          )
+        })
+        .take_while(|(raw, _)| !raw.is_empty())
+        .collect();
+      let n = seeds.len();
+      let count = (end - start + 1) as usize - n;
+      if n == 0 || count == 0 {
+        continue;
+      }
+      let raws: Vec<&str> = seeds.iter().map(|(r, _)| r.as_str()).collect();
+      let series = if raws.iter().any(|r| r.starts_with('=')) {
+        None
+      } else {
+        series::extend(&raws, count)
+      };
+      for k in 0..count {
+        let along = start + (n + k) as u32;
+        let (raw, format) = &seeds[k % n];
+        let new = match &series {
+          Some(values) => values[k].clone(),
+          None => match raw.strip_prefix('=') {
+            Some(f) => {
+              let d = (n + k - k % n) as i64;
+              let (dc, dr) = match axis {
+                Axis::Row => (0, d),
+                Axis::Col => (d, 0),
+              };
+              format!("={}", shift_references(f, dc, dr))
+            }
+            None => raw.clone(),
+          },
+        };
+        self.set_cell_op(&mut ops, sheet, at(along, x), &new);
+        self.set_format_op(&mut ops, sheet, at(along, x), *format);
+      }
+    }
+    if ops.is_empty() {
+      self.message = Some("Select the start values and the cells to fill".into());
+      return;
+    }
+    self.history.record(ops, loc);
+  }
+
   fn open_sort_dialog(&mut self) {
     let (lo, hi, header) = self.sort_target();
     self.sort_dialog = Some(SortDialog::new(lo, hi, header, self.cursor.col));
@@ -3058,6 +3129,59 @@ mod tests {
     app.anchor = None;
     press(&mut app, "ctrl+d");
     assert_eq!(app.message.as_deref(), Some("Nothing to fill from"));
+  }
+
+  #[test]
+  fn fill_series_down_and_right() {
+    let mut app = app();
+    fill(&mut app, "A", &["1", "3"]);
+    fill(&mut app, "B", &["Mon"]);
+    fill(&mut app, "C", &["x", "=A1*2"]);
+    fill(&mut app, "D", &["2026-01-31", "2026-02-28"]);
+    // Select A1:D5 and fill down by series.
+    app.cursor = addr("A1");
+    press(&mut app, "shift+right shift+right shift+right");
+    for _ in 0..4 {
+      press(&mut app, "shift+down");
+    }
+    press(&mut app, "ctrl+space n d");
+    let col = |app: &App, c: &str| -> Vec<String> {
+      (1..=5)
+        .map(|r| app.book.raw(0, addr(&format!("{c}{r}"))).to_string())
+        .collect()
+    };
+    assert_eq!(col(&app, "A"), ["1", "3", "5", "7", "9"]);
+    assert_eq!(col(&app, "B"), ["Mon", "Tue", "Wed", "Thu", "Fri"]);
+    assert_eq!(col(&app, "C"), ["x", "=A1*2", "x", "=A3*2", "x"], "repeats");
+    assert_eq!(
+      col(&app, "D"),
+      [
+        "2026-01-31",
+        "2026-02-28",
+        "2026-03-31",
+        "2026-04-30",
+        "2026-05-31"
+      ]
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(col(&app, "A"), ["1", "3", "", "", ""], "one undo step");
+    // Right: row 7.
+    app.anchor = None;
+    app.cursor = addr("A7");
+    type_str(&mut app, "Q1");
+    app.cursor = addr("A7");
+    press(&mut app, "shift+right shift+right ctrl+space n r");
+    assert_eq!(app.book.raw(0, addr("C7")), "Q3");
+    // Nothing to fill.
+    app.anchor = None;
+    press(&mut app, "ctrl+space n r");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Select the start")
+    );
   }
 
   #[test]

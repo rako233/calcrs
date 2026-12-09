@@ -11,6 +11,7 @@ mod formula;
 mod history;
 mod keymap;
 mod menu;
+mod series;
 mod theme;
 mod ui;
 mod value;
