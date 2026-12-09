@@ -737,7 +737,18 @@ Rule" dialog.
   (case-insensitive, on the displayed general value, so numbers work too); `blank`,
   `not_blank`, `error`, `no_error`; banding `odd_rows`, `even_rows`, `odd_columns`,
   `even_columns` (counted from the range's first row/column: its first row is odd);
-  `formula` (true when the result is TRUE or a non-zero number).
+  `formula` (true when the result is TRUE or a non-zero number); statistics over the range
+  (decided 2026-12-09): `top_n`, `bottom_n` (value: count; ties included), `top_percent`,
+  `bottom_percent` (value: 1..100 % of the numbers, at least one), `above_average`,
+  `below_average` (strictly), `duplicate`, `unique` (non-empty, non-error values, text
+  case-insensitive); visual rules without a format: `color_scale` (value: 2 or 3 colors
+  low..high, names or `#rrggbb`, e.g. `red yellow green`; the background blends by the
+  value's place between the range's smallest and largest number), `data_bar` (value: a
+  color; the cell's background is filled from the left in proportion to the value between
+  min(0, smallest) and max(0, largest); not drawn under cursor/selection), `icon_set`
+  (value: `arrows` ↑→↓, `triangles` ▲▬▼, `circles` ●; green/yellow/red for the top,
+  middle, bottom third of the range's number span, shown before the value). Statistical
+  and visual rules only consider numbers (duplicates: all values).
 - Like Excel, an empty cell counts as 0 in value rules (as `""` against a text value) and as
   empty text in text rules (`text_not_contains` matches it); errors never match value or text
   rules (use `error`).
@@ -747,16 +758,21 @@ Rule" dialog.
   Implemented with `Ctx.offset`; `Ctx.cell` gives `ROW()`/`COLUMN()`. A formula that fails to
   parse is refused in the dialog; an error result never matches.
 - Rules are evaluated at display time (no dependency graph), so they always reflect the
-  current values. Not implemented (need statistics over the range): top/bottom N, above
-  average, duplicates, color scales, data bars, icon sets.
+  current values. Statistics of a rule's range (sorted numbers, value counts) are cached in
+  the workbook per (sheet, range) and dropped on every value change (`range_stats`).
+  Color scales are part of `display_format` (background); bars and icons come from
+  `Workbook::decor` and are drawn by the table only.
 - **Rules manager** (Format › Conditional formats…, `<leader> h h`, mode `CONDITIONAL`):
   list in priority order with preview and description; `n`/`insert` new rule for the
   selection, `enter` edit, `delete` remove, `shift+up/down` priority, `esc` close.
 - **Rule dialog** (Format › Add conditional rule…, `<leader> h n`, mode `RULE`): Range (text,
   preset with the selection), Rule (`left`/`right`/`space` cycle the kinds), Value / From +
   To as needed; typed characters go into the focused text field, `backspace` deletes.
-  `enter` checks the rule and opens the **Format dialog** for its format ("Apply to" shows
-  the rule and is fixed); `enter` there stores the rule (an empty format is refused), `esc`
+  Choosing a kind fills in its default value (`10`, `red yellow green`, `blue`, `arrows`)
+  when the value field is empty or still holds the previous kind's default.
+  `enter` checks the rule (values of statistical/visual rules too) and opens the **Format
+  dialog** for its format ("Apply to" shows the rule and is fixed; visual rules are stored
+  right away); `enter` there stores the rule (an empty format is refused), `esc`
   returns to the rule dialog. Each change is one undo step (`Op::SetConditional`, old/new
   list).
 - Inserting/deleting rows/columns moves and resizes rule ranges like range formats and
@@ -765,8 +781,9 @@ Rule" dialog.
   inside it along (see "Copy and paste"); sorting does not change rules.
 - File: per sheet `conditional:` in priority order:
   `- { range: A2:D20, rule: even_rows, style: band }`,
-  `- { range: B2:B20, rule: between, value: '1', value2: =$F$1, style: bold }`. Unknown
-  rules, bad ranges and unknown styles are load errors.
+  `- { range: B2:B20, rule: between, value: '1', value2: =$F$1, style: bold }`; `style` is
+  omitted for rules without a format. Unknown rules, bad ranges, unknown styles and invalid
+  values (count, percent, colors, icon set) are load errors.
 
 ### Copy and paste
 

@@ -158,6 +158,8 @@ struct CondData {
   value: String,
   #[serde(default, skip_serializing_if = "String::is_empty")]
   value2: String,
+  /// Empty for rules without a format (color scale, data bar, icon set).
+  #[serde(default, skip_serializing_if = "String::is_empty")]
   style: String,
 }
 
@@ -333,7 +335,11 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
               rule: c.kind.name().to_string(),
               value,
               value2,
-              style: style_ref(&mut styles, &c.format),
+              style: if c.format.is_empty() {
+                String::new()
+              } else {
+                style_ref(&mut styles, &c.format)
+              },
             }
           })
           .collect(),
@@ -405,9 +411,16 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       let (a, b) = parse_range(&c.range).with_context(|| format!("{}: invalid range", what()))?;
       let kind = RuleKind::parse(&c.rule)
         .with_context(|| format!("{}: unknown rule '{}'", what(), c.rule))?;
-      let f = lookup(&c.style, &what)?;
+      let f = match c.style.as_str() {
+        "" => Format::default(),
+        name => lookup(name, &what)?,
+      };
       let values = [c.value.clone(), c.value2.clone()];
-      conditional.push(CondFormat::new(a, b, kind, values, f));
+      let rule = CondFormat::new(a, b, kind, values, f);
+      rule
+        .check()
+        .map_err(|e| anyhow::anyhow!("{}: {e}", what()))?;
+      conditional.push(rule);
     }
     let freeze = match &s.freeze {
       Some(f) => CellAddr::parse(&f.to_ascii_uppercase())
@@ -755,8 +768,19 @@ mod tests {
         ["1".into(), "=$F$1".into()],
         bold,
       ),
+      CondFormat::new(
+        a("C2"),
+        a("C9"),
+        RuleKind::ColorScale,
+        ["red yellow green".into(), String::new()],
+        Format::default(),
+      ),
     ];
     let yaml = to_yaml(&wb).unwrap();
+    assert!(
+      yaml.contains("rule: color_scale\n    value: red yellow green\n  cells"),
+      "no style: {yaml}"
+    );
     assert!(
       yaml.contains("  conditional:\n  - range: A2:D9\n    rule: even_rows\n    style: bold\n"),
       "{yaml}"
@@ -772,6 +796,11 @@ mod tests {
       format!("{e:#}").contains("unknown rule 'sometimes'"),
       "{e:#}"
     );
+    let bad = yaml.replace("value: red yellow green", "value: red");
+    let Err(e) = from_yaml(&bad) else {
+      panic!("accepted")
+    };
+    assert!(format!("{e:#}").contains("Two or three colors"), "{e:#}");
   }
 
   #[test]

@@ -354,10 +354,15 @@ impl RuleDialog {
     self.field = (self.field as isize + step).rem_euclid(n) as usize;
   }
 
-  /// Left/right/space on the rule field: the next or previous rule kind.
+  /// Left/right/space on the rule field: the next or previous rule kind. A value left at
+  /// the previous kind's default (or empty) gets the new kind's default (`10`, colors, ...).
   pub fn change(&mut self, step: isize) {
     if self.field == 1 {
+      let old = self.kind;
       self.kind = cycle(&RuleKind::ALL, self.kind, step);
+      if self.values[0].is_empty() || self.values[0] == old.default_value() {
+        self.values[0] = self.kind.default_value().to_string();
+      }
       self.field = self.field.min(self.fields() - 1);
     }
   }
@@ -401,6 +406,7 @@ impl RuleDialog {
       }
     }
     let rule = CondFormat::new(lo, hi, self.kind, values, format);
+    rule.check()?;
     for i in 0..n {
       if let Some(Err(())) = rule.expr(i) {
         return Err(format!("Formula error in: {}", rule.values[i]));

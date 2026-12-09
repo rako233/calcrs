@@ -806,6 +806,8 @@ impl App {
       Action::DialogRight => d.change(1),
       Action::DialogDelete => d.delete(),
       Action::DialogOk => match d.rule(d.format) {
+        // Color scales, data bars and icons need no format: stored right away.
+        Ok(rule) if rule.kind.is_visual() => self.finish_rule(rule.format),
         Ok(rule) => {
           let range = (rule.lo, rule.hi);
           let mut f = FormatDialog::new(Level::Range, range, self.styles.truecolor);
@@ -2973,6 +2975,26 @@ mod tests {
   }
 
   #[test]
+  fn visual_rules_need_no_format() {
+    let mut app = app();
+    fill(&mut app, "A", &["1", "2"]);
+    app.cursor = addr("A1");
+    press(&mut app, "shift+down ctrl+space h n");
+    let d = app.rule_dialog.as_mut().unwrap();
+    while d.kind != RuleKind::DataBar {
+      d.change(1);
+    }
+    assert_eq!(d.values[0], "blue", "default value");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "stored without the Format dialog");
+    let rules = &app.book.sheets[0].conditional;
+    assert_eq!(
+      (rules[0].kind, rules[0].values[0].as_str()),
+      (RuleKind::DataBar, "blue")
+    );
+  }
+
+  #[test]
   fn conditional_rule_dialog_flow() {
     let mut app = app();
     fill(&mut app, "A", &["1", "2", "3", "4"]);
@@ -2980,8 +3002,11 @@ mod tests {
     press(&mut app, "shift+down shift+down shift+down ctrl+space h n");
     assert_eq!(app.mode, Mode::Rule);
     assert_eq!(app.rule_dialog.as_ref().unwrap().range, "A1:A4");
-    // Rule kind: from "cell value >" back to "even rows" (formula, even cols, odd cols, ...).
-    press(&mut app, "left left left left");
+    // Rule kind: from "cell value >" back to "even rows" (past the 11 statistical kinds,
+    // formula, even cols, odd cols).
+    for _ in 0..15 {
+      press(&mut app, "left");
+    }
     assert_eq!(app.rule_dialog.as_ref().unwrap().kind, RuleKind::EvenRows);
     press(&mut app, "enter");
     assert_eq!(app.mode, Mode::Dialog, "Format dialog for the rule");

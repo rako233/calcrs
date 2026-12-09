@@ -442,38 +442,45 @@ fn draw_rule_dialog(f: &mut Frame, app: &App) {
     ),
   ];
   let n = d.kind.values();
-  if n >= 1 {
-    let name = if n == 2 { "From" } else { "Value" };
+  let names = d.kind.value_labels();
+  for i in 0..n {
     lines.push(Line::from(vec![
-      label(name, d.field == 2),
-      input(&d.values[0], d.field == 2),
-    ]));
-  }
-  if n == 2 {
-    lines.push(Line::from(vec![
-      label("To", d.field == 3),
-      input(&d.values[1], d.field == 3),
+      label(names[i], d.field == 2 + i),
+      input(&d.values[i], d.field == 2 + i),
     ]));
   }
   lines.push(Line::from(""));
   let hint = match d.kind {
     RuleKind::Formula => " A formula for the first cell of the range, e.g. =$C2>100",
+    RuleKind::TopN | RuleKind::BottomN => " How many of the largest / smallest numbers",
+    RuleKind::TopPercent | RuleKind::BottomPercent => " Share of the numbers in %, 1..100",
+    RuleKind::ColorScale => " 2 or 3 colors from low to high: names or #rrggbb",
+    RuleKind::DataBar => " Bar color: a name or #rrggbb",
+    RuleKind::IconSet => " arrows, triangles or circles (top, middle, bottom third)",
+    _ if d.kind.is_visual() => "",
     _ if n > 0 => " A value (. as decimal point) or =formula, e.g. =$F$1",
     _ => "",
   };
   lines.push(Line::from(Span::styled(hint, st.menu_disabled)));
-  lines.push(Line::from(vec![
-    Span::styled(" Format    ", st.menu),
-    Span::styled(
-      cell_text(&Value::Text("Sample".into()), &d.format, &app.numbers, 9),
-      apply_format(st.cell, &d.format, st),
-    ),
-  ]));
+  if !d.kind.is_visual() {
+    lines.push(Line::from(vec![
+      Span::styled(" Format    ", st.menu),
+      Span::styled(
+        cell_text(&Value::Text("Sample".into()), &d.format, &app.numbers, 9),
+        apply_format(st.cell, &d.format, st),
+      ),
+    ]));
+  }
   lines.push(Line::from(""));
   let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  let ok = if d.kind.is_visual() {
+    "save"
+  } else {
+    "choose format…"
+  };
   lines.push(Line::from(Span::styled(
     format!(
-      " {} choose format…  {} cancel  {}/{} rule  {}/{} field",
+      " {} {ok}  {} cancel  {}/{} rule  {}/{} field",
       key(Action::DialogOk),
       key(Action::DialogCancel),
       key(Action::DialogLeft),
@@ -922,9 +929,34 @@ fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
     }
     _ => None,
   };
+  // Icon sets put the icon before the value; data bars fill the cell's background.
+  let wu = w as usize;
+  let decor = app.book.decor(sheet, addr);
+  let mut chars: Vec<(char, Style)> = Vec::with_capacity(wu);
+  let mut text_w = wu;
+  if let Some((icon, color)) = decor.icon
+    && wu >= 4
+  {
+    chars.push((icon, style.fg(st.color(color))));
+    chars.push((' ', style));
+    text_w -= 2;
+  }
+  chars.extend(
+    cell_text(value, &fmt, &app.numbers, text_w)
+      .chars()
+      .map(|c| (c, style)),
+  );
+  if let Some((t, color)) = decor.bar
+    && style == base
+  {
+    let filled = (t * (wu - 1) as f64).round() as usize;
+    for p in chars.iter_mut().take(filled) {
+      p.1 = p.1.bg(st.color(color));
+    }
+  }
   RowCell {
-    w: w as usize,
-    text: cell_text(value, &fmt, &app.numbers, w as usize),
+    w: wu,
+    chars,
     style,
     base,
     highlighted: style != base,
@@ -936,8 +968,8 @@ fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
 /// One table cell of a row, ready for layout.
 struct RowCell {
   w: usize,
-  /// Own rendered text (exactly `w` chars).
-  text: String,
+  /// Own rendered text (exactly `w` chars) with their styles.
+  chars: Vec<(char, Style)>,
   /// Style including cursor/selection highlight.
   style: Style,
   /// Style of the cell's format, without highlight.
@@ -959,7 +991,7 @@ fn layout_row(cells: &[RowCell]) -> Vec<(char, Style)> {
   let mut start = Vec::with_capacity(cells.len());
   for (i, c) in cells.iter().enumerate() {
     start.push(buf.len());
-    buf.extend(c.text.chars().map(|ch| (ch, c.style)));
+    buf.extend(c.chars.iter().copied());
     owner.resize(buf.len(), i);
   }
   for (i, c) in cells.iter().enumerate() {
@@ -1181,7 +1213,10 @@ mod tests {
     };
     RowCell {
       w,
-      text: format!("{own:<w$}", w = w),
+      chars: format!("{own:<w$}", w = w)
+        .chars()
+        .map(|c| (c, Style::new()))
+        .collect(),
       style: Style::new(),
       base: Style::new(),
       highlighted: false,
@@ -1266,6 +1301,37 @@ mod tests {
       lines[7].contains("SUM(number1, [number2], ...)"),
       "{lines:#?}"
     );
+  }
+
+  #[test]
+  fn icons_and_data_bars() {
+    use crate::conditional::{CondFormat, RuleKind};
+    let mut app = App::new(crate::config::Settings::default());
+    for (r, v) in ["1", "5", "10"].iter().enumerate() {
+      app.book.set_cell(0, CellAddr::new(0, r as u32), v);
+    }
+    let rule = |kind, v: &str| {
+      CondFormat::new(
+        CellAddr::new(0, 0),
+        CellAddr::new(0, 2),
+        kind,
+        [v.into(), String::new()],
+        Format::default(),
+      )
+    };
+    app.book.sheets[0].conditional = vec![rule(RuleKind::IconSet, "triangles")];
+    app.cursor = CellAddr::new(1, 3);
+    let lines = screen(&mut app, 40, 10);
+    assert!(lines[3].starts_with("   1 ▼       1"), "{lines:#?}");
+    assert!(lines[5].starts_with("   3 ▲      10"), "{lines:#?}");
+    app.book.sheets[0].conditional = vec![rule(RuleKind::DataBar, "blue")];
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 10)).unwrap();
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    let blue = |x: u16, y: u16| buf[(x, y)].bg == app.styles.color(FmtColor::Ansi(4));
+    // Row 3 (10): the whole cell but the gap; row 2 (5): half of it.
+    assert!((5..14).all(|x| blue(x, 5)) && !blue(14, 5));
+    assert!(blue(5, 4) && blue(9, 4) && !blue(10, 4));
   }
 
   #[test]
