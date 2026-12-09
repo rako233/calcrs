@@ -3,7 +3,7 @@
 //! with the configured separators.
 
 use crate::address::CellAddr;
-use crate::value;
+use crate::value::{self, Value};
 
 /// Names of the 16 ANSI colors, in palette order (index = ANSI color number).
 pub const ANSI_NAMES: [&str; 16] = [
@@ -314,6 +314,15 @@ impl NumberSettings {
     } else {
       raw.replace('.', &self.decimal.to_string())
     }
+  }
+}
+
+/// A value as displayed in a cell: numbers with the format's decimals, grouping and the
+/// configured separators; everything else as is.
+pub fn display_value(v: &Value, f: &Format, numbers: &NumberSettings) -> String {
+  match v {
+    Value::Number(n) => numbers.format_number(*n, f.decimals, f.thousands.unwrap_or(false)),
+    v => v.display(),
   }
 }
 

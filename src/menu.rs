@@ -94,6 +94,10 @@ pub static MENUS: &[Menu] = &[
       sep(),
       item("&Format…", Action::FormatDialog),
       item("&Ranges…", Action::RangeManager),
+      sep(),
+      item("Column &wider", Action::WidenColumn),
+      item("Column &narrower", Action::NarrowColumn),
+      item("Fi&t column width", Action::FitColumn),
     ],
   },
   Menu {

@@ -9,9 +9,9 @@ use anyhow::{Context, bail};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::address::CellAddr;
+use crate::address::{CellAddr, col_from_letters, col_to_letters};
 use crate::format::{Align, Color, Format, MAX_DECIMALS, RangeFormat};
-use crate::workbook::{self, Workbook};
+use crate::workbook::{self, DEFAULT_COL_WIDTH, MAX_COL_WIDTH, MIN_COL_WIDTH, Workbook};
 
 pub const FORMAT_VERSION: u32 = 1;
 
@@ -147,8 +147,43 @@ struct SheetData {
   /// Range formats in priority order (later wins).
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   ranges: Vec<RangeData>,
+  /// Column letters -> width; only columns that differ from the default.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  column_widths: Option<ColumnWidths>,
   #[serde(default)]
   cells: Cells,
+}
+
+/// Column widths keyed by column letters, written in column order (A, B, ..., Z, AA).
+struct ColumnWidths(Vec<(u32, u16)>);
+
+impl Serialize for ColumnWidths {
+  fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+    let mut m = s.serialize_map(Some(self.0.len()))?;
+    for (col, w) in &self.0 {
+      m.serialize_entry(&col_to_letters(*col), w)?;
+    }
+    m.end()
+  }
+}
+
+impl<'de> Deserialize<'de> for ColumnWidths {
+  fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+    use serde::de::Error;
+    let raw = BTreeMap::<String, u16>::deserialize(d)?;
+    let mut out = Vec::new();
+    for (letters, w) in raw {
+      let col = col_from_letters(&letters.to_ascii_uppercase())
+        .ok_or_else(|| D::Error::custom(format!("invalid column '{letters}' in column_widths")))?;
+      if !(MIN_COL_WIDTH..=MAX_COL_WIDTH).contains(&w) {
+        return Err(D::Error::custom(format!(
+          "width of column {letters} must be {MIN_COL_WIDTH}..={MAX_COL_WIDTH}"
+        )));
+      }
+      out.push((col, w));
+    }
+    Ok(Self(out))
+  }
 }
 
 /// Cells keyed by address. Written in row-major order (A1, B1, A2, ...) for stable, readable
@@ -245,10 +280,12 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
           style: style_ref(&mut styles, &r.format),
         })
         .collect();
+      let widths: Vec<(u32, u16)> = s.col_widths.iter().map(|(c, w)| (*c, *w)).collect();
       SheetData {
         name: s.name.clone(),
         style,
         ranges,
+        column_widths: (!widths.is_empty()).then_some(ColumnWidths(widths)),
         cells: Cells(cells.into_iter().collect()),
       }
     })
@@ -328,6 +365,15 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       formats,
       ranges,
       format,
+      col_widths: s
+        .column_widths
+        .map(|w| {
+          w.0
+            .into_iter()
+            .filter(|(_, w)| *w != DEFAULT_COL_WIDTH)
+            .collect()
+        })
+        .unwrap_or_default(),
     });
   }
   Ok(Workbook::from_sheets(sheets))
@@ -491,6 +537,26 @@ mod tests {
     assert_eq!(wb2.sheets[0].ranges, wb.sheets[0].ranges);
     assert_eq!(wb2.sheets[0].format, wb.sheets[0].format);
     assert_eq!(to_yaml(&wb2).unwrap(), yaml);
+  }
+
+  #[test]
+  fn column_widths_roundtrip() {
+    let mut wb = Workbook::new();
+    wb.set_col_width(0, 27, Some(5));
+    wb.set_col_width(0, 0, Some(20));
+    let yaml = to_yaml(&wb).unwrap();
+    assert!(
+      yaml.contains("column_widths:\n    A: 20\n    AB: 5\n"),
+      "{yaml}"
+    );
+    let wb2 = from_yaml(&yaml).unwrap();
+    assert_eq!(wb2.col_width(0, 27), 5);
+    assert_eq!(wb2.col_width(0, 1), DEFAULT_COL_WIDTH);
+    for (bad, msg) in [("{ A: 0 }", "must be"), ("{ A1: 5 }", "invalid column")] {
+      let text = format!("format_version: 1\nsheets:\n  - name: S\n    column_widths: {bad}\n");
+      let err = format!("{:#}", from_yaml(&text).err().expect(bad));
+      assert!(err.contains(msg), "{bad}: {err}");
+    }
   }
 
   #[test]
