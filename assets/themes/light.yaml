@@ -1,0 +1,42 @@
+# Light theme: dark text on white. Activate with `theme: light` in config.yaml.
+# Colors: "#rrggbb" (24 bit, converted to the nearest 256 color if the terminal does not set
+# COLORTERM=truecolor), a 256-color index (0..255), or a name (black, red, green, yellow, blue,
+# magenta, cyan, gray, darkgray, light_red, ..., white, default).
+# Attributes: bold, italic, underline, reverse. Elements left out use the built-in default.
+
+menu:          { fg: "#24292f", bg: "#eaeef2" }
+menu_key:      { fg: "#0969da", bg: "#eaeef2", underline: true }
+edit_address:  { fg: "#0969da", bold: true }
+edit_content:  { fg: "#24292f" }
+header:        { fg: "#57606a", bg: "#f0f3f6" }
+header_active: { fg: "#ffffff", bg: "#0969da", bold: true }
+cell:          { fg: "#24292f", bg: "#ffffff" }
+cell_cursor:   { fg: "#ffffff", bg: "#0969da" }
+cell_selected: { fg: "#24292f", bg: "#ddf4ff" }
+cell_error:    { fg: "#cf222e", bold: true }
+tabs:          { fg: "#57606a", bg: "#eaeef2" }
+tab_active:    { fg: "#ffffff", bg: "#1a7f37", bold: true }
+status:        { fg: "#24292f", bg: "#d0d7de" }
+menu_active:   { fg: "#ffffff", bg: "#0969da", bold: true }
+menu_selected: { fg: "#ffffff", bg: "#0969da" }
+menu_disabled: { fg: "#8c959f", bg: "#eaeef2", italic: true }
+
+# Colors used for the 16 color choices of cell formats on 24 bit terminals, chosen to stay
+# readable on white. Optional; without a palette the terminal's own colors are used.
+palette:
+  black:          "#24292f"
+  red:            "#cf222e"
+  green:          "#1a7f37"
+  yellow:         "#9a6700"
+  blue:           "#0969da"
+  magenta:        "#8250df"
+  cyan:           "#1b7c83"
+  white:          "#8c959f"
+  bright_black:   "#57606a"
+  bright_red:     "#ff8182"
+  bright_green:   "#4ac26b"
+  bright_yellow:  "#d4a72c"
+  bright_blue:    "#54aeff"
+  bright_magenta: "#c297ff"
+  bright_cyan:    "#3192aa"
+  bright_white:   "#f6f8fa"
