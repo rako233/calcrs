@@ -677,6 +677,10 @@ Concept (2026-12-09), implemented.
   the `alt+` defaults match the title accelerators (checked by tests).
 - The drop-down opens under its title, over the edit line and table, with a border; each item
   shows its current key binding right aligned. Separators join the border (`├──┤`).
+- A drop-down taller than the space below the menu bar scrolls: it shows a window of items
+  that follows the selected item (moved just enough to keep it visible, also when wrapping),
+  with `▲` / `▼` on the top / bottom border when items are hidden. The offset is UI state
+  (`App.menu_scroll`, per open menu).
 - Rendering note: highlights (`menu_active`, `menu_selected`) replace the bar/menu style rather
   than being layered on it, so a reversed bar does not stay reversed under the highlight.
 - Known terminal limitation: `Esc` immediately followed by an `Alt+` key can arrive as one

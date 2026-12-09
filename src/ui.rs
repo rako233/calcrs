@@ -474,11 +474,24 @@ fn draw_dropdown(f: &mut Frame, app: &App, bar: Rect, menu: usize, selected: usi
   let x = x.min(screen.width.saturating_sub(w));
   let rect = Rect::new(x, bar.y + 1, w, h);
 
+  // Too tall for the screen: show a window that keeps the selected item visible.
+  let visible = h.saturating_sub(2) as usize;
+  let (last_menu, offset) = app.menu_scroll.get();
+  let offset = menu_offset(
+    if last_menu == menu { offset } else { 0 },
+    selected,
+    visible,
+    m.items.len(),
+  );
+  app.menu_scroll.set((menu, offset));
+
   let lines: Vec<Line> = m
     .items
     .iter()
     .zip(&hints)
     .enumerate()
+    .skip(offset)
+    .take(visible)
     .map(|(i, (it, hint))| {
       if it.label == SEPARATOR {
         return Line::from(Span::styled("─".repeat(inner_w), st.menu));
@@ -506,14 +519,40 @@ fn draw_dropdown(f: &mut Frame, app: &App, bar: Rect, menu: usize, selected: usi
   f.render_widget(block, rect);
   f.render_widget(Paragraph::new(lines), inner);
   // Join separator lines with the border.
-  for (i, it) in m.items.iter().enumerate() {
-    let y = inner.y + i as u16;
-    if it.label == SEPARATOR && y < inner.bottom() {
-      let buf = f.buffer_mut();
+  let buf = f.buffer_mut();
+  for (i, it) in m.items.iter().enumerate().skip(offset).take(visible) {
+    let y = inner.y + (i - offset) as u16;
+    if it.label == SEPARATOR {
       buf[(rect.x, y)].set_symbol("├");
       buf[(rect.right() - 1, y)].set_symbol("┤");
     }
   }
+  // Arrows on the border mark hidden items above/below.
+  if rect.width > 2 {
+    let ax = rect.right() - 2;
+    if offset > 0 {
+      buf[(ax, rect.y)].set_symbol("▲");
+    }
+    if offset + visible < m.items.len() && rect.height > 1 {
+      buf[(ax, rect.bottom() - 1)].set_symbol("▼");
+    }
+  }
+}
+
+/// First visible item of a drop-down with `visible` rows: the previous offset, moved just
+/// enough to show `selected`, and never past the end.
+fn menu_offset(offset: usize, selected: usize, visible: usize, len: usize) -> usize {
+  if visible == 0 || len <= visible {
+    return 0;
+  }
+  let offset = if selected < offset {
+    selected
+  } else if selected >= offset + visible {
+    selected + 1 - visible
+  } else {
+    offset
+  };
+  offset.min(len - visible)
 }
 
 fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
@@ -915,6 +954,44 @@ mod tests {
     (0..h)
       .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
       .collect()
+  }
+
+  #[test]
+  fn menu_offset_follows_selection() {
+    assert_eq!(menu_offset(0, 5, 10, 8), 0, "fits");
+    assert_eq!(menu_offset(0, 3, 4, 10), 0);
+    assert_eq!(menu_offset(0, 4, 4, 10), 1, "scroll down by one");
+    assert_eq!(menu_offset(1, 2, 4, 10), 1, "stays while visible");
+    assert_eq!(menu_offset(5, 0, 4, 10), 0, "wrapped to the top");
+    assert_eq!(menu_offset(0, 9, 4, 10), 6, "wrapped to the bottom");
+    assert_eq!(menu_offset(9, 9, 4, 10), 6, "never past the end");
+  }
+
+  #[test]
+  fn long_menu_scrolls() {
+    let mut app = App::new(crate::config::Settings::default());
+    // Edit menu (20 items) on a 12 line screen: the drop-down gets lines 1..=11, 9 items.
+    app.mode = Mode::Menu { menu: 1, item: 0 };
+    let lines = screen(&mut app, 60, 12);
+    assert!(lines[11].contains('▼'), "more below:\n{lines:#?}");
+    assert!(!lines[1].contains('▲'), "{lines:#?}");
+    // Select the last item: the window scrolls to the end.
+    let last = crate::menu::MENUS[1].items.len() - 1;
+    app.mode = Mode::Menu {
+      menu: 1,
+      item: last,
+    };
+    let lines = screen(&mut app, 60, 12);
+    assert!(
+      lines.iter().any(|l| l.contains("Go to first cell")),
+      "{lines:#?}"
+    );
+    assert!(lines[1].contains('▲'), "more above:\n{lines:#?}");
+    assert!(!lines[11].contains('▼'), "{lines:#?}");
+    // Back to the first item.
+    app.mode = Mode::Menu { menu: 1, item: 0 };
+    let lines = screen(&mut app, 60, 12);
+    assert!(lines.iter().any(|l| l.contains("Undo")), "{lines:#?}");
   }
 
   #[test]

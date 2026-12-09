@@ -228,6 +228,9 @@ pub struct App {
   pub scroll: CellAddr,
   /// Visible table rows, set by the UI; used for page up/down.
   pub page_rows: u32,
+  /// Scroll state of a drop-down taller than the screen: (menu, first visible item), kept by
+  /// the UI.
+  pub menu_scroll: std::cell::Cell<(usize, usize)>,
   /// Remembered cursor/scroll of sheets that are not active.
   views: HashMap<SheetId, (CellAddr, CellAddr)>,
   pub mode: Mode,
@@ -267,6 +270,7 @@ impl App {
       anchor: None,
       scroll: CellAddr::default(),
       page_rows: 20,
+      menu_scroll: Default::default(),
       views: HashMap::new(),
       mode: Mode::Navigate,
       edit: EditLine::default(),
