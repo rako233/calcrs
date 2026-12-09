@@ -434,14 +434,10 @@ impl Workbook {
         None => Some(Value::from_literal(&c.values[i])),
       }
     };
-    let cmp = |i: usize| -> Option<std::cmp::Ordering> {
-      if matches!(v, Value::Empty | Value::Error(_)) {
-        return None;
-      }
-      value::compare(v, &operand(i)?).ok()
-    };
+    // Like common spreadsheets, an empty cell compares as 0 (or "" with text); errors never match.
+    let cmp = |i: usize| -> Option<std::cmp::Ordering> { value::compare(v, &operand(i)?).ok() };
     let text = || match v {
-      Value::Empty | Value::Error(_) => None,
+      Value::Error(_) => None,
       v => Some(v.display().to_lowercase()),
     };
     let needle = || c.values[0].to_lowercase();
@@ -544,6 +540,13 @@ impl Workbook {
           (_, Some(k), Some(k2)) if k == k2 => Some(k),
           (_, Some(k), None) => Some(k),
           (BinOp::Add, None, Some(k)) => Some(k),
+          _ => None,
+        }
+      }
+      // Money times or divided by a plain number stays money.
+      Expr::Binary(op @ (BinOp::Mul | BinOp::Div), a, b) => {
+        match (op, self.infer(sheet, a, depth), self.infer(sheet, b, depth)) {
+          (_, Some(Currency), None) | (BinOp::Mul, None, Some(Currency)) => Some(Currency),
           _ => None,
         }
       }
@@ -1162,7 +1165,15 @@ mod tests {
     use RuleKind::*;
     let gt = rule("A1:A6", Greater, "10", "", f);
     assert!(!holds(&gt, "A1") && holds(&gt, "A2") && !holds(&gt, "A6"));
-    assert!(!holds(&gt, "A4"), "empty never matches a value rule");
+    assert!(!holds(&gt, "A4"));
+    let lt = rule("A1:A6", Less, "10", "", f);
+    assert!(holds(&lt, "A4"), "empty counts as 0 as usual");
+    assert!(
+      holds(&rule("A1:A6", Equal, "", "", f), "A4"),
+      "and as \"\" with text"
+    );
+    assert!(holds(&rule("A1:A6", NotContains, "x", "", f), "A4"));
+    assert!(!holds(&rule("A1:A6", Contains, "x", "", f), "A4"));
     assert!(!holds(&gt, "A5"), "errors neither");
     assert!(holds(&gt, "A3"), "text > number like the usual comparison");
     let ge = rule("A1:A6", GreaterEq, "10", "", f);
