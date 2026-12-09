@@ -1,4 +1,4 @@
-# Light theme: dark text on white. Activate with `theme: light` in config.yaml.
+# Light theme: dark blue text on white, white on gray headers. Activate with `theme: light` in config.yaml.
 # Colors: "#rrggbb" (24 bit, converted to the nearest 256 color if the terminal does not set
 # COLORTERM=truecolor), a 256-color index (0..255), or a name (black, red, green, yellow, blue,
 # magenta, cyan, gray, darkgray, light_red, ..., white, default).
@@ -7,12 +7,12 @@
 menu:          { fg: "#24292f", bg: "#eaeef2" }
 menu_key:      { fg: "#0969da", bg: "#eaeef2", underline: true }
 edit_address:  { fg: "#0969da", bold: true }
-edit_content:  { fg: "#24292f" }
-header:        { fg: "#57606a", bg: "#f0f3f6" }
-header_active: { fg: "#ffffff", bg: "#0969da", bold: true }
-cell:          { fg: "#24292f", bg: "#ffffff" }
+edit_content:  { fg: "#1d4e89" }
+header:        { fg: "#ffffff", bg: "#8c959f" }
+header_active: { fg: "#ffffff", bg: "#57606a", bold: true }
+cell:          { fg: "#1d4e89", bg: "#ffffff" }
 cell_cursor:   { fg: "#ffffff", bg: "#0969da" }
-cell_selected: { fg: "#24292f", bg: "#ddf4ff" }
+cell_selected: { fg: "#1d4e89", bg: "#ddf4ff" }
 cell_error:    { fg: "#cf222e", bold: true }
 tabs:          { fg: "#57606a", bg: "#eaeef2" }
 tab_active:    { fg: "#ffffff", bg: "#1a7f37", bold: true }
