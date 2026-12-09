@@ -10,7 +10,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::address::{CellAddr, col_from_letters, col_to_letters};
-use crate::format::{Align, Color, Format, MAX_DECIMALS, RangeFormat};
+use crate::format::{Align, Color, Format, MAX_DECIMALS, NumberKind, RangeFormat};
 use crate::workbook::{self, DEFAULT_COL_WIDTH, MAX_COL_WIDTH, MIN_COL_WIDTH, Workbook};
 
 pub const FORMAT_VERSION: u32 = 1;
@@ -47,6 +47,9 @@ struct StyleData {
   decimals: Option<u8>,
   #[serde(skip_serializing_if = "Option::is_none")]
   thousands: Option<bool>,
+  /// `general`, `percent`, `date`, `time`, `datetime`.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  number: Option<String>,
 }
 
 impl From<&Format> for StyleData {
@@ -61,6 +64,7 @@ impl From<&Format> for StyleData {
       align: f.align.map(|a| a.name().to_string()),
       decimals: f.decimals,
       thousands: f.thousands,
+      number: f.number.map(|k| k.name().to_string()),
     }
   }
 }
@@ -77,6 +81,13 @@ impl StyleData {
       .as_deref()
       .map(|a| Align::parse(a).with_context(|| format!("style '{name}': invalid align '{a}'")))
       .transpose()?;
+    let number = self
+      .number
+      .as_deref()
+      .map(|n| {
+        NumberKind::parse(n).with_context(|| format!("style '{name}': invalid number format '{n}'"))
+      })
+      .transpose()?;
     if self.decimals.is_some_and(|d| d > MAX_DECIMALS) {
       bail!("style '{name}': decimals must be 0..={MAX_DECIMALS}");
     }
@@ -90,6 +101,7 @@ impl StyleData {
       align,
       decimals: self.decimals,
       thousands: self.thousands,
+      number,
     })
   }
 }
@@ -111,6 +123,7 @@ pub fn style_name(f: &Format) -> String {
     f.align.map(|a| a.name().to_string()),
     f.decimals.map(|d| format!("dec{d}")),
     flag(f.thousands, "thousands"),
+    f.number.map(|k| k.name().to_string()),
   ]
   .into_iter()
   .flatten()
@@ -455,6 +468,29 @@ mod tests {
     assert_eq!(wb2.sheets[1].name, "My Data");
     assert_eq!(wb2.value(1, a("B2")).display(), "84");
     assert_eq!(to_yaml(&wb2).unwrap(), yaml);
+  }
+
+  #[test]
+  fn number_kind_roundtrip() {
+    let mut wb = Workbook::new();
+    let date = Format {
+      number: Some(NumberKind::Date),
+      ..Default::default()
+    };
+    wb.set_cell(0, a("A1"), "2026-12-09");
+    wb.set_format(0, a("A1"), date);
+    let yaml = to_yaml(&wb).unwrap();
+    assert!(yaml.contains("  date:\n    number: date\n"), "{yaml}");
+    let wb2 = from_yaml(&yaml).unwrap();
+    assert_eq!(wb2.format(0, a("A1")), date);
+    assert_eq!(wb2.raw(0, a("A1")), "2026-12-09");
+    assert_eq!(*wb2.value(0, a("A1")), crate::value::Value::Number(46365.0));
+    let bad = yaml.replace("number: date", "number: weekly");
+    let Err(err) = from_yaml(&bad) else {
+      panic!("invalid number format accepted")
+    };
+    let err = format!("{err:#}");
+    assert!(err.contains("invalid number format 'weekly'"), "{err}");
   }
 
   #[test]

@@ -8,6 +8,7 @@ mod parser;
 mod refs;
 
 pub use eval::{Ctx, Lookup};
+pub use functions::VOLATILE;
 pub use parser::{Expr, ParseError, parse};
 pub use refs::{
   Axis, BlockMove, Shift, adjust_references, move_references, remove_sheet_references,

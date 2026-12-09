@@ -11,6 +11,8 @@ pub enum ErrorKind {
   Num,
   Circ,
   Parse,
+  /// Value not available (a lookup found nothing).
+  NA,
 }
 
 impl ErrorKind {
@@ -23,6 +25,7 @@ impl ErrorKind {
       ErrorKind::Num => "#NUM!",
       ErrorKind::Circ => "#CIRC!",
       ErrorKind::Parse => "#PARSE!",
+      ErrorKind::NA => "#N/A",
     }
   }
 }
@@ -48,6 +51,9 @@ impl Value {
       Value::Empty
     } else if let Some(n) = parse_number(t) {
       Value::Number(n)
+    } else if let Some((n, _)) = crate::date::parse_literal(t) {
+      // Dates, times and percentages are numbers (see `date`).
+      Value::Number(n)
     } else if t.eq_ignore_ascii_case("TRUE") {
       Value::Bool(true)
     } else if t.eq_ignore_ascii_case("FALSE") {
@@ -71,7 +77,10 @@ impl Value {
       Value::Empty => Ok(0.0),
       Value::Number(n) => Ok(*n),
       Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
-      Value::Text(s) => parse_number(s.trim()).ok_or(ErrorKind::Value),
+      // Text that is a number, date, time or percentage converts ("2026-12-09" + 1).
+      Value::Text(s) => parse_number(s.trim())
+        .or_else(|| crate::date::parse_literal(s).map(|(n, _)| n))
+        .ok_or(ErrorKind::Value),
       Value::Error(e) => Err(*e),
     }
   }
