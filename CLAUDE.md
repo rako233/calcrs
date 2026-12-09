@@ -57,7 +57,7 @@ From top to bottom:
   - `keymap`: key parsing (`Chord`), named `Action`s, default bindings, sequence lookup
   - `theme`: theme files -> ratatui styles, truecolor fallback
   - `menu`: menu bar content (titles, items -> actions, accelerators)
-- `assets/themes/`: bundled themes `dark.yaml`, `light.yaml` (dark text on white) and
+- `assets/themes/`: bundled themes `dark.yaml`, `light.yaml` (dark blue text on white, white on gray headers) and
   `tokyo-night.yaml` (Tokyo Night, night variant; decided 2026-12-09), embedded in the binary
   (`config::BUNDLED_THEMES`). At every start the ones missing in the config dir's `themes/`
   are written (best effort; existing files are never overwritten, so edits survive and new
