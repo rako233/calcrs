@@ -114,6 +114,8 @@ pub static MENUS: &[Menu] = &[
       sep(),
       item("&Format…", Action::FormatDialog),
       item("&Ranges…", Action::RangeManager),
+      item("&Add conditional rule…", Action::NewConditionalRule),
+      item("Con&ditional formats…", Action::ConditionalFormats),
       sep(),
       item("Column &wider", Action::WidenColumn),
       item("Column &narrower", Action::NarrowColumn),

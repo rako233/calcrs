@@ -50,6 +50,7 @@ From top to bottom:
   - `config`: `config.yaml` -> `Settings` (keymap, styles, number separators, undo limit, key
     timeout, warnings)
   - `format`: format attributes, levels, number display with separators
+  - `conditional`: conditional format rules (`CondFormat`, `RuleKind`)
   - `dialog`: Format dialog state (fields, choices, custom color input)
   - `clipboard`: OSC 52 and tab-separated text for the system clipboard
   - `keymap`: key parsing (`Chord`), named `Action`s, default bindings, sequence lookup
@@ -136,6 +137,8 @@ Operators (lowest to highest precedence):
 
 Basic function set (first version), names case-insensitive:
 
+- Information: `ROW`, `COLUMN` (of a reference or the current cell), `ISEVEN`, `ISODD`,
+  `ISBLANK`, `ISERROR`, `ISNUMBER`, `ISTEXT`
 - Math: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ABS`, `ROUND`, `INT`, `MOD`, `SQRT`, `POWER`
 - Logic: `IF`, `AND`, `OR`, `NOT`
 - Text: `CONCAT`, `LEN`, `UPPER`, `LOWER`, `TRIM`, `LEFT`, `RIGHT`, `MID`
@@ -324,8 +327,9 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   Format, `Alt+D` Data) or `F10` (File). Left/Right switch menus (wrapping), Up/Down move between
   items (skipping separators and disabled items), `Enter` runs the item, a letter runs the item
   with that underlined accelerator, `Esc`/`F10` close. See "Menu".
-- **Dialog** (status `FORMAT` / `RANGES` / `SORT`): the Format dialog, the range manager (see
-  "Formatting") and the Sort dialog (see "Sorting").
+- **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE`): the Format
+  dialog, the range manager (see "Formatting"), the Sort dialog (see "Sorting"), the
+  conditional formats manager and rule dialog (see "Conditional formatting").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
   Rename, Go to target, Find text, command line, CSV export file). `Enter` accepts,
   `Esc` cancels.
@@ -378,14 +382,15 @@ layer. Current actions:
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`, `freeze_panes`,
   `freeze_top_row`, `freeze_first_column`, `go_to`, `find`, `find_next`, `find_previous`,
-  `fill_down`, `fill_right`, `command`, `export_csv`,
+  `fill_down`, `fill_right`, `command`, `export_csv`, `conditional_formats`,
+  `new_conditional_rule`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
   File), `menu_file`, `menu_edit`, `menu_sheet`, `menu_format`, `menu_data`.
 - Menu: `menu_left`, `menu_right`, `menu_up`, `menu_down`, `menu_select`, `menu_close`.
 - Dialog: `dialog_next`, `dialog_prev`, `dialog_left`, `dialog_right`, `dialog_delete`,
-  `dialog_move_up`, `dialog_move_down`, `dialog_ok`, `dialog_cancel`.
+  `dialog_move_up`, `dialog_move_down`, `dialog_new`, `dialog_ok`, `dialog_cancel`.
 - Edit: `commit_down`, `commit_right`, `cancel`, `cursor_left/right`, `cursor_word_left/right`,
   `cursor_line_start/end`, `delete_back`, `delete_forward`.
 
@@ -396,14 +401,14 @@ Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f1
 `ctrl+d` / `ctrl+r` fill down / right,
 `shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+c/x/v` copy/cut/paste, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
-format, `f` Format dialog, `r` range manager, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
+format, `f` Format dialog, `r` range manager, `h h` / `h n` conditional formats / new rule, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
 rows / columns, `d a` / `d d` / `d s` sort ascending / descending / Sort dialog, `v v` / `v c` / `v f` paste / content only /
 format only, `w` save, `e` export CSV, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `:` command line. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
 `backtab`/`up` previous, `left`/`right` change, `delete`/`backspace` inherit (or remove),
-`shift+up/down` move, `enter` OK, `esc` cancel.
+`shift+up/down` move, `insert` new, `enter` OK, `esc` cancel.
 
 ### Inserting and deleting rows and columns
 
@@ -669,6 +674,56 @@ Inserting/deleting rows and columns moves range rectangles like formula referenc
 4. **Paste in three variants:** content and format (normal paste), content only, format only.
    See "Copy and paste".
 
+### Conditional formatting
+
+Decided and implemented 2026-12-09, modelled on the usual rules manager and "New Formatting
+Rule" dialog.
+
+- Per sheet an ordered list of rules (`Sheet.conditional`, `conditional::CondFormat`):
+  range, rule kind, up to two values, format. When a rule holds for a cell of its range, the
+  cell is shown with the rule's format.
+- **Precedence:** rules are on top of all other levels: `conditional -> cell -> range ->
+  sheet -> inferred`, per attribute. Among rules the **first** in the list wins (like
+  the usual manager; new rules are added at the top). `Workbook::display_format` resolves it
+  and is used only for showing cells (table, column fit, Find, system clipboard text, CSV
+  dates); `effective_format` (copy/paste, toggles, sort header guess) does not include
+  rules, so pasting never bakes a rule's result into cell formats.
+- **Rule kinds** (file names): cell value `greater_than`, `less_than`, `greater_or_equal`,
+  `less_or_equal`, `equal`, `not_equal`, `between`, `not_between` (either order of the two
+  values); text `text_contains`, `text_not_contains`, `begins_with`, `ends_with`
+  (case-insensitive, on the displayed general value, so numbers work too); `blank`,
+  `not_blank`, `error`, `no_error`; banding `odd_rows`, `even_rows`, `odd_columns`,
+  `even_columns` (counted from the range's first row/column: its first row is odd);
+  `formula` (true when the result is TRUE or a non-zero number).
+- Value and text rules never match empty cells or errors (deviation from common spreadsheets, where an
+  empty cell counts as 0); use `blank`/`error` for those.
+- **Values** are literals (`.` as decimal point, like formulas) or `=formulas`. Formulas
+  (also the `formula` rule, `=` optional there) are written for the **top-left cell** of the
+  range: relative references move with the cell, `$` parts stay (`=$C2>100`, `=$F$1`).
+  Implemented with `Ctx.offset`; `Ctx.cell` gives `ROW()`/`COLUMN()`. A formula that fails to
+  parse is refused in the dialog; an error result never matches.
+- Rules are evaluated at display time (no dependency graph), so they always reflect the
+  current values. Not implemented (need statistics over the range): top/bottom N, above
+  average, duplicates, color scales, data bars, icon sets.
+- **Rules manager** (Format › Conditional formats…, `<leader> h h`, mode `CONDITIONAL`):
+  list in priority order with preview and description; `n`/`insert` new rule for the
+  selection, `enter` edit, `delete` remove, `shift+up/down` priority, `esc` close.
+- **Rule dialog** (Format › Add conditional rule…, `<leader> h n`, mode `RULE`): Range (text,
+  preset with the selection), Rule (`left`/`right`/`space` cycle the kinds), Value / From +
+  To as needed; typed characters go into the focused text field, `backspace` deletes.
+  `enter` checks the rule and opens the **Format dialog** for its format ("Apply to" shows
+  the rule and is fixed); `enter` there stores the rule (an empty format is refused), `esc`
+  returns to the rule dialog. Each change is one undo step (`Op::SetConditional`, old/new
+  list).
+- Inserting/deleting rows/columns moves and resizes rule ranges like range formats and
+  adjusts their formulas; renaming/deleting sheets and moving cut blocks rewrite rule
+  formulas like cell formulas (`rewrite_formulas`); rule ranges do not move with a cut
+  block; sorting does not change rules.
+- File: per sheet `conditional:` in priority order:
+  `- { range: A2:D20, rule: even_rows, style: band }`,
+  `- { range: B2:B20, rule: between, value: '1', value2: =$F$1, style: bold }`. Unknown
+  rules, bad ranges and unknown styles are load errors.
+
 ### Copy and paste
 
 Concept (2026-12-09), implemented.
@@ -726,7 +781,8 @@ Concept (2026-12-09), implemented.
   Delete columns, Edit cell, Clear contents, Fill down, Fill right, Find…, Find next, Find
   previous, Go to…, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
   Next sheet, Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column),
-  **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
+  **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
+  rule…, Conditional formats…,
   Column wider, Column narrower, Fit column width), **Data** (Sort ascending, Sort
   descending, Sort…). Items without an action are shown disabled (none at the moment).
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for

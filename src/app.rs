@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use crate::address::{CellAddr, col_to_letters};
 use crate::clipboard;
+use crate::conditional::{CondFormat, RuleKind};
 use crate::config::Settings;
 use crate::date;
-use crate::dialog::{FormatDialog, Level, Outcome, SortDialog, SortKey};
+use crate::dialog::{FormatDialog, Level, Outcome, RuleDialog, SortDialog, SortKey};
 use crate::file;
 use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
 use crate::formula::{
@@ -81,6 +82,12 @@ pub enum Mode {
   },
   /// The Sort dialog (`App::sort_dialog`).
   Sort,
+  /// The conditional formats manager: list of the sheet's rules, `item` selected.
+  Conditional {
+    item: usize,
+  },
+  /// The conditional rule dialog (`App::rule_dialog`).
+  Rule,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +130,8 @@ impl Mode {
       Mode::Dialog => "FORMAT",
       Mode::Ranges { .. } => "RANGES",
       Mode::Sort => "SORT",
+      Mode::Conditional { .. } => "CONDITIONAL",
+      Mode::Rule => "RULE",
     }
   }
 
@@ -131,7 +140,9 @@ impl Mode {
       Mode::Navigate => KeyMode::Navigate,
       Mode::Edit | Mode::Prompt(_) => KeyMode::Edit,
       Mode::Menu { .. } => KeyMode::Menu,
-      Mode::Dialog | Mode::Ranges { .. } | Mode::Sort => KeyMode::Dialog,
+      Mode::Dialog | Mode::Ranges { .. } | Mode::Sort | Mode::Conditional { .. } | Mode::Rule => {
+        KeyMode::Dialog
+      }
     }
   }
 }
@@ -269,6 +280,8 @@ pub struct App {
   pub outbox: Vec<String>,
   /// State of the Format dialog while it is open.
   pub dialog: Option<FormatDialog>,
+  /// State of the conditional rule dialog (also while its Format dialog is open).
+  pub rule_dialog: Option<RuleDialog>,
   /// State of the Sort dialog while it is open.
   pub sort_dialog: Option<SortDialog>,
   pub path: Option<PathBuf>,
@@ -304,6 +317,7 @@ impl App {
       edit: EditLine::default(),
       prompt: EditLine::default(),
       dialog: None,
+      rule_dialog: None,
       sort_dialog: None,
       clipboard: None,
       system_clipboard: settings.system_clipboard,
@@ -345,6 +359,7 @@ impl App {
     self.mode = Mode::Navigate;
     self.dialog = None;
     self.sort_dialog = None;
+    self.rule_dialog = None;
   }
 
   pub fn is_modified(&self) -> bool {
@@ -466,6 +481,16 @@ impl App {
         }
       }
       Mode::Ranges { .. } => {}
+      Mode::Conditional { .. } => {
+        if c == 'n' {
+          self.run_conditional(Action::DialogNew, 0);
+        }
+      }
+      Mode::Rule => {
+        if let Some(d) = self.rule_dialog.as_mut() {
+          d.type_char(c);
+        }
+      }
       Mode::Sort => {
         if c == ' '
           && let Some(d) = self.sort_dialog.as_mut()
@@ -521,6 +546,8 @@ impl App {
       }
       Mode::Dialog => self.run_dialog(a),
       Mode::Ranges { item } => self.run_ranges(a, item),
+      Mode::Conditional { item } => self.run_conditional(a, item),
+      Mode::Rule => self.run_rule_dialog(a),
       Mode::Sort => self.run_sort_dialog(a),
     }
   }
@@ -582,6 +609,14 @@ impl App {
       }
       Action::DialogOk => {
         match d.result() {
+          Ok(f) if d.for_rule.is_some() => {
+            if f.is_empty() {
+              self.message = Some("Choose a format for the rule".into());
+            } else {
+              self.dialog = None;
+              self.finish_rule(f);
+            }
+          }
           Ok(f) => {
             let d = self.dialog.take().expect("open");
             self.apply_dialog(&d, f);
@@ -593,7 +628,12 @@ impl App {
       }
       Action::DialogCancel => {
         let d = self.dialog.take().expect("open");
-        self.close_dialog(&d);
+        if d.for_rule.is_some() {
+          // Back to the rule dialog.
+          self.mode = Mode::Rule;
+        } else {
+          self.close_dialog(&d);
+        }
         return;
       }
       _ => Outcome::None,
@@ -666,6 +706,144 @@ impl App {
       }
     }
     self.history.record(ops, loc);
+  }
+
+  /// The conditional formats manager: `n`/insert new rule for the selection, enter edit,
+  /// delete remove, shift+up/down change priority.
+  fn run_conditional(&mut self, a: Action, item: usize) {
+    let sheet = self.active_sheet;
+    let rules = self.book.sheets[sheet].conditional.clone();
+    let n = rules.len();
+    let item = item.min(n.saturating_sub(1));
+    match a {
+      Action::DialogNext | Action::DialogRight => {
+        self.mode = Mode::Conditional {
+          item: (item + 1).min(n.saturating_sub(1)),
+        }
+      }
+      Action::DialogPrev | Action::DialogLeft => {
+        self.mode = Mode::Conditional {
+          item: item.saturating_sub(1),
+        }
+      }
+      Action::DialogCancel => self.mode = Mode::Navigate,
+      Action::DialogNew => {
+        let (lo, hi) = self.selection();
+        let mut d = RuleDialog::new(format!("{lo}:{hi}"));
+        d.from_manager = true;
+        self.rule_dialog = Some(d);
+        self.mode = Mode::Rule;
+      }
+      Action::DialogOk if n > 0 => {
+        self.rule_dialog = Some(RuleDialog::edit(&rules[item], item));
+        self.mode = Mode::Rule;
+      }
+      Action::DialogDelete if n > 0 => {
+        let mut new = rules;
+        new.remove(item);
+        self.change_conditional(new);
+        self.mode = Mode::Conditional {
+          item: item.min(n.saturating_sub(2)),
+        };
+      }
+      Action::DialogMoveUp if item > 0 => {
+        let mut new = rules;
+        new.swap(item, item - 1);
+        self.change_conditional(new);
+        self.mode = Mode::Conditional { item: item - 1 };
+      }
+      Action::DialogMoveDown if item + 1 < n => {
+        let mut new = rules;
+        new.swap(item, item + 1);
+        self.change_conditional(new);
+        self.mode = Mode::Conditional { item: item + 1 };
+      }
+      _ => {}
+    }
+  }
+
+  /// Replace the active sheet's conditional formats as one undo step.
+  fn change_conditional(&mut self, rules: Vec<CondFormat>) {
+    let loc = self.location();
+    let old = self.book.set_conditional(self.active_sheet, rules.clone());
+    if old != rules {
+      self.history.record(
+        vec![Op::SetConditional {
+          sheet: loc.sheet,
+          old,
+          new: rules,
+        }],
+        loc,
+      );
+    }
+  }
+
+  /// Keys of the rule dialog; OK checks the rule and opens the Format dialog for its format.
+  fn run_rule_dialog(&mut self, a: Action) {
+    let Some(d) = self.rule_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => d.delete(),
+      Action::DialogOk => match d.rule(d.format) {
+        Ok(rule) => {
+          let range = (rule.lo, rule.hi);
+          let mut f = FormatDialog::new(Level::Range, range, self.styles.truecolor);
+          f.for_rule = Some(rule.describe());
+          f.field = 1;
+          f.load(d.format);
+          self.dialog = Some(f);
+          self.mode = Mode::Dialog;
+        }
+        Err(e) => self.message = Some(e),
+      },
+      Action::DialogCancel => {
+        let from_manager = d.from_manager;
+        let item = d.index.unwrap_or(0);
+        self.rule_dialog = None;
+        self.mode = if from_manager {
+          Mode::Conditional { item }
+        } else {
+          Mode::Navigate
+        };
+      }
+      _ => {}
+    }
+  }
+
+  /// The Format dialog of a rule was confirmed: store the rule (a new one at the top).
+  fn finish_rule(&mut self, format: Format) {
+    let Some(d) = self.rule_dialog.take() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    let Ok(rule) = d.rule(format) else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    let mut rules = self.book.sheets[self.active_sheet].conditional.clone();
+    let item = match d.index.filter(|i| *i < rules.len()) {
+      Some(i) => {
+        rules[i] = rule;
+        i
+      }
+      None => {
+        rules.insert(0, rule);
+        0
+      }
+    };
+    self.change_conditional(rules);
+    self.mode = if d.from_manager {
+      Mode::Conditional { item }
+    } else {
+      self.message = Some("Conditional format added (Format › Conditional formats…)".into());
+      Mode::Navigate
+    };
   }
 
   fn run_ranges(&mut self, a: Action, item: usize) {
@@ -904,6 +1082,12 @@ impl App {
       }
       Action::FitColumn => self.change_col_widths(|app, col| app.fitting_width(col)),
       Action::RangeManager => self.mode = Mode::Ranges { item: 0 },
+      Action::ConditionalFormats => self.mode = Mode::Conditional { item: 0 },
+      Action::NewConditionalRule => {
+        let (lo, hi) = self.selection();
+        self.rule_dialog = Some(RuleDialog::new(format!("{lo}:{hi}")));
+        self.mode = Mode::Rule;
+      }
       // Actions of other modes cannot be bound in navigate mode (rejected by the keymap).
       _ => {}
     }
@@ -1082,7 +1266,7 @@ impl App {
           (lo.col..=hi.col)
             .map(|c| {
               let a = CellAddr::new(c, r);
-              let f = self.book.effective_format(sheet, a);
+              let f = self.book.display_format(sheet, a);
               display_value(self.book.value(sheet, a), &f, &self.numbers)
             })
             .collect()
@@ -1752,7 +1936,7 @@ impl App {
       .cells
       .iter()
       .filter(|(a, c)| {
-        let f = self.book.effective_format(sheet, **a);
+        let f = self.book.display_format(sheet, **a);
         c.raw.to_lowercase().contains(&q)
           || display_value(&c.value, &f, &self.numbers)
             .to_lowercase()
@@ -1918,7 +2102,7 @@ impl App {
       .iter()
       .filter(|(a, _)| a.col == col)
       .map(|(a, c)| {
-        let f = self.book.effective_format(sheet, *a);
+        let f = self.book.display_format(sheet, *a);
         display_value(&c.value, &f, &self.numbers).chars().count() as u16 + 1
       })
       .max()
@@ -1966,7 +2150,7 @@ impl App {
       cells.sort_by_key(|(a, _)| (a.row, a.col));
       changes.extend(cells.into_iter().map(|(a, new)| (i, s.id, a, new)));
     }
-    changes
+    let mut ops: Vec<Op> = changes
       .into_iter()
       .map(|(i, id, addr, new)| {
         let old = self.book.set_cell(i, addr, &new);
@@ -1977,7 +2161,32 @@ impl App {
           new,
         }
       })
-      .collect()
+      .collect();
+    // Formulas in conditional rules (written for the top-left cell of their range).
+    for i in 0..self.book.sheets.len() {
+      let s = &self.book.sheets[i];
+      let new: Vec<CondFormat> = s
+        .conditional
+        .iter()
+        .map(|c| {
+          let values = c.values.clone().map(|v| match v.strip_prefix('=') {
+            Some(src) => format!("={}", f(s, c.lo, src)),
+            None if c.kind == RuleKind::Formula => f(s, c.lo, &v),
+            None => v,
+          });
+          c.with_values(values)
+        })
+        .collect();
+      if new != s.conditional {
+        let old = self.book.set_conditional(i, new.clone());
+        ops.push(Op::SetConditional {
+          sheet: self.book.sheets[i].id,
+          old,
+          new,
+        });
+      }
+    }
+    ops
   }
 
   /// Rename the active sheet and update all formulas that refer to it, as one undo step.
@@ -2610,6 +2819,85 @@ mod tests {
     command(&mut app, &format!("export_csv! {}", other.display()));
     assert_eq!(app.mode, Mode::Navigate);
     std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn conditional_rule_dialog_flow() {
+    let mut app = app();
+    fill(&mut app, "A", &["1", "2", "3", "4"]);
+    app.cursor = addr("A1");
+    press(&mut app, "shift+down shift+down shift+down ctrl+space h n");
+    assert_eq!(app.mode, Mode::Rule);
+    assert_eq!(app.rule_dialog.as_ref().unwrap().range, "A1:A4");
+    // Rule kind: from "cell value >" back to "even rows" (formula, even cols, odd cols, ...).
+    press(&mut app, "left left left left");
+    assert_eq!(app.rule_dialog.as_ref().unwrap().kind, RuleKind::EvenRows);
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Dialog, "Format dialog for the rule");
+    press(&mut app, "enter");
+    assert_eq!(app.message.as_deref(), Some("Choose a format for the rule"));
+    press(&mut app, "down down right enter"); // Bold: on
+    assert_eq!(app.mode, Mode::Navigate);
+    let bold = |app: &App, c| app.book.display_format(0, addr(c)).bold == Some(true);
+    assert!(!bold(&app, "A1") && bold(&app, "A2") && !bold(&app, "A3") && bold(&app, "A4"));
+    // A value rule with a typed value; Esc in the Format dialog goes back to the rule.
+    press(&mut app, "esc ctrl+space h h");
+    assert_eq!(app.mode, Mode::Conditional { item: 0 });
+    press(&mut app, "insert"); // new rule for the cursor cell
+    press(&mut app, "tab"); // value field
+    chars(&mut app, "x");
+    press(&mut app, "backspace");
+    chars(&mut app, "2");
+    press(&mut app, "enter esc");
+    assert_eq!(app.mode, Mode::Rule);
+    press(&mut app, "enter down down down right enter");
+    assert_eq!(
+      app.mode,
+      Mode::Conditional { item: 0 },
+      "back in the manager"
+    );
+    assert_eq!(app.book.sheets[0].conditional.len(), 2);
+    assert_eq!(
+      app.book.sheets[0].conditional[0].describe(),
+      "cell value > 2"
+    );
+    // Priority, delete, undo.
+    press(&mut app, "shift+down");
+    assert_eq!(app.book.sheets[0].conditional[1].kind, RuleKind::Greater);
+    press(&mut app, "delete esc");
+    assert_eq!(app.book.sheets[0].conditional.len(), 1);
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[0].conditional.len(), 2);
+    // Errors are reported in the rule dialog.
+    press(&mut app, "ctrl+space h n");
+    chars(&mut app, "");
+    press(&mut app, "enter");
+    assert_eq!(app.message.as_deref(), Some("Enter a value"));
+    press(&mut app, "esc");
+    assert_eq!(app.mode, Mode::Navigate);
+  }
+
+  #[test]
+  fn renaming_a_sheet_updates_rule_formulas() {
+    let mut app = app();
+    press(&mut app, "shift+f11"); // Sheet2
+    press(&mut app, "ctrl+pageup");
+    let r = CondFormat::new(
+      addr("A1"),
+      addr("A3"),
+      RuleKind::Formula,
+      ["=Sheet2!A1>0".into(), String::new()],
+      Format {
+        bold: Some(true),
+        ..Default::default()
+      },
+    );
+    app.book.sheets[0].conditional = vec![r];
+    app.active_sheet = 1;
+    command(&mut app, "rename_sheet Data");
+    assert_eq!(app.book.sheets[0].conditional[0].values[0], "=Data!A1>0");
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[0].conditional[0].values[0], "=Sheet2!A1>0");
   }
 
   #[test]

@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 
 use super::eval::{Arg, Ctx, Grid};
 use super::parser::Expr;
+use crate::address::CellAddr;
 use crate::date;
 use crate::value::{ErrorKind, Value, compare};
 
@@ -70,6 +71,15 @@ static FUNCTIONS: &[Def] = &[
   def("INDEX",   2, Some(3), index),
   def("IFERROR", 2, Some(2), iferror),
   def("NA",      0, Some(0), na),
+  // Information
+  def("ROW",      0, Some(1), row),
+  def("COLUMN",   0, Some(1), column),
+  def("ISEVEN",   1, Some(1), iseven),
+  def("ISODD",    1, Some(1), isodd),
+  def("ISBLANK",  1, Some(1), isblank),
+  def("ISERROR",  1, Some(1), iserror),
+  def("ISNUMBER", 1, Some(1), isnumber),
+  def("ISTEXT",   1, Some(1), istext),
   // Date and time (serial numbers, see `date`)
   def("DATE",    3, Some(3), date_),
   def("TODAY",   0, Some(0), today),
@@ -778,4 +788,60 @@ fn weekday(ctx: &Ctx, args: &[Expr]) -> R {
     _ => return Err(ErrorKind::Num),
   };
   Ok(Value::Number(v as f64))
+}
+
+// ---- information
+
+/// Row (column) number, 1-based, of the reference's top-left cell or of the current cell.
+fn position(ctx: &Ctx, args: &[Expr], f: fn(CellAddr) -> u32) -> R {
+  let addr = match args.first() {
+    None => ctx.cell,
+    Some(Expr::Ref { cell, .. }) => ctx.at(cell).ok_or(ErrorKind::Ref)?,
+    Some(Expr::Range { start, end, .. }) => {
+      let (a, b) = (
+        ctx.at(start).ok_or(ErrorKind::Ref)?,
+        ctx.at(end).ok_or(ErrorKind::Ref)?,
+      );
+      CellAddr::new(a.col.min(b.col), a.row.min(b.row))
+    }
+    Some(_) => return Err(ErrorKind::Value),
+  };
+  Ok(Value::Number(f(addr) as f64 + 1.0))
+}
+
+fn row(ctx: &Ctx, args: &[Expr]) -> R {
+  position(ctx, args, |a| a.row)
+}
+
+fn column(ctx: &Ctx, args: &[Expr]) -> R {
+  position(ctx, args, |a| a.col)
+}
+
+fn parity(ctx: &Ctx, args: &[Expr], even: bool) -> R {
+  let n = num(ctx, &args[0])?.trunc();
+  Ok(Value::Bool((n % 2.0 == 0.0) == even))
+}
+
+fn iseven(ctx: &Ctx, args: &[Expr]) -> R {
+  parity(ctx, args, true)
+}
+
+fn isodd(ctx: &Ctx, args: &[Expr]) -> R {
+  parity(ctx, args, false)
+}
+
+fn isblank(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::Bool(matches!(ctx.eval(&args[0]), Value::Empty)))
+}
+
+fn iserror(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::Bool(matches!(ctx.eval(&args[0]), Value::Error(_))))
+}
+
+fn isnumber(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::Bool(matches!(ctx.eval(&args[0]), Value::Number(_))))
+}
+
+fn istext(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::Bool(matches!(ctx.eval(&args[0]), Value::Text(_))))
 }

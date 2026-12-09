@@ -11,6 +11,7 @@ use ratatui::{
 use crate::{
   address::{CellAddr, col_to_letters},
   app::{App, Mode, PromptKind, command_matches},
+  conditional::RuleKind,
   dialog::{CUSTOM, Field, Level},
   file::style_name,
   format::{
@@ -44,6 +45,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Dialog => draw_format_dialog(f, app),
     Mode::Ranges { item } => draw_range_manager(f, app, item),
     Mode::Sort => draw_sort_dialog(f, app),
+    Mode::Conditional { item } => draw_conditional_manager(f, app, item),
+    Mode::Rule => draw_rule_dialog(f, app),
     _ => {}
   }
 }
@@ -137,6 +140,14 @@ fn draw_format_dialog(f: &mut Frame, app: &App) {
     let is_focused = field == focused;
     let mut spans = label(field);
     match field {
+      Field::ApplyTo if d.for_rule.is_some() => {
+        let (lo, hi) = d.range;
+        let text = format!("rule {lo}:{hi}: {}", d.for_rule.as_deref().unwrap_or(""));
+        let text: String = text.chars().take(48).collect();
+        spans.push(Span::styled(format!(" {text}"), st.menu));
+        lines.push(Line::from(spans));
+        lines.push(Line::from(""));
+      }
       Field::ApplyTo => {
         let (lo, hi) = d.range;
         let range = if lo == hi {
@@ -340,6 +351,138 @@ fn draw_sort_dialog(f: &mut Frame, app: &App) {
   for h in help {
     lines.push(Line::from(Span::styled(h, st.menu_disabled)));
   }
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_conditional_manager(f: &mut Frame, app: &App, selected: usize) {
+  let st = &app.styles;
+  let rules = &app.book.sheets[app.active_sheet].conditional;
+  let rows = rules.len().max(1) as u16;
+  let inner = popup(
+    f,
+    "Conditional formats (first matching rule wins)",
+    72,
+    rows + 4,
+    st.menu,
+  );
+  let mut lines: Vec<Line> = Vec::new();
+  if rules.is_empty() {
+    lines.push(Line::from(
+      " No rules. Select cells and press n to add one.",
+    ));
+  }
+  for (i, r) in rules.iter().enumerate() {
+    let style = if i == selected {
+      st.menu_selected
+    } else {
+      st.menu
+    };
+    let rect = format!("{}:{}", r.lo, r.hi);
+    let preview = cell_text(&Value::Text("Sample".into()), &r.format, &app.numbers, 9);
+    let what: String = r.describe().chars().take(40).collect();
+    lines.push(Line::from(vec![
+      Span::styled(format!(" {:>2}  {rect:<10} ", i + 1), style),
+      Span::styled(preview, apply_format(st.cell, &r.format, st)),
+      Span::styled(format!(" {what:<46}"), style),
+    ]));
+  }
+  lines.push(Line::from(""));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  let help = format!(
+    " n/{} new  {} edit  {} remove  {}/{} priority  {} close",
+    key(Action::DialogNew),
+    key(Action::DialogOk),
+    key(Action::DialogDelete),
+    key(Action::DialogMoveUp),
+    key(Action::DialogMoveDown),
+    key(Action::DialogCancel),
+  );
+  lines.push(Line::from(Span::styled(help, st.menu_disabled)));
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_rule_dialog(f: &mut Frame, app: &App) {
+  let Some(d) = &app.rule_dialog else { return };
+  let st = &app.styles;
+  let title = if d.index.is_some() {
+    "Edit conditional rule"
+  } else {
+    "New conditional rule"
+  };
+  let label = |text: &str, focused: bool| {
+    let style = if focused { st.menu_selected } else { st.menu };
+    Span::styled(format!(" {text:<10}"), style)
+  };
+  // A text field: content plus a cursor block when focused.
+  let input = |text: &str, focused: bool| {
+    let style = if focused { st.menu_selected } else { st.menu };
+    let shown = if focused {
+      format!(" {text}█")
+    } else {
+      format!(" {text}")
+    };
+    Span::styled(shown, style)
+  };
+  let mut lines = vec![
+    Line::from(vec![
+      label("Range", d.field == 0),
+      input(&d.range, d.field == 0),
+    ]),
+    Line::from(
+      [label("Rule", d.field == 1)]
+        .into_iter()
+        .chain(choice_spans(
+          &[format!("‹ {} ›", d.kind.label())],
+          0,
+          d.field == 1,
+          st,
+        ))
+        .collect::<Vec<_>>(),
+    ),
+  ];
+  let n = d.kind.values();
+  if n >= 1 {
+    let name = if n == 2 { "From" } else { "Value" };
+    lines.push(Line::from(vec![
+      label(name, d.field == 2),
+      input(&d.values[0], d.field == 2),
+    ]));
+  }
+  if n == 2 {
+    lines.push(Line::from(vec![
+      label("To", d.field == 3),
+      input(&d.values[1], d.field == 3),
+    ]));
+  }
+  lines.push(Line::from(""));
+  let hint = match d.kind {
+    RuleKind::Formula => " A formula for the first cell of the range, e.g. =$C2>100",
+    _ if n > 0 => " A value (. as decimal point) or =formula, e.g. =$F$1",
+    _ => "",
+  };
+  lines.push(Line::from(Span::styled(hint, st.menu_disabled)));
+  lines.push(Line::from(vec![
+    Span::styled(" Format    ", st.menu),
+    Span::styled(
+      cell_text(&Value::Text("Sample".into()), &d.format, &app.numbers, 9),
+      apply_format(st.cell, &d.format, st),
+    ),
+  ]));
+  lines.push(Line::from(""));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  lines.push(Line::from(Span::styled(
+    format!(
+      " {} choose format…  {} cancel  {}/{} rule  {}/{} field",
+      key(Action::DialogOk),
+      key(Action::DialogCancel),
+      key(Action::DialogLeft),
+      key(Action::DialogRight),
+      key(Action::DialogPrev),
+      key(Action::DialogNext),
+    ),
+    st.menu_disabled,
+  )));
+  let inner = popup(f, title, 66, lines.len() as u16 + 2, st.menu);
   f.render_widget(Paragraph::new(lines).style(st.menu), inner);
 }
 
@@ -708,7 +851,7 @@ fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
   let sheet = app.active_sheet;
   let addr = CellAddr::new(col, row);
   let value = app.book.value(sheet, addr);
-  let fmt = app.book.effective_format(sheet, addr);
+  let fmt = app.book.display_format(sheet, addr);
   let mut base = apply_format(st.cell, &fmt, st);
   if matches!(value, Value::Error(_)) {
     base = base.patch(st.cell_error);

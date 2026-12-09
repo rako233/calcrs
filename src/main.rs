@@ -1,6 +1,7 @@
 mod address;
 mod app;
 mod clipboard;
+mod conditional;
 mod config;
 mod date;
 mod dialog;

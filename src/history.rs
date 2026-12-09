@@ -2,6 +2,7 @@
 //! together form one `Step` (one undo).
 
 use crate::address::CellAddr;
+use crate::conditional::CondFormat;
 use crate::format::{Format, RangeFormat};
 use crate::workbook::{SheetData, SheetId, Workbook};
 
@@ -29,6 +30,12 @@ pub enum Op {
     sheet: SheetId,
     old: Format,
     new: Format,
+  },
+  /// Conditional formats of a sheet (old/new list).
+  SetConditional {
+    sheet: SheetId,
+    old: Vec<CondFormat>,
+    new: Vec<CondFormat>,
   },
   /// Frozen panes of a sheet (first scrolling cell).
   SetFreeze {
@@ -84,6 +91,7 @@ impl Op {
       Op::SetRanges { sheet, new, .. } => set_ranges(wb, *sheet, new),
       Op::SetSheetFormat { sheet, new, .. } => set_sheet_format(wb, *sheet, *new),
       Op::SetFreeze { sheet, new, .. } => set_freeze(wb, *sheet, *new),
+      Op::SetConditional { sheet, new, .. } => set_conditional(wb, *sheet, new),
       Op::SetColWidth {
         sheet, col, new, ..
       } => col_width(wb, *sheet, *col, *new),
@@ -108,6 +116,7 @@ impl Op {
       Op::SetRanges { sheet, old, .. } => set_ranges(wb, *sheet, old),
       Op::SetSheetFormat { sheet, old, .. } => set_sheet_format(wb, *sheet, *old),
       Op::SetFreeze { sheet, old, .. } => set_freeze(wb, *sheet, *old),
+      Op::SetConditional { sheet, old, .. } => set_conditional(wb, *sheet, old),
       Op::SetColWidth {
         sheet, col, old, ..
       } => col_width(wb, *sheet, *col, *old),
@@ -143,6 +152,12 @@ fn set_ranges(wb: &mut Workbook, id: SheetId, ranges: &[RangeFormat]) {
 fn set_sheet_format(wb: &mut Workbook, id: SheetId, f: Format) {
   if let Some(i) = wb.index_of(id) {
     wb.set_sheet_format(i, f);
+  }
+}
+
+fn set_conditional(wb: &mut Workbook, id: SheetId, rules: &[CondFormat]) {
+  if let Some(i) = wb.index_of(id) {
+    wb.set_conditional(i, rules.to_vec());
   }
 }
 

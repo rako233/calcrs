@@ -252,6 +252,8 @@ actions! {
     MoveSheetLeft = "move_sheet_left",
     MoveSheetRight = "move_sheet_right",
     Command = "command",
+    ConditionalFormats = "conditional_formats",
+    NewConditionalRule = "new_conditional_rule",
     ExportCsv = "export_csv",
     GoTo = "go_to",
     Find = "find",
@@ -323,6 +325,7 @@ actions! {
     DialogDelete = "dialog_delete",
     DialogMoveUp = "dialog_move_up",
     DialogMoveDown = "dialog_move_down",
+    DialogNew = "dialog_new",
     DialogOk = "dialog_ok",
     DialogCancel = "dialog_cancel",
   }
@@ -418,6 +421,8 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("<leader> x", "clear_format"),
   ("<leader> f", "format_dialog"),
   ("<leader> r", "range_manager"),
+  ("<leader> h h", "conditional_formats"),
+  ("<leader> h n", "new_conditional_rule"),
   ("<leader> c l", "widen_column"),
   ("<leader> c h", "narrow_column"),
   ("<leader> c f", "fit_column"),
@@ -476,6 +481,7 @@ const DEFAULT_DIALOG: &[(&str, &str)] = &[
   ("backspace", "dialog_delete"),
   ("shift+up", "dialog_move_up"),
   ("shift+down", "dialog_move_down"),
+  ("insert", "dialog_new"),
   ("enter", "dialog_ok"),
   ("esc", "dialog_cancel"),
 ];
