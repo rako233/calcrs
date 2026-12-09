@@ -88,6 +88,10 @@ pub static MENUS: &[Menu] = &[
       sep(),
       item("Ne&xt sheet", Action::NextSheet),
       item("&Previous sheet", Action::PrevSheet),
+      sep(),
+      item("&Freeze/unfreeze panes", Action::FreezePanes),
+      item("Freeze &top row", Action::FreezeTopRow),
+      item("Freeze first &column", Action::FreezeFirstColumn),
     ],
   },
   Menu {

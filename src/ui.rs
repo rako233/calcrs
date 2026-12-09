@@ -547,45 +547,72 @@ fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
 fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
   let avail = area.width.saturating_sub(ROW_HDR_WIDTH);
   let visible_rows = area.height.saturating_sub(1).max(1) as u32;
-  app.page_rows = visible_rows;
   let sheet = app.active_sheet;
   let width = |app: &App, col: u32| app.book.col_width(sheet, col);
+  let freeze = app.book.sheets[sheet].freeze;
 
-  // Keep the cursor visible: scroll left to it, or right until it fits.
-  let c = app.cursor;
-  if c.col < app.scroll.col {
-    app.scroll.col = c.col;
-  }
-  while app.scroll.col < c.col
-    && (app.scroll.col..=c.col)
-      .map(|col| width(app, col))
-      .sum::<u16>()
-      > avail
-  {
-    app.scroll.col += 1;
-  }
-  let s = &mut app.scroll;
-  if c.row < s.row {
-    s.row = c.row;
-  } else if c.row >= s.row + visible_rows {
-    s.row = c.row + 1 - visible_rows;
-  }
-
-  // Columns that fit completely (at least one, cut off if it is wider than the screen).
-  let mut cols: Vec<(u32, u16)> = Vec::new();
+  // Frozen columns (as many as fit) and rows always show; the rest scrolls.
+  let mut frozen_cols: Vec<(u32, u16)> = Vec::new();
   let mut used = 0;
-  for col in app.scroll.col.. {
-    let w = width(app, col);
-    if used + w > avail {
-      if cols.is_empty() {
-        cols.push((col, avail));
-      }
+  for col in 0..freeze.col {
+    let w = width(app, col).min(avail - used);
+    if w == 0 {
       break;
     }
-    cols.push((col, w));
+    frozen_cols.push((col, w));
     used += w;
   }
+  let avail_s = avail - used;
+  let frozen_rows = freeze.row.min(visible_rows);
+  let scroll_rows = visible_rows - frozen_rows;
+  app.page_rows = scroll_rows.max(1);
+
+  // Keep the cursor visible in the scrolling part: scroll to it, or right until it fits.
+  let c = app.cursor;
+  let s = &mut app.scroll;
+  s.col = s.col.max(freeze.col);
+  s.row = s.row.max(freeze.row);
+  if c.col >= freeze.col {
+    if c.col < app.scroll.col {
+      app.scroll.col = c.col;
+    }
+    while app.scroll.col < c.col
+      && (app.scroll.col..=c.col)
+        .map(|col| width(app, col))
+        .sum::<u16>()
+        > avail_s
+    {
+      app.scroll.col += 1;
+    }
+  }
+  let s = &mut app.scroll;
+  if c.row >= freeze.row {
+    if c.row < s.row {
+      s.row = c.row;
+    } else if scroll_rows > 0 && c.row >= s.row + scroll_rows {
+      s.row = c.row + 1 - scroll_rows;
+    }
+  }
+
+  // Scrolling columns that fit completely (at least one, cut off if it is wider than the
+  // space left).
+  let mut cols: Vec<(u32, u16)> = Vec::new();
+  if avail_s > 0 {
+    for col in app.scroll.col.. {
+      let w = width(app, col);
+      if used + w > avail {
+        if cols.is_empty() {
+          cols.push((col, avail_s));
+          used += avail_s;
+        }
+        break;
+      }
+      cols.push((col, w));
+      used += w;
+    }
+  }
   let rest = " ".repeat(avail.saturating_sub(used) as usize);
+  let parts = [frozen_cols, cols];
 
   let st = &app.styles;
   let hdr = |active: bool| if active { st.header_active } else { st.header };
@@ -593,7 +620,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
   let mut lines = Vec::with_capacity(visible_rows as usize + 1);
 
   let mut header = vec![Span::styled(" ".repeat(ROW_HDR_WIDTH as usize), st.header)];
-  for &(col, w) in &cols {
+  for &(col, w) in parts.iter().flatten() {
     let label = format!("{:^w$}", col_to_letters(col), w = w as usize);
     header.push(Span::styled(
       label,
@@ -603,47 +630,25 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
   header.push(Span::styled(rest.clone(), st.header));
   lines.push(Line::from(header));
 
-  for row in app.scroll.row..app.scroll.row + visible_rows {
+  let rows = (0..frozen_rows).chain(app.scroll.row..app.scroll.row + scroll_rows);
+  for row in rows {
     let mut spans: Vec<Span> = vec![Span::styled(
       format!("{:>4} ", row + 1),
       hdr((sel_lo.row..=sel_hi.row).contains(&row)),
     )];
-    let mut cells = Vec::with_capacity(cols.len());
-    for &(col, w) in &cols {
-      let addr = CellAddr::new(col, row);
-      let value = app.book.value(sheet, addr);
-      let fmt = app.book.effective_format(sheet, addr);
-      let mut base = apply_format(st.cell, &fmt, st);
-      if matches!(value, Value::Error(_)) {
-        base = base.patch(st.cell_error);
-      }
-      let style = if addr == app.cursor {
-        base.patch(st.cell_cursor)
-      } else if app.is_selected(addr) {
-        base.patch(st.cell_selected)
-      } else {
-        base
-      };
-      // Text wider than its column may spill into empty neighbours.
-      let spill = match value {
-        Value::Text(t) if t.chars().count() >= w as usize => {
-          Some((t.clone(), fmt.align.unwrap_or(Align::General)))
-        }
-        _ => None,
-      };
-      cells.push(RowCell {
-        w: w as usize,
-        text: cell_text(value, &fmt, &app.numbers, w as usize),
-        style,
-        base,
-        highlighted: style != base,
-        empty: app.book.raw(sheet, addr).is_empty(),
-        spill,
-      });
+    // Characters of the row; frozen and scrolling columns are laid out separately (they are
+    // not neighbours, so text does not spill across the freeze line).
+    let mut chars = Vec::new();
+    for part in &parts {
+      let cells: Vec<RowCell> = part
+        .iter()
+        .map(|&(col, w)| row_cell(app, row, col, w))
+        .collect();
+      chars.extend(layout_row(&cells));
     }
     // Group characters of equal style into spans.
     let mut row_spans: Vec<Span> = Vec::new();
-    for (c, style) in layout_row(&cells) {
+    for (c, style) in chars {
       match row_spans.last_mut() {
         Some(last) if last.style == style => last.content.to_mut().push(c),
         _ => row_spans.push(Span::styled(c.to_string(), style)),
@@ -655,6 +660,42 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
   }
 
   f.render_widget(Paragraph::new(lines).style(st.cell), area);
+}
+
+/// A table cell with its text, styles and spill information.
+fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
+  let st = &app.styles;
+  let sheet = app.active_sheet;
+  let addr = CellAddr::new(col, row);
+  let value = app.book.value(sheet, addr);
+  let fmt = app.book.effective_format(sheet, addr);
+  let mut base = apply_format(st.cell, &fmt, st);
+  if matches!(value, Value::Error(_)) {
+    base = base.patch(st.cell_error);
+  }
+  let style = if addr == app.cursor {
+    base.patch(st.cell_cursor)
+  } else if app.is_selected(addr) {
+    base.patch(st.cell_selected)
+  } else {
+    base
+  };
+  // Text wider than its column may spill into empty neighbours.
+  let spill = match value {
+    Value::Text(t) if t.chars().count() >= w as usize => {
+      Some((t.clone(), fmt.align.unwrap_or(Align::General)))
+    }
+    _ => None,
+  };
+  RowCell {
+    w: w as usize,
+    text: cell_text(value, &fmt, &app.numbers, w as usize),
+    style,
+    base,
+    highlighted: style != base,
+    empty: app.book.raw(sheet, addr).is_empty(),
+    spill,
+  }
 }
 
 /// One table cell of a row, ready for layout.
@@ -864,6 +905,53 @@ mod tests {
 
   fn row(cells: &[RowCell]) -> String {
     layout_row(cells).into_iter().map(|(c, _)| c).collect()
+  }
+
+  /// Render the whole screen into lines of text.
+  fn screen(app: &mut App, w: u16, h: u16) -> Vec<String> {
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+    term.draw(|f| draw(f, app)).unwrap();
+    let buf = term.backend().buffer();
+    (0..h)
+      .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+      .collect()
+  }
+
+  #[test]
+  fn frozen_rows_and_columns_stay_in_place() {
+    let mut app = App::new(crate::config::Settings::default());
+    for r in 0..40 {
+      for c in 0..12 {
+        let text = format!("{}{}", col_to_letters(c), r + 1);
+        app.book.set_cell(0, CellAddr::new(c, r), &text);
+      }
+    }
+    app.book.sheets[0].freeze = CellAddr::new(1, 1);
+    app.cursor = CellAddr::new(10, 30);
+    let lines = screen(&mut app, 45, 14);
+    let table: Vec<&String> = lines.iter().skip(2).take(10).collect();
+    // Header: frozen A, then the columns scrolled to the cursor.
+    assert!(
+      table[0].starts_with("         A         I         J         K"),
+      "{lines:#?}"
+    );
+    assert!(
+      table[1].starts_with("   1 A1        I1        J1        K1"),
+      "{lines:#?}"
+    );
+    assert!(table[2].starts_with("  24 A24       I24"), "{lines:#?}");
+    assert!(
+      table[9].starts_with("  31 A31       I31       J31       K31"),
+      "{lines:#?}"
+    );
+    // Cursor back in the frozen corner: the scrolling part stays where it is.
+    app.cursor = CellAddr::new(0, 0);
+    let lines = screen(&mut app, 45, 14);
+    assert!(lines[3].starts_with("   1 A1        I1"), "{lines:#?}");
+    // Moving down from the frozen row continues with the first scrolling row.
+    app.cursor = CellAddr::new(1, 1);
+    let lines = screen(&mut app, 45, 14);
+    assert!(lines[4].starts_with("   2 A2        B2"), "{lines:#?}");
   }
 
   #[test]

@@ -56,6 +56,9 @@ pub struct Sheet {
   pub format: Format,
   /// Column widths in screen columns; columns not listed have `DEFAULT_COL_WIDTH`.
   pub col_widths: BTreeMap<u32, u16>,
+  /// Frozen panes: the first cell that scrolls; rows above and columns left of it stay in
+  /// place. `A1` = nothing frozen.
+  pub freeze: CellAddr,
 }
 
 /// Width of a column without explicit width (including the 1 character gap to the next one).
@@ -72,6 +75,7 @@ pub struct SheetData {
   pub ranges: Vec<RangeFormat>,
   pub format: Format,
   pub col_widths: BTreeMap<u32, u16>,
+  pub freeze: CellAddr,
 }
 
 impl SheetData {
@@ -117,6 +121,9 @@ impl SheetData {
       cells,
       formats,
       ranges,
+      freeze: shift
+        .axis
+        .with(self.freeze, shift.count(shift.axis.get(self.freeze))),
       format: self.format,
       col_widths,
     }
@@ -171,6 +178,7 @@ impl Workbook {
         ranges: data.ranges,
         format: data.format,
         col_widths: data.col_widths,
+        freeze: data.freeze,
       });
     }
     wb.rebuild();
@@ -198,6 +206,7 @@ impl Workbook {
         ranges: Vec::new(),
         format: Format::default(),
         col_widths: BTreeMap::new(),
+        freeze: CellAddr::default(),
       },
     );
     // References to this name may have been dangling until now.
@@ -228,6 +237,7 @@ impl Workbook {
       ranges: s.ranges.clone(),
       format: s.format,
       col_widths: s.col_widths.clone(),
+      freeze: s.freeze,
     }
   }
 
@@ -250,6 +260,7 @@ impl Workbook {
         ranges: data.ranges.clone(),
         format: data.format,
         col_widths: data.col_widths.clone(),
+        freeze: data.freeze,
       },
     );
     self.rebuild();
@@ -287,6 +298,7 @@ impl Workbook {
     s.ranges = data.ranges.clone();
     s.format = data.format;
     s.col_widths = data.col_widths.clone();
+    s.freeze = data.freeze;
     self.rebuild();
   }
 

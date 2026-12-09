@@ -224,6 +224,7 @@ sheets:
     cells: {}
 ```
 
+- `freeze`: first scrolling cell of frozen panes (see "Frozen panes"), e.g. `freeze: B2`.
 - `column_widths`: column letters -> width in screen columns (including the 1 character gap),
   `2..=200`; only columns that differ from the default (10) are written, in column order.
 
@@ -348,7 +349,8 @@ layer. Current actions:
   `insert_rows`, `insert_columns`, `delete_rows`, `delete_columns`, `sort_ascending`,
   `sort_descending`, `sort_dialog`, `copy`, `cut`, `paste`,
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
-  `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`,
+  `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`, `freeze_panes`,
+  `freeze_top_row`, `freeze_first_column`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
@@ -368,7 +370,8 @@ select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underlin
 format, `f` Format dialog, `r` range manager, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
 rows / columns, `d a` / `d d` / `d s` sort ascending / descending / Sort dialog, `v v` / `v c` / `v f` paste / content only /
 format only, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
-sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
+sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
+freeze panes / top row / first column. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
 `backtab`/`up` previous, `left`/`right` change, `delete`/`backspace` inherit (or remove),
 `shift+up/down` move, `enter` OK, `esc` cancel.
@@ -427,6 +430,24 @@ sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right. Edit: 
   format, except on a highlighted neighbour (cursor, selection), which keeps its highlight.
   Numbers never spill (`###`). Only cells in view spill (text from a cell scrolled out to
   the left is not shown). Layout: `ui::layout_row`.
+
+### Frozen panes
+
+- Per sheet, like Excel: `Sheet.freeze` is the first cell that scrolls; the rows above and the
+  columns left of it always stay on screen (`A1` = nothing frozen). The frozen rows/columns
+  are always rows `1..` / columns `A..` (not the rows scrolled to at the moment of freezing).
+- Actions (Sheet menu, leader `s` group): `freeze_panes` (`<leader> s f`) freezes at the
+  cursor, or unfreezes when something is frozen (at `A1` it only shows a hint);
+  `freeze_top_row` (`<leader> s t`), `freeze_first_column` (`<leader> s c`). Each is one undo
+  step (`Op::SetFreeze`); the status line says what is frozen.
+- Inserting rows/columns above/left of the freeze line moves it (more frozen rows), deleting
+  frozen rows/columns shrinks it (`Shift::count`).
+- Display: frozen columns first (as many as fit), then the scrolling ones; text does not spill
+  across the freeze line. The cursor may move into the frozen part without scrolling; the
+  jump in row numbers / column letters marks the line (no separator drawn). Page up/down
+  move by the scrolling rows.
+- File: `freeze: B2` in the sheet (omitted when nothing is frozen); an invalid cell is a load
+  error.
 
 ### Selection
 
@@ -646,7 +667,7 @@ Concept (2026-12-09), implemented.
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Cut, Copy,
   Paste, Paste content only, Paste format only, Insert rows, Insert columns, Delete rows,
   Delete columns, Edit cell, Clear contents, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
-  Next sheet, Previous sheet),
+  Next sheet, Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column),
   **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
   Column wider, Column narrower, Fit column width), **Data** (Sort ascending, Sort
   descending, Sort…). Items without an action are shown disabled (none at the moment).

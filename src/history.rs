@@ -30,6 +30,12 @@ pub enum Op {
     old: Format,
     new: Format,
   },
+  /// Frozen panes of a sheet (first scrolling cell).
+  SetFreeze {
+    sheet: SheetId,
+    old: CellAddr,
+    new: CellAddr,
+  },
   /// Whole content of a sheet (inserting/deleting rows and columns).
   SetSheetContent {
     sheet: SheetId,
@@ -77,6 +83,7 @@ impl Op {
       } => set_format(wb, *sheet, *addr, *new),
       Op::SetRanges { sheet, new, .. } => set_ranges(wb, *sheet, new),
       Op::SetSheetFormat { sheet, new, .. } => set_sheet_format(wb, *sheet, *new),
+      Op::SetFreeze { sheet, new, .. } => set_freeze(wb, *sheet, *new),
       Op::SetColWidth {
         sheet, col, new, ..
       } => col_width(wb, *sheet, *col, *new),
@@ -100,6 +107,7 @@ impl Op {
       } => set_format(wb, *sheet, *addr, *old),
       Op::SetRanges { sheet, old, .. } => set_ranges(wb, *sheet, old),
       Op::SetSheetFormat { sheet, old, .. } => set_sheet_format(wb, *sheet, *old),
+      Op::SetFreeze { sheet, old, .. } => set_freeze(wb, *sheet, *old),
       Op::SetColWidth {
         sheet, col, old, ..
       } => col_width(wb, *sheet, *col, *old),
@@ -135,6 +143,12 @@ fn set_ranges(wb: &mut Workbook, id: SheetId, ranges: &[RangeFormat]) {
 fn set_sheet_format(wb: &mut Workbook, id: SheetId, f: Format) {
   if let Some(i) = wb.index_of(id) {
     wb.set_sheet_format(i, f);
+  }
+}
+
+fn set_freeze(wb: &mut Workbook, id: SheetId, at: CellAddr) {
+  if let Some(i) = wb.index_of(id) {
+    wb.sheets[i].freeze = at;
   }
 }
 

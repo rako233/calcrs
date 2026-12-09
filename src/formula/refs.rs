@@ -370,6 +370,21 @@ impl Shift {
     Some((lo, hi))
   }
 
+  /// New size of the leading band `0..c` (frozen rows/columns): inserting inside it grows it,
+  /// deleting part of it shrinks it.
+  pub fn count(&self, c: u32) -> u32 {
+    let (c64, at) = (c as i64, self.at as i64);
+    if self.n >= 0 {
+      return if at < c64 {
+        (c64 + self.n).min(MAX_INDEX) as u32
+      } else {
+        c
+      };
+    }
+    let removed = (c64.min(at - self.n) - at).max(0);
+    (c64 - removed) as u32
+  }
+
   /// New address of a cell; `None` if it is deleted.
   pub fn addr(&self, a: CellAddr) -> Option<CellAddr> {
     Some(self.axis.with(a, self.pos(self.axis.get(a))?))
@@ -419,6 +434,21 @@ pub fn adjust_references(src: &str, refers: impl Fn(Option<&str>) -> bool, shift
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn shift_count() {
+    let ins = |at, n| Shift {
+      axis: Axis::Row,
+      at,
+      n,
+    };
+    assert_eq!(ins(0, 2).count(1), 3, "insert above the frozen row");
+    assert_eq!(ins(1, 2).count(1), 1, "insert at the freeze line: below it");
+    assert_eq!(ins(0, -1).count(2), 1);
+    assert_eq!(ins(1, -5).count(3), 1);
+    assert_eq!(ins(3, -1).count(3), 3);
+    assert_eq!(ins(0, 1).count(0), 0);
+  }
 
   #[test]
   fn relative_and_absolute() {
