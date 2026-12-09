@@ -3,6 +3,8 @@
 
 use crate::address::CellAddr;
 use crate::conditional::{CondFormat, RuleKind};
+use crate::config::{Config, check_config};
+use crate::date::DateStyle;
 use crate::file::parse_range;
 use crate::format::{Align, Color, Format, MAX_DECIMALS, NumberKind};
 
@@ -503,6 +505,132 @@ impl SortDialog {
   }
 }
 
+/// Setup dialog (File › Settings…): the settings of `config.yaml` that are not key bindings.
+#[derive(Debug, Clone)]
+pub struct SettingsDialog {
+  pub config: Config,
+  /// Theme names to choose from (`default` first).
+  pub themes: Vec<String>,
+  /// Text of the number fields while typing.
+  pub undo_text: String,
+  pub timeout_text: String,
+  pub field: usize,
+}
+
+/// Choices of the separator fields: (value in the config, shown text).
+pub const DECIMAL_SEPARATORS: [(&str, &str); 2] = [(".", "."), (",", ",")];
+pub const THOUSANDS_SEPARATORS: [(&str, &str); 5] = [
+  (",", ","),
+  (".", "."),
+  (" ", "space"),
+  ("'", "'"),
+  ("", "none"),
+];
+pub const CURRENCY_POSITIONS: [&str; 2] = ["before", "after"];
+
+impl SettingsDialog {
+  pub const THEME: usize = 0;
+  pub const DECIMAL: usize = 1;
+  pub const THOUSANDS: usize = 2;
+  pub const CURRENCY: usize = 3;
+  pub const POSITION: usize = 4;
+  pub const DATE: usize = 5;
+  pub const UNDO: usize = 6;
+  pub const TIMEOUT: usize = 7;
+  pub const CLIPBOARD: usize = 8;
+  pub const FIELDS: usize = 9;
+
+  pub fn new(config: Config, themes: Vec<String>) -> Self {
+    let mut themes = themes;
+    if !themes.contains(&config.theme) {
+      themes.push(config.theme.clone());
+    }
+    Self {
+      undo_text: config.undo_limit.to_string(),
+      timeout_text: config.key_timeout_ms.to_string(),
+      config,
+      themes,
+      field: 0,
+    }
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    self.field = (self.field as isize + step).rem_euclid(Self::FIELDS as isize) as usize;
+  }
+
+  /// Left/right/space: the next or previous choice of the focused field.
+  pub fn change(&mut self, step: isize) {
+    let n = &mut self.config.number;
+    let next = |opts: &[&str], cur: &str| -> String {
+      let i = opts.iter().position(|o| *o == cur).unwrap_or(0) as isize;
+      opts[(i + step).rem_euclid(opts.len() as isize) as usize].to_string()
+    };
+    match self.field {
+      Self::THEME => {
+        let names: Vec<&str> = self.themes.iter().map(String::as_str).collect();
+        self.config.theme = next(&names, &self.config.theme);
+      }
+      Self::DECIMAL => {
+        let opts: Vec<&str> = DECIMAL_SEPARATORS.iter().map(|o| o.0).collect();
+        n.decimal_separator = next(&opts, &n.decimal_separator);
+      }
+      Self::THOUSANDS => {
+        let opts: Vec<&str> = THOUSANDS_SEPARATORS.iter().map(|o| o.0).collect();
+        n.thousands_separator = next(&opts, &n.thousands_separator);
+      }
+      Self::POSITION => n.currency_position = next(&CURRENCY_POSITIONS, &n.currency_position),
+      Self::DATE => {
+        let opts: Vec<&str> = DateStyle::ALL.iter().map(|d| d.name()).collect();
+        n.date_format = next(&opts, &n.date_format);
+      }
+      Self::CLIPBOARD => self.config.system_clipboard = !self.config.system_clipboard,
+      _ => {}
+    }
+  }
+
+  fn text(&mut self) -> Option<&mut String> {
+    match self.field {
+      Self::CURRENCY => Some(&mut self.config.number.currency_symbol),
+      Self::UNDO => Some(&mut self.undo_text),
+      Self::TIMEOUT => Some(&mut self.timeout_text),
+      _ => None,
+    }
+  }
+
+  /// A typed character goes into the focused text field (digits only for numbers); space
+  /// elsewhere changes the choice.
+  pub fn type_char(&mut self, c: char) {
+    let numeric = matches!(self.field, Self::UNDO | Self::TIMEOUT);
+    match self.text() {
+      Some(t) if !numeric || c.is_ascii_digit() => t.push(c),
+      Some(_) => {}
+      None if c == ' ' => self.change(1),
+      None => {}
+    }
+  }
+
+  pub fn delete(&mut self) {
+    if let Some(t) = self.text() {
+      t.pop();
+    }
+  }
+
+  /// The edited settings, checked.
+  pub fn result(&self) -> Result<Config, String> {
+    let mut c = self.config.clone();
+    c.undo_limit = self
+      .undo_text
+      .parse()
+      .map_err(|_| "Undo steps must be a number".to_string())?;
+    c.key_timeout_ms = self
+      .timeout_text
+      .parse()
+      .map_err(|_| "Key timeout must be a number".to_string())?;
+    check_config(&c)?;
+    Ok(c)
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -613,5 +741,42 @@ mod tests {
     };
     d.load(f);
     assert_eq!(d.result().unwrap(), f);
+  }
+
+  #[test]
+  fn settings_dialog() {
+    let themes = vec!["default".to_string(), "dark".into(), "light".into()];
+    let mut d = SettingsDialog::new(Config::default(), themes);
+    d.change(-1);
+    assert_eq!(d.config.theme, "light", "wraps");
+    d.field = SettingsDialog::THOUSANDS;
+    d.change(1);
+    d.change(1);
+    assert_eq!(d.config.number.thousands_separator, " ");
+    d.field = SettingsDialog::DECIMAL;
+    d.type_char(' ');
+    assert_eq!(d.config.number.decimal_separator, ",");
+    d.field = SettingsDialog::UNDO;
+    d.type_char('x');
+    d.type_char('5');
+    assert_eq!(d.undo_text, "10005");
+    d.field = SettingsDialog::CURRENCY;
+    d.delete();
+    d.type_char('€');
+    let c = d.result().unwrap();
+    assert_eq!(
+      (c.undo_limit, c.number.currency_symbol.as_str()),
+      (10005, "€")
+    );
+    d.field = SettingsDialog::TIMEOUT;
+    d.delete();
+    d.delete();
+    d.delete();
+    d.delete();
+    assert!(d.result().unwrap_err().contains("Key timeout"));
+    d.move_field(1);
+    assert_eq!(d.field, SettingsDialog::CLIPBOARD);
+    d.move_field(1);
+    assert_eq!(d.field, SettingsDialog::THEME);
   }
 }

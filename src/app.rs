@@ -8,9 +8,11 @@ use std::time::{Duration, Instant};
 use crate::address::{CellAddr, col_to_letters, split_rect};
 use crate::clipboard;
 use crate::conditional::{CondFormat, RuleKind};
-use crate::config::Settings;
+use crate::config::{self, Settings};
 use crate::date;
-use crate::dialog::{FormatDialog, Level, Outcome, RuleDialog, SortDialog, SortKey};
+use crate::dialog::{
+  FormatDialog, Level, Outcome, RuleDialog, SettingsDialog, SortDialog, SortKey,
+};
 use crate::file;
 use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
 use crate::formula::help;
@@ -90,6 +92,8 @@ pub enum Mode {
   },
   /// The conditional rule dialog (`App::rule_dialog`).
   Rule,
+  /// The setup dialog (`App::settings_dialog`).
+  Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +138,7 @@ impl Mode {
       Mode::Sort => "SORT",
       Mode::Conditional { .. } => "CONDITIONAL",
       Mode::Rule => "RULE",
+      Mode::Settings => "SETTINGS",
     }
   }
 
@@ -142,9 +147,12 @@ impl Mode {
       Mode::Navigate => KeyMode::Navigate,
       Mode::Edit | Mode::Prompt(_) => KeyMode::Edit,
       Mode::Menu { .. } => KeyMode::Menu,
-      Mode::Dialog | Mode::Ranges { .. } | Mode::Sort | Mode::Conditional { .. } | Mode::Rule => {
-        KeyMode::Dialog
-      }
+      Mode::Dialog
+      | Mode::Ranges { .. }
+      | Mode::Sort
+      | Mode::Conditional { .. }
+      | Mode::Rule
+      | Mode::Settings => KeyMode::Dialog,
     }
   }
 }
@@ -286,6 +294,11 @@ pub struct App {
   pub rule_dialog: Option<RuleDialog>,
   /// State of the Sort dialog while it is open.
   pub sort_dialog: Option<SortDialog>,
+  /// State of the setup dialog while it is open, and the styles to restore on cancel.
+  pub settings_dialog: Option<SettingsDialog>,
+  styles_before: Option<Styles>,
+  /// Config directory (where the setup dialog saves).
+  pub config_dir: Option<PathBuf>,
   pub path: Option<PathBuf>,
   /// One-shot message for the status line, cleared on the next key.
   pub message: Option<String>,
@@ -321,6 +334,9 @@ impl App {
       dialog: None,
       rule_dialog: None,
       sort_dialog: None,
+      settings_dialog: None,
+      styles_before: None,
+      config_dir: settings.dir.clone(),
       clipboard: None,
       system_clipboard: settings.system_clipboard,
       outbox: Vec::new(),
@@ -498,6 +514,16 @@ impl App {
           d.type_char(c);
         }
       }
+      Mode::Settings => {
+        let theme = self
+          .settings_dialog
+          .as_ref()
+          .map(|d| d.config.theme.clone());
+        if let Some(d) = self.settings_dialog.as_mut() {
+          d.type_char(c);
+        }
+        self.preview_theme(theme);
+      }
       Mode::Sort => {
         if c == ' '
           && let Some(d) = self.sort_dialog.as_mut()
@@ -563,6 +589,7 @@ impl App {
       Mode::Ranges { item } => self.run_ranges(a, item),
       Mode::Conditional { item } => self.run_conditional(a, item),
       Mode::Rule => self.run_rule_dialog(a),
+      Mode::Settings => self.run_settings_dialog(a),
       Mode::Sort => self.run_sort_dialog(a),
     }
   }
@@ -1029,6 +1056,7 @@ impl App {
       }
       Action::GoTo => self.start_prompt(PromptKind::GoTo, ""),
       Action::Command => self.start_prompt(PromptKind::Command, ""),
+      Action::Settings => self.open_settings(),
       Action::ExportCsv => {
         let name = self.csv_suggestion();
         self.start_prompt(PromptKind::ExportCsv { overwrite: false }, &name);
@@ -2175,6 +2203,96 @@ impl App {
     self.history.record(ops, loc);
   }
 
+  /// Open the setup dialog with the settings of `config.yaml`.
+  fn open_settings(&mut self) {
+    let Some(dir) = self.config_dir.clone() else {
+      self.message = Some("No config directory: settings cannot be saved".into());
+      return;
+    };
+    let themes = config::theme_names(Some(&dir));
+    self.settings_dialog = Some(SettingsDialog::new(config::read_config(&dir), themes));
+    self.styles_before = Some(self.styles.clone());
+    self.mode = Mode::Settings;
+  }
+
+  /// Show the dialog's theme right away when it differs from `before`.
+  fn preview_theme(&mut self, before: Option<String>) {
+    let Some(d) = &self.settings_dialog else {
+      return;
+    };
+    if before.as_ref() == Some(&d.config.theme) {
+      return;
+    }
+    let truecolor = self.styles.truecolor;
+    match config::theme_styles(self.config_dir.as_deref(), &d.config.theme, truecolor) {
+      Ok(styles) => self.styles = styles,
+      Err(e) => self.message = Some(e),
+    }
+  }
+
+  fn run_settings_dialog(&mut self, a: Action) {
+    let Some(d) = self.settings_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    let theme = Some(d.config.theme.clone());
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => d.delete(),
+      Action::DialogOk => {
+        let config = match d.result() {
+          Ok(c) => c,
+          Err(e) => {
+            self.message = Some(e);
+            return;
+          }
+        };
+        let dir = self.config_dir.clone().expect("dialog needs a config dir");
+        if let Err(e) = config::save_settings(&dir, &config) {
+          self.message = Some(e);
+          return;
+        }
+        let settings = Settings::load_from(Some(&dir), self.styles.truecolor);
+        self.apply_settings(settings);
+        self.settings_dialog = None;
+        self.styles_before = None;
+        self.mode = Mode::Navigate;
+        if self.message.is_none() {
+          self.message = Some(format!(
+            "Settings saved in {}",
+            dir.join("config.yaml").display()
+          ));
+        }
+        return;
+      }
+      Action::DialogCancel => {
+        if let Some(styles) = self.styles_before.take() {
+          self.styles = styles;
+        }
+        self.settings_dialog = None;
+        self.mode = Mode::Navigate;
+        return;
+      }
+      _ => {}
+    }
+    self.preview_theme(theme);
+  }
+
+  /// Use newly loaded settings (after the setup dialog); load problems go to the status line.
+  fn apply_settings(&mut self, s: Settings) {
+    self.keymap = s.keymap;
+    self.styles = s.styles;
+    self.numbers = s.numbers;
+    self.undo_limit = s.undo_limit;
+    self.history.set_limit(s.undo_limit);
+    self.key_timeout = s.key_timeout;
+    self.system_clipboard = s.system_clipboard;
+    self.message = (!s.messages.is_empty()).then(|| s.messages.join(" | "));
+  }
+
   fn open_sort_dialog(&mut self) {
     let (lo, hi, header) = self.sort_target();
     self.sort_dialog = Some(SortDialog::new(lo, hi, header, self.cursor.col));
@@ -3168,6 +3286,66 @@ mod tests {
     app.anchor = None;
     press(&mut app, "ctrl+d");
     assert_eq!(app.message.as_deref(), Some("Nothing to fill from"));
+  }
+
+  #[test]
+  fn settings_dialog_previews_saves_and_applies() {
+    let dir = std::env::temp_dir().join(format!("sheet-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    config::ensure_default_files(&dir).unwrap();
+    let mut app = app();
+    app.config_dir = Some(dir.clone());
+    let before = app.styles.cell;
+    press(&mut app, "ctrl+space o");
+    assert_eq!(app.mode, Mode::Settings);
+    // Theme: default -> dark (sorted: default, dark, light, tokyo-night): previewed at once.
+    press(&mut app, "right");
+    assert_eq!(app.settings_dialog.as_ref().unwrap().config.theme, "dark");
+    assert_ne!(app.styles.cell, before, "preview");
+    press(&mut app, "esc");
+    assert_eq!(app.styles.cell, before, "cancel restores the theme");
+    assert_eq!(config::read_config(&dir).theme, "default", "nothing saved");
+    // Again: theme dark, decimal ",", thousands ".", undo steps 7.
+    press(
+      &mut app,
+      "ctrl+space o right down right down right down down down down",
+    );
+    for _ in 0..4 {
+      press(&mut app, "backspace");
+    }
+    chars(&mut app, "7");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Settings saved")
+    );
+    let c = config::read_config(&dir);
+    assert_eq!(
+      (
+        c.theme.as_str(),
+        c.undo_limit,
+        c.number.decimal_separator.as_str()
+      ),
+      ("dark", 7, ",")
+    );
+    assert_eq!(
+      (app.numbers.decimal, app.numbers.thousands),
+      (',', Some('.'))
+    );
+    assert_ne!(app.styles.cell, before);
+    // Invalid input is refused with a message and the dialog stays open.
+    press(&mut app, "ctrl+space o up up up"); // undo steps
+    for _ in 0..4 {
+      press(&mut app, "backspace");
+    }
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Settings);
+    assert!(app.message.as_deref().unwrap().contains("Undo steps"));
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]

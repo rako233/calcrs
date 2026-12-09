@@ -341,6 +341,28 @@ Opening and saving:
   key bindings are reported in the status line at startup, and defaults are used for the broken
   part. Theme names must not contain `/`, `\` or start with `.`.
 
+### Settings dialog
+
+Decided 2026-12-09. File › Settings… (`<leader> o`, action `settings`, mode `SETTINGS`,
+dialog keymap) edits the settings of `config.yaml` except the leader and key bindings:
+theme (`default` and the files in `themes/`), decimal and thousands separator, currency
+symbol (text, shown quoted) and position, date format, undo steps, key timeout (100..10000
+ms) and system clipboard. `left`/`right`/`space` change a choice, typed characters go into
+the text fields (digits only for numbers), `backspace` deletes, `enter` saves, `esc`
+cancels. A preview line shows a number, an amount and a date with the chosen settings (or
+what is wrong with them).
+
+- Changing the theme previews it at once (the whole screen); `esc` restores the old one.
+- `enter` checks the values (`config::check_config`, same rules as loading) and writes them
+  with `config::save_settings`: only the lines of these settings change (in place, values
+  double-quoted; missing ones are added, a flow-style `number: {...}` becomes block style),
+  so comments, the leader and key bindings stay. The result must load back to the same
+  values, otherwise nothing is written; the write is atomic. A missing `config.yaml` starts
+  from the standard one. Then the config is loaded again and applied to the running app
+  (styles, numbers, keymap, undo limit, key timeout, clipboard); load problems go to the
+  status line.
+- Without a config directory the dialog does not open (message).
+
 ### Modes and key bindings
 
 No vim-style text editing. There are distinct modes, shown in the status line:
@@ -355,9 +377,10 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   Format, `Alt+D` Data) or `F10` (File). Left/Right switch menus (wrapping), Up/Down move between
   items (skipping separators and disabled items), `Enter` runs the item, a letter runs the item
   with that underlined accelerator, `Esc`/`F10` close. See "Menu".
-- **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE`): the Format
-  dialog, the range manager (see "Formatting"), the Sort dialog (see "Sorting"), the
-  conditional formats manager and rule dialog (see "Conditional formatting").
+- **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE` / `SETTINGS`): the
+  Format dialog, the range manager (see "Formatting"), the Sort dialog (see "Sorting"), the
+  conditional formats manager and rule dialog (see "Conditional formatting"), the Settings
+  dialog.
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
   Rename, Go to target, Find text, command line, CSV export file). `Enter` accepts,
   `Esc` cancels.
@@ -410,7 +433,7 @@ layer. Current actions:
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`, `freeze_panes`,
   `freeze_top_row`, `freeze_first_column`, `go_to`, `find`, `find_next`, `find_previous`,
-  `fill_down`, `fill_right`, `fill_series_down`, `fill_series_right`, `command`, `export_csv`, `conditional_formats`,
+  `fill_down`, `fill_right`, `fill_series_down`, `fill_series_right`, `command`, `export_csv`, `settings`, `conditional_formats`,
   `new_conditional_rule`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
@@ -432,7 +455,7 @@ select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underlin
 format, `f` Format dialog, `r` range manager, `h h` / `h n` conditional formats / new rule, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
 rows / columns, `d a` / `d d` / `d s` sort ascending / descending / Sort dialog, `n d` / `n r` fill series
 down / right, `v v` / `v c` / `v f` paste / content only /
-format only, `w` save, `e` export CSV, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+format only, `w` save, `e` export CSV, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `:` command line. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
@@ -851,7 +874,7 @@ Concept (2026-12-09), implemented.
 
 ### Menu
 
-- Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Export CSV…, Command…, Quit), **Edit** (Undo, Redo, Cut, Copy,
+- Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Export CSV…, Command…, Settings…, Quit), **Edit** (Undo, Redo, Cut, Copy,
   Paste, Paste content only, Paste format only, Insert rows, Insert columns, Delete rows,
   Delete columns, Edit cell, Clear contents, Fill down, Fill right, Fill down by series, Fill
   right by series, Find…, Find next, Find

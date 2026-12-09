@@ -5,6 +5,7 @@
 //! (development) and `$XDG_CONFIG_HOME/sheet` in release builds. A standard config is generated
 //! there if `config.yaml` does not exist.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ pub const BUNDLED_THEMES: [(&str, &str); 3] = [
   ),
 ];
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Config {
   /// Theme name: `themes/<name>.yaml` in the config dir, or `default` for the built-in theme.
@@ -43,7 +44,7 @@ pub struct Config {
 }
 
 /// Separators, currency and date style for displaying and typing numbers.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct NumberConfig {
   pub decimal_separator: String,
@@ -89,6 +90,8 @@ pub struct Settings {
   pub system_clipboard: bool,
   /// Notes and problems from loading, shown in the status line at startup.
   pub messages: Vec<String>,
+  /// The config directory the settings came from (where the setup dialog saves them).
+  pub dir: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -184,6 +187,7 @@ impl Settings {
       numbers,
       system_clipboard: config.system_clipboard,
       messages,
+      dir: dir.map(Path::to_path_buf),
     }
   }
 }
@@ -316,6 +320,170 @@ number:
   s
 }
 
+/// Theme names to choose from: `default` and the files in `themes/`, sorted.
+pub fn theme_names(dir: Option<&Path>) -> Vec<String> {
+  let mut names: Vec<String> = dir
+    .and_then(|d| fs::read_dir(d.join("themes")).ok())
+    .into_iter()
+    .flatten()
+    .flatten()
+    .filter_map(|e| {
+      let name = e.file_name().into_string().ok()?;
+      let stem = name.strip_suffix(".yaml")?;
+      (!stem.starts_with('.') && stem != "default").then(|| stem.to_string())
+    })
+    .collect();
+  names.sort();
+  names.insert(0, "default".into());
+  names
+}
+
+/// Styles of a theme, for previewing it.
+pub fn theme_styles(dir: Option<&Path>, name: &str, truecolor: bool) -> Result<Styles, String> {
+  load_theme(dir, name).map(|t| t.resolve(truecolor))
+}
+
+/// The settings in `config.yaml` of `dir` (defaults when missing or invalid).
+pub fn read_config(dir: &Path) -> Config {
+  read_yaml(&dir.join("config.yaml")).unwrap_or_default()
+}
+
+/// Check the settings the setup dialog edits; the error names the bad one.
+pub fn check_config(c: &Config) -> Result<(), String> {
+  let n = &c.number;
+  NumberSettings::new(&n.decimal_separator, &n.thousands_separator)?.with_currency_and_date(
+    &n.currency_symbol,
+    &n.currency_position,
+    &n.date_format,
+  )?;
+  if c.undo_limit == 0 {
+    return Err("Undo steps must be at least 1".into());
+  }
+  if !(100..=10_000).contains(&c.key_timeout_ms) {
+    return Err("Key timeout must be 100..10000 ms".into());
+  }
+  Ok(())
+}
+
+/// Store the settings the setup dialog edits (theme, numbers, undo limit, key timeout,
+/// system clipboard) in `config.yaml`, changing only their lines: comments, the leader and
+/// key bindings stay as they are. A missing file starts from the standard config.
+pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
+  let path = dir.join("config.yaml");
+  let mut text = if path.exists() {
+    fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?
+  } else {
+    default_config_text()
+  };
+  // Double-quoted, so "." or "," never read as something else.
+  let q = |s: &str| format!("{s:?}");
+  let n = &c.number;
+  text = set_top(&text, "theme", &q(&c.theme));
+  text = set_top(&text, "undo_limit", &c.undo_limit.to_string());
+  text = set_top(&text, "key_timeout_ms", &c.key_timeout_ms.to_string());
+  text = set_top(&text, "system_clipboard", &c.system_clipboard.to_string());
+  for (key, value) in [
+    ("decimal_separator", &n.decimal_separator),
+    ("thousands_separator", &n.thousands_separator),
+    ("currency_symbol", &n.currency_symbol),
+    ("currency_position", &n.currency_position),
+    ("date_format", &n.date_format),
+  ] {
+    text = set_nested(&text, "number", key, &q(value));
+  }
+  // Never write a file that does not load back to these settings.
+  let back: Config = serde_norway::from_str(&text).map_err(|e| format!("config.yaml: {e}"))?;
+  if (
+    &back.theme,
+    back.undo_limit,
+    back.key_timeout_ms,
+    back.system_clipboard,
+    &back.number,
+  ) != (
+    &c.theme,
+    c.undo_limit,
+    c.key_timeout_ms,
+    c.system_clipboard,
+    &c.number,
+  ) {
+    return Err("config.yaml could not be updated (unusual layout?)".into());
+  }
+  let tmp = path.with_extension("yaml.tmp");
+  fs::create_dir_all(dir)
+    .and_then(|_| fs::write(&tmp, &text))
+    .and_then(|_| fs::rename(&tmp, &path))
+    .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Whether `line` sets top-level `key` (`key:` at column 0).
+fn is_key(line: &str, key: &str) -> bool {
+  line
+    .strip_prefix(key)
+    .is_some_and(|rest| rest.trim_start().starts_with(':'))
+}
+
+/// Replace (or append) the top-level scalar `key: value`.
+fn set_top(text: &str, key: &str, value: &str) -> String {
+  let mut lines: Vec<String> = text.lines().map(String::from).collect();
+  match lines.iter().position(|l| is_key(l, key)) {
+    Some(i) => lines[i] = format!("{key}: {value}"),
+    None => lines.push(format!("{key}: {value}")),
+  }
+  lines.join("\n") + "\n"
+}
+
+/// Replace (or add) `key: value` inside the top-level mapping `block` (block style; a flow
+/// style `block: {...}` line is turned into block style first).
+fn set_nested(text: &str, block: &str, key: &str, value: &str) -> String {
+  let mut lines: Vec<String> = text.lines().map(String::from).collect();
+  let Some(start) = lines.iter().position(|l| is_key(l, block)) else {
+    lines.push(format!("{block}:"));
+    lines.push(format!("  {key}: {value}"));
+    return lines.join("\n") + "\n";
+  };
+  // Flow style: expand to one line per entry.
+  let after = lines[start]
+    .split_once(':')
+    .map_or("", |(_, r)| r)
+    .trim()
+    .to_string();
+  if after.starts_with('{') {
+    let map: BTreeMap<String, serde_norway::Value> =
+      serde_norway::from_str(&after).unwrap_or_default();
+    let mut expanded = vec![format!("{block}:")];
+    for (k, v) in map {
+      let v = serde_norway::to_string(&v).unwrap_or_default();
+      expanded.push(format!("  {k}: {}", v.trim_end()));
+    }
+    lines.splice(start..=start, expanded);
+  }
+  // The block's lines: indented or blank/comment lines after the header.
+  let mut end = start + 1;
+  let mut found = None;
+  let mut last = start;
+  while end < lines.len() {
+    let l = &lines[end];
+    if !(l.starts_with(' ') || l.trim().is_empty() || l.trim_start().starts_with('#')) {
+      break;
+    }
+    if l.starts_with(' ') {
+      last = end;
+      if is_key(l.trim_start(), key) {
+        found = Some(end);
+      }
+    }
+    end += 1;
+  }
+  match found {
+    Some(i) => {
+      let indent = lines[i].len() - lines[i].trim_start().len();
+      lines[i] = format!("{}{key}: {value}", " ".repeat(indent));
+    }
+    None => lines.insert(last + 1, format!("  {key}: {value}")),
+  }
+  lines.join("\n") + "\n"
+}
+
 fn load_theme(dir: Option<&Path>, name: &str) -> Result<Theme, String> {
   if name.contains(['/', '\\']) || name.starts_with('.') {
     return Err(format!("invalid theme name '{name}'"));
@@ -384,6 +552,56 @@ mod tests {
     assert_eq!(ensure_default_files(&d).unwrap(), ConfigFile::Unchanged);
     fs::write(d.join("config.yaml"), "undo_limit: 5").unwrap();
     assert_eq!(Settings::load_from(Some(&d), false).undo_limit, 5);
+    fs::remove_dir_all(&d).unwrap();
+  }
+
+  #[test]
+  fn saving_settings_keeps_the_rest() {
+    let d = temp_dir("save");
+    let cfg = "# my notes\ntheme: dark\nleader: \"ctrl+g\"\nnumber: { decimal_separator: \",\", thousands_separator: \".\" }\nkeymap:\n  navigate:\n    \"f5\": null\n";
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("config.yaml"), cfg).unwrap();
+    let mut c = read_config(&d);
+    assert_eq!(c.number.decimal_separator, ",");
+    c.theme = "tokyo-night".into();
+    c.undo_limit = 50;
+    c.number.currency_symbol = " kr".into();
+    c.number.currency_position = "after".into();
+    c.number.date_format = "dd.mm.yyyy".into();
+    check_config(&c).unwrap();
+    save_settings(&d, &c).unwrap();
+    let text = fs::read_to_string(d.join("config.yaml")).unwrap();
+    assert!(
+      text.starts_with("# my notes\ntheme: \"tokyo-night\"\n"),
+      "{text}"
+    );
+    assert!(
+      text.contains("leader: \"ctrl+g\"") && text.contains("\"f5\": null"),
+      "{text}"
+    );
+    assert!(
+      text.contains("  thousands_separator: \".\"\n  currency_symbol: \" kr\"\n"),
+      "{text}"
+    );
+    assert_eq!(read_config(&d), c);
+    // The generated config: values replaced in place, comments kept.
+    fs::remove_file(d.join("config.yaml")).unwrap();
+    save_settings(&d, &c).unwrap();
+    let text = fs::read_to_string(d.join("config.yaml")).unwrap();
+    assert!(
+      text.contains("# Number of undo steps kept.\nundo_limit: 50\n"),
+      "{text}"
+    );
+    assert!(text.contains("  date_format: \"dd.mm.yyyy\"\n"), "{text}");
+    assert_eq!(
+      text.matches("date_format:").count(),
+      2,
+      "comment + value: {text}"
+    );
+    assert_eq!(read_config(&d).number, c.number);
+    // Bad values are refused.
+    c.number.thousands_separator = ",".into();
+    assert!(check_config(&c).unwrap_err().contains("must differ"));
     fs::remove_dir_all(&d).unwrap();
   }
 

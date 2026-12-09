@@ -217,6 +217,13 @@ pub struct History {
 }
 
 impl History {
+  /// Change the number of steps kept (dropping the oldest ones beyond it).
+  pub fn set_limit(&mut self, limit: usize) {
+    self.limit = limit.max(1);
+    let excess = self.undo.len().saturating_sub(self.limit);
+    self.undo.drain(..excess);
+  }
+
   pub fn new(limit: usize) -> Self {
     Self {
       undo: Vec::new(),
