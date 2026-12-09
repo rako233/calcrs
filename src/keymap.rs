@@ -251,6 +251,7 @@ actions! {
     DeleteSheet = "delete_sheet",
     MoveSheetLeft = "move_sheet_left",
     MoveSheetRight = "move_sheet_right",
+    Command = "command",
     GoTo = "go_to",
     Find = "find",
     FindNext = "find_next",
@@ -350,6 +351,14 @@ impl Action {
     n.replace('_', " ")
   }
 
+  /// Navigate-mode actions by name, for the command line.
+  pub fn commands() -> impl Iterator<Item = (&'static str, Action)> {
+    ACTIONS
+      .iter()
+      .filter(|(_, _, m)| *m == KeyMode::Navigate)
+      .map(|(n, a, _)| (*n, *a))
+  }
+
   pub fn name(self) -> &'static str {
     ACTIONS
       .iter()
@@ -432,6 +441,7 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("<leader> s d", "delete_sheet"),
   ("<leader> s shift+h", "move_sheet_left"),
   ("<leader> s shift+l", "move_sheet_right"),
+  ("<leader> :", "command"),
   ("<leader> s f", "freeze_panes"),
   ("<leader> s t", "freeze_top_row"),
   ("<leader> s c", "freeze_first_column"),
