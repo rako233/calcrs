@@ -48,6 +48,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Sort => draw_sort_dialog(f, app),
     Mode::Conditional { item } => draw_conditional_manager(f, app, item),
     Mode::Rule => draw_rule_dialog(f, app),
+    Mode::Settings => draw_settings_dialog(f, app),
     _ => {}
   }
 }
@@ -270,6 +271,164 @@ fn draw_format_dialog(f: &mut Frame, app: &App) {
   for h in help {
     lines.push(Line::from(Span::styled(h, st.menu_disabled)));
   }
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_settings_dialog(f: &mut Frame, app: &App) {
+  use crate::dialog::{
+    CURRENCY_POSITIONS, DECIMAL_SEPARATORS, SettingsDialog as S, THOUSANDS_SEPARATORS,
+  };
+  let Some(d) = &app.settings_dialog else {
+    return;
+  };
+  let st = &app.styles;
+  let n = &d.config.number;
+  let label = |text: &str, field: usize| {
+    let style = if d.field == field {
+      st.menu_selected
+    } else {
+      st.menu
+    };
+    Span::styled(format!(" {text:<18}"), style)
+  };
+  let input = |text: &str, field: usize| {
+    let focused = d.field == field;
+    let style = if focused { st.menu_selected } else { st.menu };
+    let cursor = if focused { "█" } else { "" };
+    // The currency symbol is quoted: its spaces matter.
+    let text = if field == S::CURRENCY {
+      format!("\"{text}\"")
+    } else {
+      text.to_string()
+    };
+    Span::styled(format!(" {text}{cursor}"), style)
+  };
+  let choices = |opts: &[&str], cur: &str, field: usize| {
+    let opts: Vec<String> = opts.iter().map(|o| o.to_string()).collect();
+    let sel = opts.iter().position(|o| o == cur).unwrap_or(0);
+    choice_spans(&opts, sel, d.field == field, st)
+  };
+  let row = |mut spans: Vec<Span<'static>>, first: Span<'static>| {
+    spans.insert(0, first);
+    Line::from(spans)
+  };
+  let shown = |pairs: &[(&str, &str)], cur: &str| {
+    pairs
+      .iter()
+      .find(|p| p.0 == cur)
+      .map_or(cur.to_string(), |p| p.1.to_string())
+  };
+  let shown_list = |pairs: &[(&'static str, &'static str)]| -> Vec<&'static str> {
+    pairs.iter().map(|p| p.1).collect()
+  };
+  let dates: Vec<&str> = crate::date::DateStyle::ALL
+    .iter()
+    .map(|s| s.name())
+    .collect();
+  let mut lines = vec![
+    row(
+      choice_spans(
+        &[format!("‹ {} ›", d.config.theme)],
+        0,
+        d.field == S::THEME,
+        st,
+      ),
+      label("Theme", S::THEME),
+    ),
+    Line::from(""),
+    row(
+      choices(
+        &shown_list(&DECIMAL_SEPARATORS),
+        &shown(&DECIMAL_SEPARATORS, &n.decimal_separator),
+        S::DECIMAL,
+      ),
+      label("Decimal separator", S::DECIMAL),
+    ),
+    row(
+      choices(
+        &shown_list(&THOUSANDS_SEPARATORS),
+        &shown(&THOUSANDS_SEPARATORS, &n.thousands_separator),
+        S::THOUSANDS,
+      ),
+      label("Thousands", S::THOUSANDS),
+    ),
+    Line::from(vec![
+      label("Currency symbol", S::CURRENCY),
+      input(&n.currency_symbol, S::CURRENCY),
+    ]),
+    row(
+      choices(&CURRENCY_POSITIONS, &n.currency_position, S::POSITION),
+      label("Currency position", S::POSITION),
+    ),
+    row(
+      choices(&dates, &n.date_format, S::DATE),
+      label("Date format", S::DATE),
+    ),
+    Line::from(""),
+    Line::from(vec![
+      label("Undo steps", S::UNDO),
+      input(&d.undo_text, S::UNDO),
+    ]),
+    Line::from(vec![
+      label("Key timeout (ms)", S::TIMEOUT),
+      input(&d.timeout_text, S::TIMEOUT),
+    ]),
+    row(
+      choices(
+        &["on", "off"],
+        if d.config.system_clipboard {
+          "on"
+        } else {
+          "off"
+        },
+        S::CLIPBOARD,
+      ),
+      label("System clipboard", S::CLIPBOARD),
+    ),
+    Line::from(""),
+  ];
+  // Preview of the number settings, or what is wrong with them.
+  let preview = NumberSettings::new(&n.decimal_separator, &n.thousands_separator)
+    .and_then(|ns| {
+      ns.with_currency_and_date(&n.currency_symbol, &n.currency_position, &n.date_format)
+    })
+    .map(|ns| {
+      let f = |k| Format {
+        number: Some(k),
+        thousands: Some(true),
+        decimals: Some(2),
+        ..Default::default()
+      };
+      let show = |v: f64, k| display_value(&Value::Number(v), &f(k), &ns);
+      format!(
+        "{}   {}   {}",
+        show(1234567.891, NumberKind::General),
+        show(-1234.5, NumberKind::Currency),
+        show(46365.0, NumberKind::Date),
+      )
+    });
+  lines.push(match preview {
+    Ok(p) => Line::from(vec![
+      Span::styled(" Preview           ", st.menu),
+      Span::styled(p, st.cell),
+    ]),
+    Err(e) => Line::from(Span::styled(format!(" {e}"), st.cell_error.patch(st.menu))),
+  });
+  lines.push(Line::from(""));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  lines.push(Line::from(Span::styled(
+    format!(
+      " {} save  {} cancel  {}/{} change  {}/{} field",
+      key(Action::DialogOk),
+      key(Action::DialogCancel),
+      key(Action::DialogLeft),
+      key(Action::DialogRight),
+      key(Action::DialogPrev),
+      key(Action::DialogNext),
+    ),
+    st.menu_disabled,
+  )));
+  let inner = popup(f, "Settings", 70, lines.len() as u16 + 2, st.menu);
   f.render_widget(Paragraph::new(lines).style(st.menu), inner);
 }
 

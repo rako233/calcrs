@@ -206,7 +206,7 @@ impl KeyMode {
 
 /// User key bindings from `config.yaml`, per mode: key or key sequence -> action name
 /// (`null` or `none` removes a binding).
-#[derive(Debug, Default, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
 pub struct KeymapConfig {
   pub navigate: BTreeMap<String, Option<String>>,
@@ -255,6 +255,7 @@ actions! {
     ConditionalFormats = "conditional_formats",
     NewConditionalRule = "new_conditional_rule",
     ExportCsv = "export_csv",
+    Settings = "settings",
     GoTo = "go_to",
     Find = "find",
     FindNext = "find_next",
@@ -442,6 +443,7 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("<leader> v f", "paste_format"),
   ("<leader> w", "save"),
   ("<leader> e", "export_csv"),
+  ("<leader> o", "settings"),
   ("<leader> q", "quit"),
   ("<leader> g", "goto_first_cell"),
   ("<leader> m", "menu"),
