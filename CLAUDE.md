@@ -383,7 +383,13 @@ sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right. Edit: 
   `<leader> c l` wider, `<leader> c h` narrower (by 1), `<leader> c f` fit to the widest
   displayed value (formatted, plus the gap; an empty column goes back to the default). Format
   menu: Column wider, Column narrower, Fit column width.
-- Later: text spilling into empty neighbour cells like Excel.
+- Text wider than its column spills into empty neighbour cells like Excel (a cell is empty
+  when it has no content; a formula returning `""` is not empty): left/general aligned text
+  to the right, right aligned to the left, centered to both sides; it stops at the first
+  filled cell and leaves the 1 character gap. Spilled characters use the source cell's
+  format, except on a highlighted neighbour (cursor, selection), which keeps its highlight.
+  Numbers never spill (`###`). Only cells in view spill (text from a cell scrolled out to
+  the left is not shown). Layout: `ui::layout_row`.
 
 ### Selection
 
