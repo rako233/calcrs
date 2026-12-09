@@ -30,6 +30,12 @@ pub enum Op {
     old: Format,
     new: Format,
   },
+  /// Whole content of a sheet (inserting/deleting rows and columns).
+  SetSheetContent {
+    sheet: SheetId,
+    old: Box<SheetData>,
+    new: Box<SheetData>,
+  },
   /// Column width; `None` = default width.
   SetColWidth {
     sheet: SheetId,
@@ -74,6 +80,7 @@ impl Op {
       Op::SetColWidth {
         sheet, col, new, ..
       } => col_width(wb, *sheet, *col, *new),
+      Op::SetSheetContent { sheet, new, .. } => content(wb, *sheet, new),
       Op::AddSheet { id, index, name } => wb.insert_sheet(*index, *id, name),
       Op::RemoveSheet { id, .. } => {
         wb.remove_sheet(*id);
@@ -96,6 +103,7 @@ impl Op {
       Op::SetColWidth {
         sheet, col, old, ..
       } => col_width(wb, *sheet, *col, *old),
+      Op::SetSheetContent { sheet, old, .. } => content(wb, *sheet, old),
       Op::AddSheet { id, .. } => {
         wb.remove_sheet(*id);
       }
@@ -133,6 +141,12 @@ fn set_sheet_format(wb: &mut Workbook, id: SheetId, f: Format) {
 fn col_width(wb: &mut Workbook, id: SheetId, col: u32, w: Option<u16>) {
   if let Some(i) = wb.index_of(id) {
     wb.set_col_width(i, col, w);
+  }
+}
+
+fn content(wb: &mut Workbook, id: SheetId, data: &SheetData) {
+  if let Some(i) = wb.index_of(id) {
+    wb.replace_sheet_content(i, data);
   }
 }
 

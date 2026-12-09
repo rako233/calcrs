@@ -221,14 +221,129 @@ fn shift_ref(r: &CellRef, dc: i64, dr: i64) -> Option<String> {
   };
   let col = move_by(r.addr.col, dc, r.col_abs)?;
   let row = move_by(r.addr.row, dr, r.row_abs)?;
-  let addr = CellAddr::new(col, row);
-  Some(format!(
+  Some(ref_text(r, CellAddr::new(col, row)))
+}
+
+/// A reference's text with its `$` flags at another address.
+fn ref_text(r: &CellRef, addr: CellAddr) -> String {
+  format!(
     "{}{}{}{}",
     if r.col_abs { "$" } else { "" },
     col_to_letters(addr.col),
     if r.row_abs { "$" } else { "" },
     addr.row + 1
-  ))
+  )
+}
+
+/// Rows or columns, for inserting and deleting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+  Row,
+  Col,
+}
+
+impl Axis {
+  pub fn get(self, a: CellAddr) -> u32 {
+    match self {
+      Axis::Row => a.row,
+      Axis::Col => a.col,
+    }
+  }
+
+  pub fn with(self, a: CellAddr, v: u32) -> CellAddr {
+    match self {
+      Axis::Row => CellAddr::new(a.col, v),
+      Axis::Col => CellAddr::new(v, a.row),
+    }
+  }
+}
+
+/// Inserting (`n > 0`) or deleting (`n < 0`) `|n|` rows or columns before index `at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shift {
+  pub axis: Axis,
+  pub at: u32,
+  pub n: i64,
+}
+
+impl Shift {
+  /// New position of index `p`; `None` if it is deleted.
+  pub fn pos(&self, p: u32) -> Option<u32> {
+    let (p64, at) = (p as i64, self.at as i64);
+    if self.n >= 0 {
+      return Some(if p >= self.at {
+        (p64 + self.n).min(MAX_INDEX) as u32
+      } else {
+        p
+      });
+    }
+    let d = -self.n;
+    match p64 {
+      p if p < at => Some(p as u32),
+      p if p < at + d => None,
+      p => Some((p - d) as u32),
+    }
+  }
+
+  /// New extent of the span `lo..=hi`: grows when rows are inserted inside it, shrinks when
+  /// some of it is deleted; `None` if all of it is deleted.
+  pub fn span(&self, lo: u32, hi: u32) -> Option<(u32, u32)> {
+    if self.n >= 0 {
+      return Some((self.pos(lo)?, self.pos(hi)?));
+    }
+    let end = self.at as i64 - self.n; // first index after the deleted band
+    if lo >= self.at && (hi as i64) < end {
+      return None;
+    }
+    let lo = self.pos(lo).unwrap_or(self.at);
+    let hi = self.pos(hi).unwrap_or(self.at - 1);
+    Some((lo, hi))
+  }
+
+  /// New address of a cell; `None` if it is deleted.
+  pub fn addr(&self, a: CellAddr) -> Option<CellAddr> {
+    Some(self.axis.with(a, self.pos(self.axis.get(a))?))
+  }
+
+  /// New corners of a rectangle; `None` if all of it is deleted.
+  pub fn rect(&self, lo: CellAddr, hi: CellAddr) -> Option<(CellAddr, CellAddr)> {
+    let (l, h) = self.span(self.axis.get(lo), self.axis.get(hi))?;
+    Some((self.axis.with(lo, l), self.axis.with(hi, h)))
+  }
+}
+
+/// Adjust references after rows/columns were inserted or deleted on one sheet. `refers` tells
+/// whether a reference's sheet (`None` = no prefix) is that sheet. Absolute references move
+/// too (they point to the same cells as before); references to deleted cells become `#REF!`.
+pub fn adjust_references(src: &str, refers: impl Fn(Option<&str>) -> bool, shift: Shift) -> String {
+  rewrite_references(src, |s| {
+    if !refers(s.sheet.as_deref()) {
+      return None;
+    }
+    let ax = shift.axis;
+    let text = match &s.second {
+      None => match shift.addr(s.first.addr) {
+        Some(a) => ref_text(&s.first, a),
+        None => return Some("#REF!".into()),
+      },
+      Some(second) => {
+        let (a, b) = (ax.get(s.first.addr), ax.get(second.addr));
+        let Some((lo, hi)) = shift.span(a.min(b), a.max(b)) else {
+          return Some("#REF!".into());
+        };
+        // Keep the order the user wrote.
+        let (na, nb) = if a <= b { (lo, hi) } else { (hi, lo) };
+        let first = ref_text(&s.first, ax.with(s.first.addr, na));
+        let second_text = ref_text(second, ax.with(second.addr, nb));
+        format!("{first}:{second_text}")
+      }
+    };
+    let unchanged = match &s.second {
+      None => text.eq_ignore_ascii_case(&s.refs),
+      Some(_) => text.eq_ignore_ascii_case(&s.refs.split_whitespace().collect::<String>()),
+    };
+    (!unchanged).then(|| format!("{}{text}", s.prefix))
+  })
 }
 
 #[cfg(test)]
@@ -292,6 +407,38 @@ mod tests {
     assert_eq!(quote_sheet_name("A1"), "'A1'", "would be read as a cell");
     assert_eq!(quote_sheet_name("It's"), "'It''s'");
     assert_eq!(quote_sheet_name("2024"), "'2024'");
+  }
+
+  #[test]
+  fn insert_and_delete() {
+    let own = |s: Option<&str>| s.is_none_or(|n| n.eq_ignore_ascii_case("S"));
+    let rows = |at, n| Shift {
+      axis: Axis::Row,
+      at,
+      n,
+    };
+    // Insert 2 rows before row 3 (index 2).
+    let f = "A1+A3+$B$5+SUM(A2:A4)+SUM(A3:A4)+Other!A9+s!A9";
+    assert_eq!(
+      adjust_references(f, own, rows(2, 2)),
+      "A1+A5+$B$7+SUM(A2:A6)+SUM(A5:A6)+Other!A9+s!A11"
+    );
+    // Delete rows 2..3 (indices 1, 2).
+    let f = "A1+A2+A4+SUM(A1:A5)+SUM(A2:A3)+SUM(A3:A9)+SUM(A5:A1)";
+    assert_eq!(
+      adjust_references(f, own, rows(1, -2)),
+      "A1+#REF!+A2+SUM(A1:A3)+SUM(#REF!)+SUM(A2:A7)+SUM(A3:A1)"
+    );
+    let cols = Shift {
+      axis: Axis::Col,
+      at: 1,
+      n: 1,
+    };
+    assert_eq!(
+      adjust_references("a1 + b1", own, cols),
+      "a1 + C1",
+      "unchanged text stays"
+    );
   }
 
   #[test]

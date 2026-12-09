@@ -10,7 +10,10 @@ use crate::config::Settings;
 use crate::dialog::{FormatDialog, Level, Outcome};
 use crate::file;
 use crate::format::{Format, NumberSettings, RangeFormat, display_value};
-use crate::formula::{remove_sheet_references, rename_sheet_references, shift_references};
+use crate::formula::{
+  Axis, Shift, adjust_references, remove_sheet_references, rename_sheet_references,
+  shift_references,
+};
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
@@ -780,6 +783,10 @@ impl App {
       // Removes cell-level formats only; range and sheet formats stay.
       Action::ClearFormat => self.change_format(|_, _| Format::default()),
       Action::FormatDialog => self.open_format_dialog(),
+      Action::InsertRows => self.insert_delete(Axis::Row, true),
+      Action::InsertCols => self.insert_delete(Axis::Col, true),
+      Action::DeleteRows => self.insert_delete(Axis::Row, false),
+      Action::DeleteCols => self.insert_delete(Axis::Col, false),
       Action::WidenColumn => self.change_col_widths(|app, col| Some(app.col_width(col) + 1)),
       Action::NarrowColumn => {
         self.change_col_widths(|app, col| Some(app.col_width(col).saturating_sub(1)))
@@ -1095,6 +1102,44 @@ impl App {
     self.history.record(vec![op], self.location());
   }
 
+  /// Insert rows/columns before the selection (as many as are selected) or delete the
+  /// selected ones, as one undo step. Formulas in all sheets are adjusted.
+  fn insert_delete(&mut self, axis: Axis, insert: bool) {
+    let (lo, hi) = self.selection();
+    let count = (axis.get(hi) - axis.get(lo) + 1) as i64;
+    let shift = Shift {
+      axis,
+      at: axis.get(lo),
+      n: if insert { count } else { -count },
+    };
+    let loc = self.location();
+    let index = self.active_sheet;
+    let old = self.book.sheet_data(index);
+    let new = old.shifted(shift);
+    self.book.replace_sheet_content(index, &new);
+    let mut ops = vec![Op::SetSheetContent {
+      sheet: loc.sheet,
+      old: Box::new(old),
+      new: Box::new(new),
+    }];
+    // Formulas on other sheets that refer to this one.
+    let name = self.book.sheets[index].name.clone();
+    let own_id = loc.sheet;
+    let refers = |s: Option<&str>| s.is_some_and(|n| n.eq_ignore_ascii_case(&name));
+    ops.extend(self.rewrite_formulas(|sheet, src| {
+      if sheet == own_id {
+        src.to_string()
+      } else {
+        adjust_references(src, refers, shift)
+      }
+    }));
+    self.history.record(ops, loc);
+    // Cell positions changed: a pending cut would paste the wrong cells.
+    if self.clipboard.as_ref().is_some_and(|c| c.cut.is_some()) {
+      self.clipboard = None;
+    }
+  }
+
   fn col_width(&self, col: u32) -> u16 {
     self.book.col_width(self.active_sheet, col)
   }
@@ -1141,7 +1186,7 @@ impl App {
 
   /// Rewrite every formula of the workbook with `f` (formula source without `=`); returns the
   /// ops of the changed cells, already applied.
-  fn rewrite_formulas(&mut self, f: impl Fn(&str) -> String) -> Vec<Op> {
+  fn rewrite_formulas(&mut self, f: impl Fn(SheetId, &str) -> String) -> Vec<Op> {
     let mut changes = Vec::new();
     for (i, s) in self.book.sheets.iter().enumerate() {
       let mut cells: Vec<_> = s
@@ -1149,7 +1194,7 @@ impl App {
         .iter()
         .filter_map(|(a, c)| Some((*a, c.raw.strip_prefix('=')?)))
         .filter_map(|(a, src)| {
-          let new = format!("={}", f(src));
+          let new = format!("={}", f(s.id, src));
           (new[1..] != *src).then_some((a, new))
         })
         .collect();
@@ -1188,7 +1233,7 @@ impl App {
       old: old.clone(),
       new: name.to_string(),
     }];
-    ops.extend(self.rewrite_formulas(|src| rename_sheet_references(src, &old, name)));
+    ops.extend(self.rewrite_formulas(|_, src| rename_sheet_references(src, &old, name)));
     self.history.record(ops, loc);
   }
 
@@ -1201,7 +1246,7 @@ impl App {
     let loc = self.location();
     let index = self.active_sheet;
     let name = self.book.sheets[index].name.clone();
-    let mut ops = self.rewrite_formulas(|src| remove_sheet_references(src, &name));
+    let mut ops = self.rewrite_formulas(|_, src| remove_sheet_references(src, &name));
     let data = self.book.sheet_data(index);
     self.book.remove_sheet(loc.sheet);
     ops.push(Op::RemoveSheet {
@@ -1636,6 +1681,93 @@ mod tests {
       press(&mut app, "ctrl+space c h");
     }
     assert_eq!(app.col_width(1), MIN_COL_WIDTH);
+  }
+
+  #[test]
+  fn insert_and_delete_rows() {
+    use crate::format::RangeFormat;
+    let mut app = app();
+    for v in ["1", "2", "3", "=SUM(A1:A3)", "=A2*10"] {
+      type_str(&mut app, v);
+    }
+    let bold = Format {
+      bold: Some(true),
+      ..Default::default()
+    };
+    app.book.set_format(0, addr("A3"), bold);
+    app.book.sheets[0]
+      .ranges
+      .push(RangeFormat::new(addr("A1"), addr("B3"), bold));
+    press(&mut app, "shift+f11");
+    type_str(&mut app, "=Sheet1!A2+Sheet1!A5");
+    press(
+      &mut app,
+      "ctrl+pageup ctrl+home down shift+down ctrl+space + r",
+    ); // before row 2, 2 rows
+    assert_eq!(app.book.raw(0, addr("A2")), "");
+    assert_eq!(app.book.raw(0, addr("A4")), "2");
+    assert_eq!(app.book.raw(0, addr("A6")), "=SUM(A1:A5)", "range grows");
+    assert_eq!(app.book.raw(0, addr("A7")), "=A4*10");
+    assert_eq!(app.book.value(0, addr("A6")).display(), "6");
+    assert_eq!(
+      app.book.format(0, addr("A5")).bold,
+      Some(true),
+      "format moves"
+    );
+    let r = &app.book.sheets[0].ranges[0];
+    assert_eq!((r.lo, r.hi), (addr("A1"), addr("B5")));
+    assert_eq!(
+      app.book.raw(1, addr("A1")),
+      "=Sheet1!A4+Sheet1!A7",
+      "other sheets"
+    );
+
+    // Delete rows 3..4: the inserted empty row 3 and row 4 holding 2.
+    press(
+      &mut app,
+      "esc ctrl+home down down shift+down ctrl+space - r",
+    );
+    assert_eq!(app.book.raw(0, addr("A3")), "3");
+    assert_eq!(app.book.raw(0, addr("A4")), "=SUM(A1:A3)");
+    assert_eq!(
+      app.book.raw(0, addr("A5")),
+      "=#REF!*10",
+      "deleted reference"
+    );
+    assert_eq!(app.book.raw(1, addr("A1")), "=#REF!+Sheet1!A5");
+    press(&mut app, "ctrl+z ctrl+z");
+    assert_eq!(
+      app.book.raw(0, addr("A4")),
+      "=SUM(A1:A3)",
+      "undo restores everything"
+    );
+    assert_eq!(app.book.raw(0, addr("A5")), "=A2*10");
+    assert_eq!(app.book.raw(1, addr("A1")), "=Sheet1!A2+Sheet1!A5");
+    assert_eq!(app.book.format(0, addr("A3")).bold, Some(true));
+    let r = &app.book.sheets[0].ranges[0];
+    assert_eq!((r.lo, r.hi), (addr("A1"), addr("B3")));
+  }
+
+  #[test]
+  fn insert_and_delete_columns() {
+    let mut app = app();
+    type_str(&mut app, "5");
+    press(&mut app, "up right");
+    type_str(&mut app, "=A1+$A$1");
+    app.book.set_col_width(0, 1, Some(20));
+    press(&mut app, "ctrl+home ctrl+space + c");
+    assert_eq!(app.book.raw(0, addr("B1")), "5");
+    assert_eq!(
+      app.book.raw(0, addr("C1")),
+      "=B1+$B$1",
+      "absolute references move too"
+    );
+    assert_eq!(app.book.col_width(0, 2), 20, "width moves with the column");
+    press(&mut app, "ctrl+space - c");
+    assert_eq!(app.book.raw(0, addr("B1")), "=A1+$A$1");
+    assert_eq!(app.book.col_width(0, 1), 20);
+    press(&mut app, "ctrl+space - c");
+    assert_eq!(app.book.raw(0, addr("A1")), "=#REF!+#REF!");
   }
 
   #[test]

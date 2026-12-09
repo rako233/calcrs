@@ -311,7 +311,8 @@ keymap:
 All actions are named, and menus, key bindings and any later command line call the same action
 layer. Current actions:
 
-- Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `format_dialog`, `range_manager`, `widen_column`, `narrow_column`, `fit_column`, `copy`, `cut`, `paste`,
+- Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `format_dialog`, `range_manager`, `widen_column`, `narrow_column`, `fit_column`,
+  `insert_rows`, `insert_columns`, `delete_rows`, `delete_columns`, `copy`, `cut`, `paste`,
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
@@ -330,12 +331,30 @@ Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f1
 `backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell,
 `shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+c/x/v` copy/cut/paste, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
-format, `f` Format dialog, `r` range manager, `c l` / `c h` / `c f` column wider / narrower / fit, `v v` / `v c` / `v f` paste / content only /
+format, `f` Format dialog, `r` range manager, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
+rows / columns, `v v` / `v c` / `v f` paste / content only /
 format only, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
 `backtab`/`up` previous, `left`/`right` change, `delete`/`backspace` inherit (or remove),
 `shift+up/down` move, `enter` OK, `esc` cancel.
+
+### Inserting and deleting rows and columns
+
+- `<leader> + r` / `<leader> + c` insert as many rows/columns as the selection spans, before
+  it; `<leader> - r` / `<leader> - c` delete the selected rows/columns. Edit menu: Insert rows,
+  Insert columns, Delete rows, Delete columns. No confirmation (undoable).
+- Everything on the sheet moves: cells, cell formats, range format rectangles (grow when
+  inserting inside them, shrink when partly deleted, removed when fully deleted), column widths.
+- References are adjusted like common spreadsheets in all formulas of the workbook that point to the sheet
+  (own sheet without prefix, others by name): absolute references move too (they keep pointing
+  to the same cells); ranges grow/shrink; a reference to a deleted cell, or a range deleted
+  completely, becomes `#REF!`. Implemented with `formula::Shift` (`pos`, `span`, `addr`,
+  `rect`) and `adjust_references`.
+- Undo: one step with `Op::SetSheetContent` (old/new snapshot of the whole sheet as
+  `SheetData`) plus `Op::SetCell` for changed formulas on other sheets. Simple and exact
+  (deleted data comes back); memory is proportional to the sheet's content.
+- A pending cut is dropped (cell positions changed).
 
 ### Column widths
 
@@ -363,8 +382,8 @@ sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right. Edit: 
 ### Formatting
 
 Concept agreed on 2026-12-09. Status: implemented (model, three levels, rendering, number
-separators, theme palette, file format, Format dialog, range manager). Not yet: moving range
-rectangles when rows/columns are inserted or deleted (that feature does not exist yet).
+separators, theme palette, file format, Format dialog, range manager). Range rectangles move
+when rows/columns are inserted or deleted.
 
 **Levels and precedence.** Formatting exists on three levels: **cell**, **range** and **sheet**.
 Every attribute is optional ("inherit"), and each attribute is resolved separately: the effective
@@ -454,7 +473,8 @@ Text is then number-formatted, aligned, and truncated or replaced by `###`.
 - Generated style names list the set attributes in a fixed order, e.g. `bold`,
   `bold_fg-red_dec2_center`; hand-written files may use any name.
 
-**Later:** inserting/deleting rows and columns moves range rectangles like formula references.
+Inserting/deleting rows and columns moves range rectangles like formula references (see
+"Inserting and deleting rows and columns").
 
 **Implementation notes:**
 
@@ -540,7 +560,8 @@ Concept (2026-12-09), implemented.
 ### Menu
 
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Cut, Copy,
-  Paste, Paste content only, Paste format only, Edit cell, Clear contents, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
+  Paste, Paste content only, Paste format only, Insert rows, Insert columns, Delete rows,
+  Delete columns, Edit cell, Clear contents, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
   Next sheet, Previous sheet),
   **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
   Column wider, Column narrower, Fit column width), **Data** (Sort ascending, Sort
