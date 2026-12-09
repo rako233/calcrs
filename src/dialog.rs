@@ -2,6 +2,8 @@
 //! (cells, a range or the sheet); the app loads the level's format and applies the result.
 
 use crate::address::CellAddr;
+use crate::conditional::{CondFormat, RuleKind};
+use crate::file::parse_range;
 use crate::format::{Align, Color, Format, MAX_DECIMALS, NumberKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +133,8 @@ pub struct FormatDialog {
   pub from_manager: bool,
   /// Custom colors are offered on 24 bit terminals (and kept if a format already has one).
   pub truecolor: bool,
+  /// Editing the format of a conditional rule (its description): "Apply to" is fixed.
+  pub for_rule: Option<String>,
 }
 
 impl FormatDialog {
@@ -146,6 +150,7 @@ impl FormatDialog {
       range_index: None,
       from_manager: false,
       truecolor,
+      for_rule: None,
     }
   }
 
@@ -188,6 +193,7 @@ impl FormatDialog {
     let field = self.focused();
     let f = &mut self.format;
     match field {
+      Field::ApplyTo if self.for_rule.is_some() => {}
       Field::ApplyTo => {
         self.level = cycle(&Level::ALL, self.level, step);
         return Outcome::LevelChanged;
@@ -295,6 +301,113 @@ fn cycle_color(c: &mut ColorEdit, step: isize, truecolor: bool) {
     COLOR_CHOICES - 1
   };
   c.choice = (c.choice as isize + step).rem_euclid(n as isize) as usize;
+}
+
+/// The conditional rule dialog: range, rule kind and its values; the format is chosen in the
+/// Format dialog afterwards.
+#[derive(Debug, Clone)]
+pub struct RuleDialog {
+  pub range: String,
+  pub kind: RuleKind,
+  pub values: [String; 2],
+  pub format: Format,
+  /// Focused field: 0 range, 1 rule, 2 value, 3 second value (hidden fields are skipped).
+  pub field: usize,
+  /// Index of the rule being edited; `None` adds a new rule (at the top).
+  pub index: Option<usize>,
+  /// Opened from the rules manager: return there when closed.
+  pub from_manager: bool,
+}
+
+impl RuleDialog {
+  pub fn new(range: String) -> Self {
+    Self {
+      range,
+      kind: RuleKind::Greater,
+      values: Default::default(),
+      format: Format::default(),
+      field: 1,
+      index: None,
+      from_manager: false,
+    }
+  }
+
+  pub fn edit(c: &CondFormat, index: usize) -> Self {
+    Self {
+      range: format!("{}:{}", c.lo, c.hi),
+      kind: c.kind,
+      values: c.values.clone(),
+      format: c.format,
+      field: 1,
+      index: Some(index),
+      from_manager: true,
+    }
+  }
+
+  /// Number of fields shown for the current rule kind.
+  pub fn fields(&self) -> usize {
+    2 + self.kind.values()
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    let n = self.fields() as isize;
+    self.field = (self.field as isize + step).rem_euclid(n) as usize;
+  }
+
+  /// Left/right/space on the rule field: the next or previous rule kind.
+  pub fn change(&mut self, step: isize) {
+    if self.field == 1 {
+      self.kind = cycle(&RuleKind::ALL, self.kind, step);
+      self.field = self.field.min(self.fields() - 1);
+    }
+  }
+
+  fn text(&mut self) -> Option<&mut String> {
+    match self.field {
+      0 => Some(&mut self.range),
+      2 => Some(&mut self.values[0]),
+      3 => Some(&mut self.values[1]),
+      _ => None,
+    }
+  }
+
+  /// A typed character goes into the focused text field; space on the rule field changes it.
+  pub fn type_char(&mut self, c: char) {
+    match self.text() {
+      Some(t) => t.push(c),
+      None if c == ' ' => self.change(1),
+      None => {}
+    }
+  }
+
+  /// Backspace/Delete: remove the last character of the focused text field.
+  pub fn delete(&mut self) {
+    if let Some(t) = self.text() {
+      t.pop();
+    }
+  }
+
+  /// The rule (with `format`), or a message what is missing.
+  pub fn rule(&self, format: Format) -> Result<CondFormat, String> {
+    let (lo, hi) = parse_range(self.range.trim().to_ascii_uppercase().as_str())
+      .ok_or_else(|| format!("Invalid range: {}", self.range))?;
+    let n = self.kind.values();
+    let mut values = self.values.clone();
+    for (i, v) in values.iter_mut().enumerate() {
+      if i >= n {
+        v.clear();
+      } else if v.trim().is_empty() {
+        return Err("Enter a value".into());
+      }
+    }
+    let rule = CondFormat::new(lo, hi, self.kind, values, format);
+    for i in 0..n {
+      if let Some(Err(())) = rule.expr(i) {
+        return Err(format!("Formula error in: {}", rule.values[i]));
+      }
+    }
+    Ok(rule)
+  }
 }
 
 /// One sort key: a column and its direction.

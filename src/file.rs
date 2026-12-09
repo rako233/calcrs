@@ -10,6 +10,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::address::{CellAddr, col_from_letters, col_to_letters};
+use crate::conditional::{CondFormat, RuleKind};
 use crate::format::{
   Align, Color, Format, MAX_DECIMALS, NumberKind, NumberSettings, RangeFormat, display_value,
 };
@@ -147,6 +148,19 @@ fn style_ref(styles: &mut BTreeMap<String, StyleData>, f: &Format) -> String {
   name
 }
 
+/// A conditional format rule.
+#[derive(Serialize, Deserialize)]
+struct CondData {
+  range: String,
+  /// `greater_than`, `between`, `text_contains`, `even_rows`, `formula`, ...
+  rule: String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  value: String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  value2: String,
+  style: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct RangeData {
   /// `A1:C10` (or a single cell `B2`).
@@ -163,6 +177,9 @@ struct SheetData {
   /// Range formats in priority order (later wins).
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   ranges: Vec<RangeData>,
+  /// Conditional formats in priority order (first wins).
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  conditional: Vec<CondData>,
   /// Column letters -> width; only columns that differ from the default.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   column_widths: Option<ColumnWidths>,
@@ -306,6 +323,20 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
         ranges,
         column_widths: (!widths.is_empty()).then_some(ColumnWidths(widths)),
         freeze: (s.freeze != CellAddr::default()).then(|| s.freeze.to_string()),
+        conditional: s
+          .conditional
+          .iter()
+          .map(|c| {
+            let [value, value2] = c.values.clone();
+            CondData {
+              range: format!("{}:{}", c.lo, c.hi),
+              rule: c.kind.name().to_string(),
+              value,
+              value2,
+              style: style_ref(&mut styles, &c.format),
+            }
+          })
+          .collect(),
         cells: Cells(cells.into_iter().collect()),
       }
     })
@@ -368,6 +399,16 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       })?;
       ranges.push(RangeFormat::new(a, b, f));
     }
+    let mut conditional = Vec::new();
+    for c in &s.conditional {
+      let what = || format!("conditional format {} in sheet '{sheet_name}'", c.range);
+      let (a, b) = parse_range(&c.range).with_context(|| format!("{}: invalid range", what()))?;
+      let kind = RuleKind::parse(&c.rule)
+        .with_context(|| format!("{}: unknown rule '{}'", what(), c.rule))?;
+      let f = lookup(&c.style, &what)?;
+      let values = [c.value.clone(), c.value2.clone()];
+      conditional.push(CondFormat::new(a, b, kind, values, f));
+    }
     let freeze = match &s.freeze {
       Some(f) => CellAddr::parse(&f.to_ascii_uppercase())
         .with_context(|| format!("sheet '{sheet_name}': invalid freeze cell '{f}'"))?,
@@ -391,6 +432,7 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       ranges,
       format,
       freeze,
+      conditional,
       col_widths: s
         .column_widths
         .map(|w| {
@@ -406,7 +448,7 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
 }
 
 /// `A1:C10` or a single cell `B2`.
-fn parse_range(s: &str) -> Option<(CellAddr, CellAddr)> {
+pub fn parse_range(s: &str) -> Option<(CellAddr, CellAddr)> {
   match s.split_once(':') {
     Some((a, b)) => Some((CellAddr::parse(a.trim())?, CellAddr::parse(b.trim())?)),
     None => {
@@ -453,7 +495,7 @@ pub fn to_csv(wb: &Workbook, index: usize) -> String {
       }
       let a = CellAddr::new(col, row);
       let v = wb.value(index, a);
-      let field = match (v, wb.effective_format(index, a).number) {
+      let field = match (v, wb.display_format(index, a).number) {
         (
           Value::Number(_),
           Some(k @ (NumberKind::Date | NumberKind::Time | NumberKind::DateTime)),
@@ -689,6 +731,47 @@ mod tests {
        \" x\",0.125,TRUE,\n"
     );
     assert_eq!(to_csv(&Workbook::new(), 0), "");
+  }
+
+  #[test]
+  fn conditional_roundtrip() {
+    let mut wb = Workbook::new();
+    let bold = Format {
+      bold: Some(true),
+      ..Default::default()
+    };
+    wb.sheets[0].conditional = vec![
+      CondFormat::new(
+        a("A2"),
+        a("D9"),
+        RuleKind::EvenRows,
+        Default::default(),
+        bold,
+      ),
+      CondFormat::new(
+        a("B2"),
+        a("B9"),
+        RuleKind::Between,
+        ["1".into(), "=$F$1".into()],
+        bold,
+      ),
+    ];
+    let yaml = to_yaml(&wb).unwrap();
+    assert!(
+      yaml.contains("  conditional:\n  - range: A2:D9\n    rule: even_rows\n    style: bold\n"),
+      "{yaml}"
+    );
+    assert!(yaml.contains("value: '1'\n    value2: =$F$1\n"), "{yaml}");
+    let wb2 = from_yaml(&yaml).unwrap();
+    assert_eq!(wb2.sheets[0].conditional, wb.sheets[0].conditional);
+    let bad = yaml.replace("rule: even_rows", "rule: sometimes");
+    let Err(e) = from_yaml(&bad) else {
+      panic!("accepted")
+    };
+    assert!(
+      format!("{e:#}").contains("unknown rule 'sometimes'"),
+      "{e:#}"
+    );
   }
 
   #[test]

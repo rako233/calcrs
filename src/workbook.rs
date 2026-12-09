@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::address::CellAddr;
+use crate::conditional::{CondFormat, RuleKind};
 use crate::format::{Format, NumberKind, RangeFormat};
 use crate::formula::{
   self, Axis, Ctx, Expr, Lookup, ParseError, Shift, VOLATILE, adjust_references,
 };
-use crate::value::{ErrorKind, Value};
+use crate::value::{self, ErrorKind, Value};
 
 /// Stable sheet identity; survives renames and reordering.
 pub type SheetId = u32;
@@ -59,6 +60,8 @@ pub struct Sheet {
   /// Frozen panes: the first cell that scrolls; rows above and columns left of it stay in
   /// place. `A1` = nothing frozen.
   pub freeze: CellAddr,
+  /// Conditional formats in priority order (first wins).
+  pub conditional: Vec<CondFormat>,
 }
 
 /// How deep number kinds are inferred through chains of formulas.
@@ -79,6 +82,7 @@ pub struct SheetData {
   pub format: Format,
   pub col_widths: BTreeMap<u32, u16>,
   pub freeze: CellAddr,
+  pub conditional: Vec<CondFormat>,
 }
 
 impl SheetData {
@@ -127,6 +131,19 @@ impl SheetData {
       freeze: shift
         .axis
         .with(self.freeze, shift.count(shift.axis.get(self.freeze))),
+      conditional: self
+        .conditional
+        .iter()
+        .filter_map(|c| {
+          let (lo, hi) = shift.rect(c.lo, c.hi)?;
+          let values = c.values.clone().map(|v| match v.strip_prefix('=') {
+            Some(f) => format!("={}", adjust_references(f, own, shift)),
+            None if c.kind == RuleKind::Formula => adjust_references(&v, own, shift),
+            None => v,
+          });
+          Some(c.with_rect(lo, hi).with_values(values))
+        })
+        .collect(),
       format: self.format,
       col_widths,
     }
@@ -182,6 +199,7 @@ impl Workbook {
         format: data.format,
         col_widths: data.col_widths,
         freeze: data.freeze,
+        conditional: data.conditional,
       });
     }
     wb.rebuild();
@@ -210,6 +228,7 @@ impl Workbook {
         format: Format::default(),
         col_widths: BTreeMap::new(),
         freeze: CellAddr::default(),
+        conditional: Vec::new(),
       },
     );
     // References to this name may have been dangling until now.
@@ -241,6 +260,7 @@ impl Workbook {
       format: s.format,
       col_widths: s.col_widths.clone(),
       freeze: s.freeze,
+      conditional: s.conditional.clone(),
     }
   }
 
@@ -264,6 +284,7 @@ impl Workbook {
         format: data.format,
         col_widths: data.col_widths.clone(),
         freeze: data.freeze,
+        conditional: data.conditional.clone(),
       },
     );
     self.rebuild();
@@ -302,6 +323,7 @@ impl Workbook {
     s.format = data.format;
     s.col_widths = data.col_widths.clone();
     s.freeze = data.freeze;
+    s.conditional = data.conditional.clone();
     self.rebuild();
   }
 
@@ -369,6 +391,90 @@ impl Workbook {
   /// number format gets the one inferred from its inputs (`=A1+30` of a date is a date).
   pub fn effective_format(&self, sheet: usize, addr: CellAddr) -> Format {
     self.format_at_depth(sheet, addr, INFER_DEPTH)
+  }
+
+  /// Format a cell is shown with: the formats of the conditional rules that hold for it
+  /// (first rule wins per attribute) over the effective format. Not used for copying.
+  pub fn display_format(&self, sheet: usize, addr: CellAddr) -> Format {
+    let base = self.effective_format(sheet, addr);
+    self.sheets[sheet]
+      .conditional
+      .iter()
+      .filter(|c| c.contains(addr) && self.rule_holds(sheet, c, addr))
+      .fold(Format::default(), |acc, c| acc.or(&c.format))
+      .or(&base)
+  }
+
+  /// Replace a sheet's conditional formats and return the previous list.
+  pub fn set_conditional(&mut self, sheet: usize, rules: Vec<CondFormat>) -> Vec<CondFormat> {
+    std::mem::replace(&mut self.sheets[sheet].conditional, rules)
+  }
+
+  /// Whether a rule holds for `addr` (inside its range). Value and text rules never match
+  /// empty cells or errors; a value that cannot be evaluated never matches.
+  pub fn rule_holds(&self, sheet: usize, c: &CondFormat, addr: CellAddr) -> bool {
+    let (dc, dr) = (addr.col - c.lo.col, addr.row - c.lo.row);
+    let v = self.value(sheet, addr);
+    // A rule value: `=formula` evaluated for this cell, otherwise a literal.
+    let operand = |i: usize| -> Option<Value> {
+      match c.expr(i) {
+        Some(Ok(e)) => {
+          let ctx = Ctx {
+            book: self,
+            sheet: self.sheets[sheet].id,
+            cell: addr,
+            offset: (dc as i64, dr as i64),
+          };
+          match ctx.eval(e) {
+            Value::Error(_) => None,
+            v => Some(v),
+          }
+        }
+        Some(Err(())) => None,
+        None => Some(Value::from_literal(&c.values[i])),
+      }
+    };
+    let cmp = |i: usize| -> Option<std::cmp::Ordering> {
+      if matches!(v, Value::Empty | Value::Error(_)) {
+        return None;
+      }
+      value::compare(v, &operand(i)?).ok()
+    };
+    let text = || match v {
+      Value::Empty | Value::Error(_) => None,
+      v => Some(v.display().to_lowercase()),
+    };
+    let needle = || c.values[0].to_lowercase();
+    use RuleKind::*;
+    match c.kind {
+      Greater => cmp(0).is_some_and(|o| o.is_gt()),
+      Less => cmp(0).is_some_and(|o| o.is_lt()),
+      GreaterEq => cmp(0).is_some_and(|o| o.is_ge()),
+      LessEq => cmp(0).is_some_and(|o| o.is_le()),
+      Equal => cmp(0).is_some_and(|o| o.is_eq()),
+      NotEqual => cmp(0).is_some_and(|o| o.is_ne()),
+      Between | NotBetween => {
+        let (Some(a), Some(b)) = (cmp(0), cmp(1)) else {
+          return false;
+        };
+        // Between the two values in either order.
+        let inside = (a.is_ge() && b.is_le()) || (a.is_le() && b.is_ge());
+        inside == (c.kind == Between)
+      }
+      Contains => text().is_some_and(|t| t.contains(&needle())),
+      NotContains => text().is_some_and(|t| !t.contains(&needle())),
+      BeginsWith => text().is_some_and(|t| t.starts_with(&needle())),
+      EndsWith => text().is_some_and(|t| t.ends_with(&needle())),
+      Blank => matches!(v, Value::Empty),
+      NotBlank => !matches!(v, Value::Empty),
+      Error => matches!(v, Value::Error(_)),
+      NoError => !matches!(v, Value::Error(_)),
+      OddRows => dr % 2 == 0,
+      EvenRows => dr % 2 == 1,
+      OddColumns => dc % 2 == 0,
+      EvenColumns => dc % 2 == 1,
+      Formula => matches!(operand(0), Some(r) if r.as_bool().unwrap_or(false)),
+    }
   }
 
   fn format_at_depth(&self, sheet: usize, addr: CellAddr, depth: u8) -> Format {
@@ -621,6 +727,8 @@ impl Workbook {
       Some(Ok(e)) => Ctx {
         book: self,
         sheet: key.0,
+        cell: key.1,
+        offset: (0, 0),
       }
       .eval(e),
       Some(Err(_)) => Value::Error(ErrorKind::Parse),
@@ -1029,6 +1137,127 @@ mod tests {
     wb.set_format(0, a("B1"), general);
     assert_eq!(kind(&wb, "B1"), Some(General));
     assert_eq!(kind(&wb, "C1"), None);
+  }
+
+  fn rule(range: &str, kind: RuleKind, v: &str, w: &str, f: Format) -> CondFormat {
+    let (lo, hi) = range.split_once(':').unwrap();
+    CondFormat::new(a(lo), a(hi), kind, [v.into(), w.into()], f)
+  }
+
+  #[test]
+  fn conditional_rules() {
+    let wb = book(&[
+      ("A1", "5"),
+      ("A2", "15"),
+      ("A3", "apple pie"),
+      ("A4", ""),
+      ("A5", "=1/0"),
+      ("A6", "10"),
+      ("B1", "10"),
+      ("B2", "10"),
+      ("F1", "12"),
+    ]);
+    let holds = |r: &CondFormat, c: &str| wb.rule_holds(0, r, a(c));
+    let f = Format::default();
+    use RuleKind::*;
+    let gt = rule("A1:A6", Greater, "10", "", f);
+    assert!(!holds(&gt, "A1") && holds(&gt, "A2") && !holds(&gt, "A6"));
+    assert!(!holds(&gt, "A4"), "empty never matches a value rule");
+    assert!(!holds(&gt, "A5"), "errors neither");
+    assert!(holds(&gt, "A3"), "text > number like Excel's comparison");
+    let ge = rule("A1:A6", GreaterEq, "10", "", f);
+    assert!(holds(&ge, "A6"));
+    let between = rule("A1:A6", Between, "20", "5", f);
+    assert!(holds(&between, "A1") && holds(&between, "A2") && holds(&between, "A6"));
+    let not_between = rule("A1:A6", NotBetween, "6", "14", f);
+    assert!(holds(&not_between, "A1") && !holds(&not_between, "A6"));
+    // Absolute and relative references in values: A1 vs B1, A2 vs B2, ...; $F$1 fixed.
+    let vs_b = rule("A1:A6", Greater, "=B1", "", f);
+    assert!(!holds(&vs_b, "A1") && holds(&vs_b, "A2"));
+    let vs_f = rule("A1:A6", Greater, "=$F$1", "", f);
+    assert!(holds(&vs_f, "A2") && !holds(&vs_f, "A6"));
+    let contains = rule("A1:A6", Contains, "PIE", "", f);
+    assert!(holds(&contains, "A3") && !holds(&contains, "A1"));
+    assert!(holds(&rule("A1:A6", BeginsWith, "app", "", f), "A3"));
+    assert!(
+      holds(&rule("A1:A6", EndsWith, "5", "", f), "A2"),
+      "numbers as text"
+    );
+    assert!(holds(&rule("A1:A6", NotContains, "x", "", f), "A3"));
+    assert!(holds(&rule("A1:A6", Blank, "", "", f), "A4"));
+    assert!(holds(&rule("A1:A6", NotBlank, "", "", f), "A1"));
+    assert!(holds(&rule("A1:A6", Error, "", "", f), "A5"));
+    assert!(!holds(&rule("A1:A6", NoError, "", "", f), "A5"));
+    // Banding counts from the range's first row/column.
+    let odd = rule("A2:C9", OddRows, "", "", f);
+    assert!(holds(&odd, "B2") && !holds(&odd, "B3") && holds(&odd, "B4"));
+    let even_cols = rule("A2:C9", EvenColumns, "", "", f);
+    assert!(!holds(&even_cols, "A5") && holds(&even_cols, "B5"));
+    // Formula, relative to the top-left cell, with ROW() of the current cell.
+    let formula = rule("A1:A6", Formula, "=$B1=10", "", f);
+    assert!(holds(&formula, "A1") && holds(&formula, "A2") && !holds(&formula, "A3"));
+    let mod3 = rule("A1:A6", Formula, "MOD(ROW(), 3) = 0", "", f);
+    assert!(holds(&mod3, "A3") && !holds(&mod3, "A4") && holds(&mod3, "A6"));
+    assert!(
+      !holds(&rule("A1:A6", Formula, "=1/0", "", f), "A1"),
+      "error is false"
+    );
+  }
+
+  #[test]
+  fn display_format_layers_rules_over_formats() {
+    let mut wb = book(&[("A1", "1"), ("A2", "2")]);
+    let bold = Format {
+      bold: Some(true),
+      ..Default::default()
+    };
+    let red = Format {
+      fg: Some(crate::format::Color::Ansi(1)),
+      bold: Some(false),
+      ..Default::default()
+    };
+    let blue = Format {
+      fg: Some(crate::format::Color::Ansi(4)),
+      ..Default::default()
+    };
+    wb.set_format(0, a("A1"), bold);
+    wb.sheets[0].conditional = vec![
+      rule("A1:A2", RuleKind::Equal, "1", "", red),
+      rule("A1:A2", RuleKind::NotBlank, "", "", blue),
+    ];
+    let shown = wb.display_format(0, a("A1"));
+    assert_eq!(shown.fg, red.fg, "first matching rule wins");
+    assert_eq!(shown.bold, Some(false), "rules win over the cell format");
+    assert_eq!(wb.display_format(0, a("A2")).fg, blue.fg);
+    assert_eq!(
+      wb.effective_format(0, a("A1")),
+      bold,
+      "effective format has no rules"
+    );
+  }
+
+  #[test]
+  fn conditional_rules_move_with_inserted_rows() {
+    let f = Format::default();
+    let data = SheetData {
+      name: "S".into(),
+      conditional: vec![rule("A2:B5", RuleKind::Formula, "=$A2>B$1", "", f)],
+      ..Default::default()
+    };
+    let shifted = data.shifted(Shift {
+      axis: Axis::Row,
+      at: 0,
+      n: 1,
+    });
+    let c = &shifted.conditional[0];
+    assert_eq!((c.lo, c.hi), (a("A3"), a("B6")));
+    assert_eq!(c.values[0], "=$A3>B$2");
+    let deleted = data.shifted(Shift {
+      axis: Axis::Row,
+      at: 1,
+      n: -4,
+    });
+    assert!(deleted.conditional.is_empty(), "range deleted completely");
   }
 
   #[test]

@@ -43,9 +43,33 @@ pub struct Ctx<'a> {
   pub book: &'a dyn Lookup,
   /// The sheet the formula lives on; references without sheet name point here.
   pub sheet: SheetId,
+  /// The cell being computed (`ROW()`, `COLUMN()`).
+  pub cell: CellAddr,
+  /// Added to the relative parts of references: a conditional format rule's formula is
+  /// written for the top-left cell of its range and evaluated for every cell of it.
+  pub offset: (i64, i64),
 }
 
 impl Ctx<'_> {
+  /// The cell a reference points to (relative parts moved by `offset`); `None` off the sheet.
+  pub fn at(&self, r: &CellRef) -> Option<CellAddr> {
+    let (dc, dr) = self.offset;
+    let col = if r.col_abs {
+      r.addr.col as i64
+    } else {
+      r.addr.col as i64 + dc
+    };
+    let row = if r.row_abs {
+      r.addr.row as i64
+    } else {
+      r.addr.row as i64 + dr
+    };
+    Some(CellAddr::new(
+      u32::try_from(col).ok()?,
+      u32::try_from(row).ok()?,
+    ))
+  }
+
   pub fn eval(&self, e: &Expr) -> Value {
     match e {
       Expr::Number(n) => Value::number(*n),
@@ -53,9 +77,9 @@ impl Ctx<'_> {
       Expr::Bool(b) => Value::Bool(*b),
       Expr::Name(_) => Value::Error(ErrorKind::Name),
       Expr::RefError => Value::Error(ErrorKind::Ref),
-      Expr::Ref { sheet, cell } => match self.resolve(sheet) {
-        Some(id) => self.book.value(id, cell.addr),
-        None => Value::Error(ErrorKind::Ref),
+      Expr::Ref { sheet, cell } => match (self.resolve(sheet), self.at(cell)) {
+        (Some(id), Some(a)) => self.book.value(id, a),
+        _ => Value::Error(ErrorKind::Ref),
       },
       // A range where a single value is expected.
       Expr::Range { .. } => Value::Error(ErrorKind::Value),
@@ -87,7 +111,10 @@ impl Ctx<'_> {
   pub fn grid(&self, e: &Expr) -> Result<Grid, ErrorKind> {
     match e {
       Expr::Range { sheet, start, end } => {
-        let (a, b) = (start.addr, end.addr);
+        let (a, b) = (
+          self.at(start).ok_or(ErrorKind::Ref)?,
+          self.at(end).ok_or(ErrorKind::Ref)?,
+        );
         Ok(Grid {
           rows: (a.row.abs_diff(b.row) + 1) as usize,
           cols: (a.col.abs_diff(b.col) + 1) as usize,
@@ -116,7 +143,10 @@ impl Ctx<'_> {
     end: &CellRef,
   ) -> Result<Vec<Value>, ErrorKind> {
     let id = self.resolve(sheet).ok_or(ErrorKind::Ref)?;
-    let (a, b) = (start.addr, end.addr);
+    let (a, b) = (
+      self.at(start).ok_or(ErrorKind::Ref)?,
+      self.at(end).ok_or(ErrorKind::Ref)?,
+    );
     let mut out = Vec::new();
     for row in a.row.min(b.row)..=a.row.max(b.row) {
       for col in a.col.min(b.col)..=a.col.max(b.col) {
