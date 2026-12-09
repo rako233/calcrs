@@ -62,6 +62,10 @@ From top to bottom:
   (`config::BUNDLED_THEMES`). At every start the ones missing in the config dir's `themes/`
   are written (best effort; existing files are never overwritten, so edits survive and new
   versions add new themes). A test loads each, so they must stay valid.
+- `doc/`: user documentation in Markdown (`doc/README.md` is the index; one file per topic:
+  getting started, editing, formulas, functions, formatting, conditional formatting, data
+  and files, settings, key reference). Added 2026-12-09. Keep it in sync with the code: a
+  change to keys, menus, functions, dialogs or file format updates the matching page.
 - `dev-config/`: config dir of debug builds (generated, gitignored).
   - `app`: UI state, modes, input; `ui`: rendering
 - Check before committing: `cargo fmt`, `cargo clippy`, `cargo test`.
