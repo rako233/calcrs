@@ -1,6 +1,6 @@
 //! Workbook model: sheets, cells, dependency graph and recalculation.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::address::CellAddr;
 use crate::format::{Format, RangeFormat};
@@ -52,7 +52,14 @@ pub struct Sheet {
   pub ranges: Vec<RangeFormat>,
   /// Sheet-level format.
   pub format: Format,
+  /// Column widths in screen columns; columns not listed have `DEFAULT_COL_WIDTH`.
+  pub col_widths: BTreeMap<u32, u16>,
 }
+
+/// Width of a column without explicit width (including the 1 character gap to the next one).
+pub const DEFAULT_COL_WIDTH: u16 = 10;
+pub const MIN_COL_WIDTH: u16 = 2;
+pub const MAX_COL_WIDTH: u16 = 200;
 
 /// Sheet content without identity: loading files, and restoring a deleted sheet on undo.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -62,6 +69,7 @@ pub struct SheetData {
   pub formats: Vec<(CellAddr, Format)>,
   pub ranges: Vec<RangeFormat>,
   pub format: Format,
+  pub col_widths: BTreeMap<u32, u16>,
 }
 
 pub struct Workbook {
@@ -111,6 +119,7 @@ impl Workbook {
         formats,
         ranges: data.ranges,
         format: data.format,
+        col_widths: data.col_widths,
       });
     }
     wb.rebuild();
@@ -137,6 +146,7 @@ impl Workbook {
         formats: HashMap::new(),
         ranges: Vec::new(),
         format: Format::default(),
+        col_widths: BTreeMap::new(),
       },
     );
     // References to this name may have been dangling until now.
@@ -166,6 +176,7 @@ impl Workbook {
       formats,
       ranges: s.ranges.clone(),
       format: s.format,
+      col_widths: s.col_widths.clone(),
     }
   }
 
@@ -187,9 +198,29 @@ impl Workbook {
         formats: data.formats.iter().copied().collect(),
         ranges: data.ranges.clone(),
         format: data.format,
+        col_widths: data.col_widths.clone(),
       },
     );
     self.rebuild();
+  }
+
+  pub fn col_width(&self, sheet: usize, col: u32) -> u16 {
+    self.sheets[sheet]
+      .col_widths
+      .get(&col)
+      .copied()
+      .unwrap_or(DEFAULT_COL_WIDTH)
+  }
+
+  /// Set a column's width (`None` = default) and return the previous explicit width.
+  pub fn set_col_width(&mut self, sheet: usize, col: u32, width: Option<u16>) -> Option<u16> {
+    let widths = &mut self.sheets[sheet].col_widths;
+    match width {
+      Some(w) if w != DEFAULT_COL_WIDTH => {
+        widths.insert(col, w.clamp(MIN_COL_WIDTH, MAX_COL_WIDTH))
+      }
+      _ => widths.remove(&col),
+    }
   }
 
   /// Rename a sheet; references by name are resolved again.

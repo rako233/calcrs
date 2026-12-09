@@ -9,13 +9,13 @@ use crate::address::CellAddr;
 use crate::config::Settings;
 use crate::dialog::{FormatDialog, Level, Outcome};
 use crate::file;
-use crate::format::{Format, NumberSettings, RangeFormat};
+use crate::format::{Format, NumberSettings, RangeFormat, display_value};
 use crate::formula::{remove_sheet_references, rename_sheet_references, shift_references};
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
 use crate::theme::Styles;
-use crate::workbook::{SheetId, Workbook};
+use crate::workbook::{MAX_COL_WIDTH, MIN_COL_WIDTH, SheetId, Workbook};
 
 pub const FILE_EXT: &str = ".sheet.yaml";
 
@@ -780,6 +780,11 @@ impl App {
       // Removes cell-level formats only; range and sheet formats stay.
       Action::ClearFormat => self.change_format(|_, _| Format::default()),
       Action::FormatDialog => self.open_format_dialog(),
+      Action::WidenColumn => self.change_col_widths(|app, col| Some(app.col_width(col) + 1)),
+      Action::NarrowColumn => {
+        self.change_col_widths(|app, col| Some(app.col_width(col).saturating_sub(1)))
+      }
+      Action::FitColumn => self.change_col_widths(|app, col| app.fitting_width(col)),
       Action::RangeManager => self.mode = Mode::Ranges { item: 0 },
       // Actions of other modes cannot be bound in navigate mode (rejected by the keymap).
       _ => {}
@@ -1088,6 +1093,50 @@ impl App {
     self.switch_sheet(index);
     let op = Op::AddSheet { id, index, name };
     self.history.record(vec![op], self.location());
+  }
+
+  fn col_width(&self, col: u32) -> u16 {
+    self.book.col_width(self.active_sheet, col)
+  }
+
+  /// Width that fits the widest displayed value of a column (plus the gap); `None` (default
+  /// width) for an empty column.
+  fn fitting_width(&self, col: u32) -> Option<u16> {
+    let sheet = self.active_sheet;
+    self.book.sheets[sheet]
+      .cells
+      .iter()
+      .filter(|(a, _)| a.col == col)
+      .map(|(a, c)| {
+        let f = self.book.effective_format(sheet, *a);
+        display_value(&c.value, &f, &self.numbers).chars().count() as u16 + 1
+      })
+      .max()
+      .map(|w| w.clamp(MIN_COL_WIDTH, MAX_COL_WIDTH))
+  }
+
+  /// Set the width of every selected column as one undo step.
+  fn change_col_widths(&mut self, width: impl Fn(&App, u32) -> Option<u16>) {
+    let loc = self.location();
+    let (lo, hi) = self.selection();
+    let mut ops = Vec::new();
+    for col in lo.col..=hi.col {
+      let new = width(self, col).map(|w| w.clamp(MIN_COL_WIDTH, MAX_COL_WIDTH));
+      let old = self.book.set_col_width(self.active_sheet, col, new);
+      let new = self.book.sheets[self.active_sheet]
+        .col_widths
+        .get(&col)
+        .copied();
+      if old != new {
+        ops.push(Op::SetColWidth {
+          sheet: loc.sheet,
+          col,
+          old,
+          new,
+        });
+      }
+    }
+    self.history.record(ops, loc);
   }
 
   /// Rewrite every formula of the workbook with `f` (formula source without `=`); returns the
@@ -1563,6 +1612,30 @@ mod tests {
     press(&mut app, "ctrl+z");
     assert_eq!(app.book.sheets[1].name, "Sheet2");
     assert_eq!(app.active_sheet, 1);
+  }
+
+  #[test]
+  fn column_widths() {
+    let mut app = app();
+    press(&mut app, "shift+right ctrl+space c l ctrl+space c l");
+    assert_eq!(
+      (app.col_width(0), app.col_width(1), app.col_width(2)),
+      (12, 12, 10)
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.col_width(1), 11, "each command is one undo step");
+    press(&mut app, "esc ctrl+home");
+    type_str(&mut app, "A rather long text");
+    type_str(&mut app, "=1/3");
+    press(&mut app, "up up ctrl+space c f");
+    assert_eq!(app.col_width(0), 19, "text length + gap");
+    press(&mut app, "right ctrl+space c f");
+    assert_eq!(app.col_width(1), 10, "empty column back to default");
+    assert!(!app.book.sheets[0].col_widths.contains_key(&1));
+    for _ in 0..20 {
+      press(&mut app, "ctrl+space c h");
+    }
+    assert_eq!(app.col_width(1), MIN_COL_WIDTH);
   }
 
   #[test]

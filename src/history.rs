@@ -30,6 +30,13 @@ pub enum Op {
     old: Format,
     new: Format,
   },
+  /// Column width; `None` = default width.
+  SetColWidth {
+    sheet: SheetId,
+    col: u32,
+    old: Option<u16>,
+    new: Option<u16>,
+  },
   AddSheet {
     id: SheetId,
     index: usize,
@@ -64,6 +71,9 @@ impl Op {
       } => set_format(wb, *sheet, *addr, *new),
       Op::SetRanges { sheet, new, .. } => set_ranges(wb, *sheet, new),
       Op::SetSheetFormat { sheet, new, .. } => set_sheet_format(wb, *sheet, *new),
+      Op::SetColWidth {
+        sheet, col, new, ..
+      } => col_width(wb, *sheet, *col, *new),
       Op::AddSheet { id, index, name } => wb.insert_sheet(*index, *id, name),
       Op::RemoveSheet { id, .. } => {
         wb.remove_sheet(*id);
@@ -83,6 +93,9 @@ impl Op {
       } => set_format(wb, *sheet, *addr, *old),
       Op::SetRanges { sheet, old, .. } => set_ranges(wb, *sheet, old),
       Op::SetSheetFormat { sheet, old, .. } => set_sheet_format(wb, *sheet, *old),
+      Op::SetColWidth {
+        sheet, col, old, ..
+      } => col_width(wb, *sheet, *col, *old),
       Op::AddSheet { id, .. } => {
         wb.remove_sheet(*id);
       }
@@ -114,6 +127,12 @@ fn set_ranges(wb: &mut Workbook, id: SheetId, ranges: &[RangeFormat]) {
 fn set_sheet_format(wb: &mut Workbook, id: SheetId, f: Format) {
   if let Some(i) = wb.index_of(id) {
     wb.set_sheet_format(i, f);
+  }
+}
+
+fn col_width(wb: &mut Workbook, id: SheetId, col: u32, w: Option<u16>) {
+  if let Some(i) = wb.index_of(id) {
+    wb.set_col_width(i, col, w);
   }
 }
 

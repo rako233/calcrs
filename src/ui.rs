@@ -13,14 +13,13 @@ use crate::{
   app::{App, Mode},
   dialog::{CUSTOM, Field, Level},
   file::style_name,
-  format::{ANSI_NAMES, Align, Color as FmtColor, Format, NumberSettings},
+  format::{ANSI_NAMES, Align, Color as FmtColor, Format, NumberSettings, display_value},
   keymap::{Action, KeyMode},
   menu::{MENUS, SEPARATOR, plain_label, split_label},
   theme::Styles,
   value::Value,
 };
 
-const COL_WIDTH: u16 = 10;
 const ROW_HDR_WIDTH: u16 = 5;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -454,22 +453,47 @@ fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
-  let visible_cols = ((area.width.saturating_sub(ROW_HDR_WIDTH)) / COL_WIDTH).max(1) as u32;
+  let avail = area.width.saturating_sub(ROW_HDR_WIDTH);
   let visible_rows = area.height.saturating_sub(1).max(1) as u32;
   app.page_rows = visible_rows;
+  let sheet = app.active_sheet;
+  let width = |app: &App, col: u32| app.book.col_width(sheet, col);
 
-  // Keep the cursor visible.
-  let (c, s) = (app.cursor, &mut app.scroll);
-  if c.col < s.col {
-    s.col = c.col;
-  } else if c.col >= s.col + visible_cols {
-    s.col = c.col + 1 - visible_cols;
+  // Keep the cursor visible: scroll left to it, or right until it fits.
+  let c = app.cursor;
+  if c.col < app.scroll.col {
+    app.scroll.col = c.col;
   }
+  while app.scroll.col < c.col
+    && (app.scroll.col..=c.col)
+      .map(|col| width(app, col))
+      .sum::<u16>()
+      > avail
+  {
+    app.scroll.col += 1;
+  }
+  let s = &mut app.scroll;
   if c.row < s.row {
     s.row = c.row;
   } else if c.row >= s.row + visible_rows {
     s.row = c.row + 1 - visible_rows;
   }
+
+  // Columns that fit completely (at least one, cut off if it is wider than the screen).
+  let mut cols: Vec<(u32, u16)> = Vec::new();
+  let mut used = 0;
+  for col in app.scroll.col.. {
+    let w = width(app, col);
+    if used + w > avail {
+      if cols.is_empty() {
+        cols.push((col, avail));
+      }
+      break;
+    }
+    cols.push((col, w));
+    used += w;
+  }
+  let rest = " ".repeat(avail.saturating_sub(used) as usize);
 
   let st = &app.styles;
   let hdr = |active: bool| if active { st.header_active } else { st.header };
@@ -477,13 +501,14 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
   let mut lines = Vec::with_capacity(visible_rows as usize + 1);
 
   let mut header = vec![Span::styled(" ".repeat(ROW_HDR_WIDTH as usize), st.header)];
-  for col in app.scroll.col..app.scroll.col + visible_cols {
-    let label = format!("{:^w$}", col_to_letters(col), w = COL_WIDTH as usize);
+  for &(col, w) in &cols {
+    let label = format!("{:^w$}", col_to_letters(col), w = w as usize);
     header.push(Span::styled(
       label,
       hdr((sel_lo.col..=sel_hi.col).contains(&col)),
     ));
   }
+  header.push(Span::styled(rest.clone(), st.header));
   lines.push(Line::from(header));
 
   for row in app.scroll.row..app.scroll.row + visible_rows {
@@ -491,10 +516,10 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
       format!("{:>4} ", row + 1),
       hdr((sel_lo.row..=sel_hi.row).contains(&row)),
     )];
-    for col in app.scroll.col..app.scroll.col + visible_cols {
+    for &(col, w) in &cols {
       let addr = CellAddr::new(col, row);
-      let value = app.book.value(app.active_sheet, addr);
-      let fmt = app.book.effective_format(app.active_sheet, addr);
+      let value = app.book.value(sheet, addr);
+      let fmt = app.book.effective_format(sheet, addr);
       let mut style = apply_format(st.cell, &fmt, st);
       if matches!(value, Value::Error(_)) {
         style = style.patch(st.cell_error);
@@ -504,7 +529,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
       } else if app.is_selected(addr) {
         style = style.patch(st.cell_selected);
       }
-      let text = cell_text(value, &fmt, &app.numbers, COL_WIDTH as usize);
+      let text = cell_text(value, &fmt, &app.numbers, w as usize);
       spans.push(Span::styled(text, style));
     }
     lines.push(Line::from(spans));
@@ -603,10 +628,7 @@ fn apply_format(base: Style, f: &Format, st: &Styles) -> Style {
 /// numbers show `###`.
 fn cell_text(v: &Value, f: &Format, numbers: &NumberSettings, w: usize) -> String {
   let inner = w.saturating_sub(1);
-  let s = match v {
-    Value::Number(n) => numbers.format_number(*n, f.decimals, f.thousands.unwrap_or(false)),
-    v => v.display(),
-  };
+  let s = display_value(v, f, numbers);
   let s = if s.chars().count() > inner {
     if matches!(v, Value::Number(_)) {
       "#".repeat(inner)

@@ -170,16 +170,17 @@ Rules that keep it robust and extendable:
 - Saving writes to a temp file in the same directory and renames it (atomic save, no corrupt file
   on crash).
 
-Example (target format; `column_widths` and `number_format` are not implemented yet). The writer
-currently emits block style, not the flow style `{ value: ... }` shown here; both are valid.
+Example. The writer emits block style, not the flow style `{ value: ... }` shown here; both are
+valid.
 
 ```yaml
 format_version: 1
 styles:
   header: { bold: true, underline: true }
-  money:  { italic: false, number_format: "0.00" }
+  money:  { decimals: 2, thousands: true }
 sheets:
   - name: Budget
+    ranges: [{ range: "A1:B1", style: header }]
     column_widths: { A: 20, B: 12 }
     cells:
       A1: { value: "Item", style: header }
@@ -190,6 +191,9 @@ sheets:
   - name: Notes
     cells: {}
 ```
+
+- `column_widths`: column letters -> width in screen columns (including the 1 character gap),
+  `2..=200`; only columns that differ from the default (10) are written, in column order.
 
 YAML crate: `serde_norway` (maintained drop-in fork of the unmaintained `serde_yaml`).
 
@@ -307,7 +311,7 @@ keymap:
 All actions are named, and menus, key bindings and any later command line call the same action
 layer. Current actions:
 
-- Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `format_dialog`, `range_manager`, `copy`, `cut`, `paste`,
+- Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `format_dialog`, `range_manager`, `widen_column`, `narrow_column`, `fit_column`, `copy`, `cut`, `paste`,
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
@@ -326,12 +330,23 @@ Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f1
 `backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell,
 `shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+c/x/v` copy/cut/paste, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
-format, `f` Format dialog, `r` range manager, `v v` / `v c` / `v f` paste / content only /
+format, `f` Format dialog, `r` range manager, `c l` / `c h` / `c f` column wider / narrower / fit, `v v` / `v c` / `v f` paste / content only /
 format only, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
 `backtab`/`up` previous, `left`/`right` change, `delete`/`backspace` inherit (or remove),
 `shift+up/down` move, `enter` OK, `esc` cancel.
+
+### Column widths
+
+- Each sheet stores widths per column (`Sheet.col_widths`, default 10 including the gap,
+  `2..=200`). The table shows as many whole columns as fit; scrolling keeps the cursor column
+  visible.
+- Commands on every column of the selection, each one undo step (`Op::SetColWidth`):
+  `<leader> c l` wider, `<leader> c h` narrower (by 1), `<leader> c f` fit to the widest
+  displayed value (formatted, plus the gap; an empty column goes back to the default). Format
+  menu: Column wider, Column narrower, Fit column width.
+- Later: text spilling into empty neighbour cells like Excel.
 
 ### Selection
 
@@ -527,7 +542,8 @@ Concept (2026-12-09), implemented.
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Cut, Copy,
   Paste, Paste content only, Paste format only, Edit cell, Clear contents, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
   Next sheet, Previous sheet),
-  **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…), **Data** (Sort ascending, Sort
+  **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
+  Column wider, Column narrower, Fit column width), **Data** (Sort ascending, Sort
   descending). Data items are shown disabled until implemented.
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
   confirmation like `Open`/`Quit` when there are unsaved changes.
