@@ -512,30 +512,129 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
   lines.push(Line::from(header));
 
   for row in app.scroll.row..app.scroll.row + visible_rows {
-    let mut spans = vec![Span::styled(
+    let mut spans: Vec<Span> = vec![Span::styled(
       format!("{:>4} ", row + 1),
       hdr((sel_lo.row..=sel_hi.row).contains(&row)),
     )];
+    let mut cells = Vec::with_capacity(cols.len());
     for &(col, w) in &cols {
       let addr = CellAddr::new(col, row);
       let value = app.book.value(sheet, addr);
       let fmt = app.book.effective_format(sheet, addr);
-      let mut style = apply_format(st.cell, &fmt, st);
+      let mut base = apply_format(st.cell, &fmt, st);
       if matches!(value, Value::Error(_)) {
-        style = style.patch(st.cell_error);
+        base = base.patch(st.cell_error);
       }
-      if addr == app.cursor {
-        style = style.patch(st.cell_cursor);
+      let style = if addr == app.cursor {
+        base.patch(st.cell_cursor)
       } else if app.is_selected(addr) {
-        style = style.patch(st.cell_selected);
-      }
-      let text = cell_text(value, &fmt, &app.numbers, w as usize);
-      spans.push(Span::styled(text, style));
+        base.patch(st.cell_selected)
+      } else {
+        base
+      };
+      // Text wider than its column may spill into empty neighbours.
+      let spill = match value {
+        Value::Text(t) if t.chars().count() >= w as usize => {
+          Some((t.clone(), fmt.align.unwrap_or(Align::General)))
+        }
+        _ => None,
+      };
+      cells.push(RowCell {
+        w: w as usize,
+        text: cell_text(value, &fmt, &app.numbers, w as usize),
+        style,
+        base,
+        highlighted: style != base,
+        empty: app.book.raw(sheet, addr).is_empty(),
+        spill,
+      });
     }
+    // Group characters of equal style into spans.
+    let mut row_spans: Vec<Span> = Vec::new();
+    for (c, style) in layout_row(&cells) {
+      match row_spans.last_mut() {
+        Some(last) if last.style == style => last.content.to_mut().push(c),
+        _ => row_spans.push(Span::styled(c.to_string(), style)),
+      }
+    }
+    spans.extend(row_spans);
+    spans.push(Span::styled(rest.clone(), st.cell));
     lines.push(Line::from(spans));
   }
 
   f.render_widget(Paragraph::new(lines).style(st.cell), area);
+}
+
+/// One table cell of a row, ready for layout.
+struct RowCell {
+  w: usize,
+  /// Own rendered text (exactly `w` chars).
+  text: String,
+  /// Style including cursor/selection highlight.
+  style: Style,
+  /// Style of the cell's format, without highlight.
+  base: Style,
+  highlighted: bool,
+  /// No content: text from a neighbour may spill into it.
+  empty: bool,
+  /// Full text and alignment, if it is text wider than the cell.
+  spill: Option<(String, Align)>,
+}
+
+/// Characters and styles of a row. Text that is too wide spills like common spreadsheets into empty
+/// neighbour cells: to the right for left/general alignment, to the left for right alignment,
+/// to both sides for center. Spilled characters keep the source's style, except on highlighted
+/// neighbours (cursor, selection), which keep their highlight.
+fn layout_row(cells: &[RowCell]) -> Vec<(char, Style)> {
+  let mut buf: Vec<(char, Style)> = Vec::new();
+  let mut owner = Vec::new();
+  let mut start = Vec::with_capacity(cells.len());
+  for (i, c) in cells.iter().enumerate() {
+    start.push(buf.len());
+    buf.extend(c.text.chars().map(|ch| (ch, c.style)));
+    owner.resize(buf.len(), i);
+  }
+  for (i, c) in cells.iter().enumerate() {
+    let Some((text, align)) = &c.spill else {
+      continue;
+    };
+    let (mut first, mut last) = (i, i);
+    let right = matches!(align, Align::General | Align::Left | Align::Center);
+    let left = matches!(align, Align::Right | Align::Center);
+    while right && last + 1 < cells.len() && cells[last + 1].empty {
+      last += 1;
+    }
+    while left && first > 0 && cells[first - 1].empty {
+      first -= 1;
+    }
+    if first == i && last == i {
+      continue;
+    }
+    let from = start[first];
+    let to = start[last] + cells[last].w - 1; // keep the gap after the text
+    let room = to - from;
+    let chars: Vec<char> = text.chars().take(room).collect();
+    let pos = match align {
+      Align::Right => to - chars.len(),
+      Align::Center => from + (room - chars.len()) / 2,
+      _ => from,
+    };
+    for p in from..to {
+      let ch = if (pos..pos + chars.len()).contains(&p) {
+        chars[p - pos]
+      } else {
+        ' '
+      };
+      let o = &cells[owner[p]];
+      let style = if owner[p] == i || o.highlighted {
+        o.style
+      } else {
+        c.base
+      };
+      buf[p] = (ch, style);
+    }
+  }
+  buf
 }
 
 fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
@@ -647,5 +746,58 @@ fn cell_text(v: &Value, f: &Format, numbers: &NumberSettings, w: usize) -> Strin
     Align::Right => format!("{s:>inner$} "),
     Align::Center => format!("{s:^inner$} "),
     _ => format!("{s:<inner$} "),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn cell(text: &str, w: usize, empty: bool, spill: Option<Align>) -> RowCell {
+    let own = if spill.is_some() {
+      text.chars().take(w - 1).collect::<String>()
+    } else {
+      text.to_string()
+    };
+    RowCell {
+      w,
+      text: format!("{own:<w$}", w = w),
+      style: Style::new(),
+      base: Style::new(),
+      highlighted: false,
+      empty,
+      spill: spill.map(|a| (text.to_string(), a)),
+    }
+  }
+
+  fn row(cells: &[RowCell]) -> String {
+    layout_row(cells).into_iter().map(|(c, _)| c).collect()
+  }
+
+  #[test]
+  fn text_spills_into_empty_neighbours() {
+    let long = "a long text here";
+    let r = row(&[
+      cell(long, 5, false, Some(Align::General)),
+      cell("", 5, true, None),
+      cell("", 5, true, None),
+    ]);
+    assert_eq!(r, "a long text he ");
+    let r = row(&[
+      cell(long, 5, false, Some(Align::General)),
+      cell("", 5, true, None),
+      cell("x", 5, false, None),
+    ]);
+    assert_eq!(r, "a long te x    ", "stops at a filled cell");
+    let r = row(&[
+      cell("", 5, true, None),
+      cell("abcdefgh", 5, false, Some(Align::Right)),
+    ]);
+    assert_eq!(r, " abcdefgh ", "right aligned spills left");
+    let r = row(&[
+      cell("abcdefgh", 5, false, Some(Align::General)),
+      cell("y", 5, false, None),
+    ]);
+    assert_eq!(r, "abcd y    ", "no room: truncated in its own cell");
   }
 }
