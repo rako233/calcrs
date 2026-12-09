@@ -2,6 +2,7 @@ mod address;
 mod app;
 mod config;
 mod file;
+mod format;
 mod formula;
 mod history;
 mod keymap;

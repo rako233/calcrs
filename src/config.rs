@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::format::NumberSettings;
 use crate::keymap::{DEFAULT_LEADER, KeyMode, Keymap, KeymapConfig};
 use crate::theme::{Styles, Theme, truecolor_supported};
 
@@ -28,7 +29,25 @@ pub struct Config {
   pub key_timeout_ms: u64,
   /// Key that `<leader>` stands for in key bindings.
   pub leader: String,
+  pub number: NumberConfig,
   pub keymap: KeymapConfig,
+}
+
+/// Decimal and thousands separator for displaying and typing numbers.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NumberConfig {
+  pub decimal_separator: String,
+  pub thousands_separator: String,
+}
+
+impl Default for NumberConfig {
+  fn default() -> Self {
+    Self {
+      decimal_separator: ".".into(),
+      thousands_separator: ",".into(),
+    }
+  }
 }
 
 impl Default for Config {
@@ -38,6 +57,7 @@ impl Default for Config {
       undo_limit: 1000,
       key_timeout_ms: 1000,
       leader: DEFAULT_LEADER.into(),
+      number: NumberConfig::default(),
       keymap: KeymapConfig::default(),
     }
   }
@@ -49,6 +69,7 @@ pub struct Settings {
   pub key_timeout: Duration,
   pub keymap: Keymap,
   pub styles: Styles,
+  pub numbers: NumberSettings,
   /// Notes and problems from loading, shown in the status line at startup.
   pub messages: Vec<String>,
 }
@@ -127,11 +148,20 @@ impl Settings {
         Theme::default()
       }
     };
+    let n = &config.number;
+    let numbers = match NumberSettings::new(&n.decimal_separator, &n.thousands_separator) {
+      Ok(ns) => ns,
+      Err(e) => {
+        messages.push(format!("number: {e}"));
+        NumberSettings::default()
+      }
+    };
     Self {
       undo_limit: config.undo_limit,
       key_timeout: Duration::from_millis(config.key_timeout_ms),
       keymap,
       styles: theme.resolve(truecolor),
+      numbers,
       messages,
     }
   }
@@ -200,6 +230,13 @@ key_timeout_ms: {timeout}
 # pressing it, the status line shows which keys can follow. Must be ctrl/alt or a special key.
 leader: "{leader}"
 
+# Separators for displaying and typing numbers. decimal_separator: "." or ",";
+# thousands_separator: ",", ".", " ", "'" or "" (none). Formulas and saved files always use "."
+# as decimal point, so files are the same on every machine.
+number:
+  decimal_separator: "{dec}"
+  thousands_separator: "{thou}"
+
 # Key bindings per mode (navigate, edit, menu). Entries here are added to the defaults below;
 # map a key to null to remove a default binding.
 #
@@ -221,6 +258,8 @@ leader: "{leader}"
     undo = d.undo_limit,
     timeout = d.key_timeout_ms,
     leader = d.leader,
+    dec = d.number.decimal_separator,
+    thou = d.number.thousands_separator,
   );
   s.push_str("#\n# Default bindings:\n");
   for mode in KeyMode::ALL {
@@ -239,7 +278,11 @@ fn load_theme(dir: Option<&Path>, name: &str) -> Result<Theme, String> {
   }
   let path: Option<PathBuf> = dir.map(|d| d.join("themes").join(format!("{name}.yaml")));
   match path {
-    Some(p) if p.exists() => read_yaml(&p),
+    Some(p) if p.exists() => {
+      let t: Theme = read_yaml(&p)?;
+      t.validate().map_err(|e| format!("{}: {e}", p.display()))?;
+      Ok(t)
+    }
     _ if name == "default" => Ok(Theme::default()),
     _ => Err(format!("theme '{name}' not found")),
   }
@@ -314,6 +357,26 @@ mod tests {
       s.keymap.lookup(KeyMode::Navigate, &seq).exact,
       Some(Action::FirstCell)
     );
+    fs::remove_dir_all(&d).unwrap();
+  }
+
+  #[test]
+  fn number_separators() {
+    let d = temp_dir("num");
+    ensure_default_files(&d).unwrap();
+    let cfg = "number: { decimal_separator: \",\", thousands_separator: \".\" }";
+    fs::write(d.join("config.yaml"), cfg).unwrap();
+    let s = Settings::load_from(Some(&d), false);
+    assert!(s.messages.is_empty(), "{:?}", s.messages);
+    assert_eq!((s.numbers.decimal, s.numbers.thousands), (',', Some('.')));
+    fs::write(
+      d.join("config.yaml"),
+      "number: { decimal_separator: \",\" }",
+    )
+    .unwrap();
+    let s = Settings::load_from(Some(&d), false);
+    assert!(s.messages[0].contains("must differ"), "{:?}", s.messages);
+    assert_eq!(s.numbers, NumberSettings::default());
     fs::remove_dir_all(&d).unwrap();
   }
 

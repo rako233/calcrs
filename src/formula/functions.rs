@@ -193,6 +193,11 @@ fn round(ctx: &Ctx, args: &[Expr]) -> R {
     Some(e) => num(ctx, e)?.trunc() as i32,
     None => 0,
   };
+  if d >= 0 {
+    // Decimal rounding on 15 significant digits, so ROUND(2.675, 2) = 2.68 like common spreadsheets.
+    let s = crate::format::fixed(x, d.min(15) as usize);
+    return Ok(Value::number(s.parse().map_err(|_| ErrorKind::Num)?));
+  }
   let f = 10f64.powi(d);
   Ok(Value::number((x * f).round() / f))
 }

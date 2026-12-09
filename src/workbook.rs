@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::address::CellAddr;
+use crate::format::{Format, RangeFormat};
 use crate::formula::{self, Ctx, Expr, Lookup, ParseError};
 use crate::value::{ErrorKind, Value};
 
@@ -44,30 +45,23 @@ pub struct Sheet {
   pub id: SheetId,
   pub name: String,
   pub cells: HashMap<CellAddr, Cell>,
-  /// Cell formatting, independent of content (a formatted cell may be empty). Cells with the
-  /// default format are not stored.
-  pub formats: HashMap<CellAddr, CellFormat>,
-}
-
-/// Text attributes of a cell.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct CellFormat {
-  pub bold: bool,
-  pub italic: bool,
-  pub underline: bool,
-}
-
-impl CellFormat {
-  pub fn is_default(&self) -> bool {
-    *self == Self::default()
-  }
+  /// Cell-level formats, independent of content (a formatted cell may be empty). Empty formats
+  /// are not stored.
+  pub formats: HashMap<CellAddr, Format>,
+  /// Range-level formats; later entries win where ranges overlap.
+  pub ranges: Vec<RangeFormat>,
+  /// Sheet-level format.
+  pub format: Format,
 }
 
 /// Loaded sheet data for `Workbook::from_sheets`.
+#[derive(Default)]
 pub struct SheetData {
   pub name: String,
   pub cells: Vec<(CellAddr, String)>,
-  pub formats: Vec<(CellAddr, CellFormat)>,
+  pub formats: Vec<(CellAddr, Format)>,
+  pub ranges: Vec<RangeFormat>,
+  pub format: Format,
 }
 
 pub struct Workbook {
@@ -108,13 +102,15 @@ impl Workbook {
       let formats = data
         .formats
         .into_iter()
-        .filter(|(_, f)| !f.is_default())
+        .filter(|(_, f)| !f.is_empty())
         .collect();
       wb.sheets.push(Sheet {
         id,
         name: data.name,
         cells,
         formats,
+        ranges: data.ranges,
+        format: data.format,
       });
     }
     wb.rebuild();
@@ -139,6 +135,8 @@ impl Workbook {
         name: name.to_string(),
         cells: HashMap::new(),
         formats: HashMap::new(),
+        ranges: Vec::new(),
+        format: Format::default(),
       },
     );
     // References to this name may have been dangling until now.
@@ -174,7 +172,8 @@ impl Workbook {
       .map_or("", |c| c.raw.as_str())
   }
 
-  pub fn format(&self, sheet: usize, addr: CellAddr) -> CellFormat {
+  /// Cell-level format (not resolved).
+  pub fn format(&self, sheet: usize, addr: CellAddr) -> Format {
     self.sheets[sheet]
       .formats
       .get(&addr)
@@ -182,10 +181,28 @@ impl Workbook {
       .unwrap_or_default()
   }
 
+  /// What a cell inherits from range and sheet level (later ranges first).
+  pub fn inherited_format(&self, sheet: usize, addr: CellAddr) -> Format {
+    let s = &self.sheets[sheet];
+    s.ranges
+      .iter()
+      .rev()
+      .filter(|r| r.contains(addr))
+      .fold(Format::default(), |acc, r| acc.or(&r.format))
+      .or(&s.format)
+  }
+
+  /// Effective format: cell -> ranges -> sheet, resolved per attribute.
+  pub fn effective_format(&self, sheet: usize, addr: CellAddr) -> Format {
+    self
+      .format(sheet, addr)
+      .or(&self.inherited_format(sheet, addr))
+  }
+
   /// Set a cell's format and return the previous one.
-  pub fn set_format(&mut self, sheet: usize, addr: CellAddr, format: CellFormat) -> CellFormat {
+  pub fn set_format(&mut self, sheet: usize, addr: CellAddr, format: Format) -> Format {
     let formats = &mut self.sheets[sheet].formats;
-    let old = if format.is_default() {
+    let old = if format.is_empty() {
       formats.remove(&addr)
     } else {
       formats.insert(addr, format)
@@ -512,6 +529,7 @@ mod tests {
       ("=ROUND(-2.5)", "-3"),
       ("=ROUND(1234.567, -2)", "1200"),
       ("=ROUND(3.14159, 2)", "3.14"),
+      ("=ROUND(2.675, 2)", "2.68"),
       ("=INT(-1.5)", "-2"),
       ("=MOD(-3, 2)", "1"),
       ("=MOD(1, 0)", "#DIV/0!"),
@@ -613,6 +631,53 @@ mod tests {
     wb.set_cell(0, a("A1"), "2");
     assert_eq!(val(&wb, "B1"), "5");
     assert!(wb.deps.cell_rev.is_empty());
+  }
+
+  #[test]
+  fn format_levels() {
+    use crate::format::Color;
+    let mut wb = Workbook::new();
+    wb.sheets[0].format = Format {
+      fg: Some(Color::Ansi(1)),
+      ..Default::default()
+    };
+    let bold = Format {
+      bold: Some(true),
+      ..Default::default()
+    };
+    let italic = Format {
+      italic: Some(true),
+      bold: Some(false),
+      ..Default::default()
+    };
+    wb.sheets[0]
+      .ranges
+      .push(RangeFormat::new(a("A1"), a("C3"), bold));
+    wb.sheets[0]
+      .ranges
+      .push(RangeFormat::new(a("B2"), a("D4"), italic));
+    wb.set_format(
+      0,
+      a("C3"),
+      Format {
+        decimals: Some(2),
+        ..Default::default()
+      },
+    );
+
+    let e = wb.effective_format(0, a("A1"));
+    assert_eq!(
+      (e.fg, e.bold, e.italic),
+      (Some(Color::Ansi(1)), Some(true), None)
+    );
+    let e = wb.effective_format(0, a("C3"));
+    assert_eq!(e.bold, Some(false), "later range wins");
+    assert_eq!((e.italic, e.decimals), (Some(true), Some(2)));
+    assert_eq!(
+      wb.effective_format(0, a("Z9")).fg,
+      Some(Color::Ansi(1)),
+      "sheet level"
+    );
   }
 
   #[test]

@@ -1,7 +1,11 @@
 //! Themes: YAML files in `<config dir>/themes/<name>.yaml`, built-in default in code.
 
 use ratatui::style::{Color, Modifier, Style};
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer};
+
+use crate::format::Color as Color8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ColorDef {
@@ -146,15 +150,45 @@ macro_rules! theme {
     /// Theme file content. Elements missing in a file use the built-in default.
     #[derive(Debug, Clone, PartialEq, Deserialize)]
     #[serde(default)]
-    pub struct Theme { $( $(#[$doc])* pub $field: StyleDef, )* }
+    pub struct Theme {
+      $( $(#[$doc])* pub $field: StyleDef, )*
+      /// Optional `#rrggbb` values for the 16 ANSI colors used in cell formats (24 bit only).
+      pub palette: BTreeMap<String, String>,
+    }
 
     /// Theme resolved to terminal styles.
     #[derive(Debug, Clone)]
-    pub struct Styles { $( pub $field: Style, )* }
+    pub struct Styles {
+      $( pub $field: Style, )*
+      /// Theme palette for the 16 ANSI colors, if defined.
+      pub palette: [Option<(u8, u8, u8)>; 16],
+      pub truecolor: bool,
+    }
 
     impl Theme {
       pub fn resolve(&self, truecolor: bool) -> Styles {
-        Styles { $( $field: self.$field.to_style(truecolor), )* }
+        let mut palette = [None; 16];
+        for (name, hex) in &self.palette {
+          if let (Some(Color8::Ansi(i)), Some(Color8::Rgb(r, g, b))) =
+            (Color8::parse(name), Color8::parse(hex))
+          {
+            palette[i as usize] = Some((r, g, b));
+          }
+        }
+        Styles { $( $field: self.$field.to_style(truecolor), )* palette, truecolor }
+      }
+
+      /// Check the palette (style elements are checked while parsing).
+      pub fn validate(&self) -> Result<(), String> {
+        for (name, hex) in &self.palette {
+          if !matches!(Color8::parse(name), Some(Color8::Ansi(_))) {
+            return Err(format!("palette: '{name}' is not one of the 16 ANSI color names"));
+          }
+          if !matches!(Color8::parse(hex), Some(Color8::Rgb(..))) {
+            return Err(format!("palette: {name} must be \"#rrggbb\", not '{hex}'"));
+          }
+        }
+        Ok(())
       }
     }
   };
@@ -203,6 +237,7 @@ impl Default for Theme {
       ..Default::default()
     };
     Self {
+      palette: BTreeMap::new(),
       menu: StyleDef::reverse(),
       menu_key: StyleDef {
         underline: true,
@@ -242,6 +277,42 @@ impl Default for Theme {
   }
 }
 
+impl Styles {
+  /// Terminal color for a cell format color: ANSI colors use the theme palette on 24 bit
+  /// terminals if it defines them, otherwise the terminal palette.
+  pub fn color(&self, c: Color8) -> Color {
+    match c {
+      Color8::Default => Color::Reset,
+      Color8::Ansi(i) => match self.palette[i as usize % 16] {
+        Some((r, g, b)) if self.truecolor => Color::Rgb(r, g, b),
+        _ => ANSI[i as usize % 16],
+      },
+      Color8::Rgb(r, g, b) if self.truecolor => Color::Rgb(r, g, b),
+      Color8::Rgb(r, g, b) => Color::Indexed(rgb_to_256(r, g, b)),
+    }
+  }
+}
+
+/// ratatui colors in ANSI order (Gray = white, DarkGray = bright black, White = bright white).
+const ANSI: [Color; 16] = [
+  Color::Black,
+  Color::Red,
+  Color::Green,
+  Color::Yellow,
+  Color::Blue,
+  Color::Magenta,
+  Color::Cyan,
+  Color::Gray,
+  Color::DarkGray,
+  Color::LightRed,
+  Color::LightGreen,
+  Color::LightYellow,
+  Color::LightBlue,
+  Color::LightMagenta,
+  Color::LightCyan,
+  Color::White,
+];
+
 impl Default for Styles {
   fn default() -> Self {
     Theme::default().resolve(false)
@@ -270,6 +341,24 @@ mod tests {
     assert_eq!(rgb_to_256(255, 0, 0), 196);
     assert_eq!(rgb_to_256(128, 128, 128), 244);
     assert_eq!(rgb_to_256(0, 95, 135), 24);
+  }
+
+  #[test]
+  fn palette() {
+    let t: Theme = serde_norway::from_str("palette: { red: '#cc241d' }").unwrap();
+    t.validate().unwrap();
+    let s = t.resolve(true);
+    assert_eq!(s.color(Color8::Ansi(1)), Color::Rgb(0xcc, 0x24, 0x1d));
+    assert_eq!(s.color(Color8::Ansi(2)), Color::Green, "not in palette");
+    assert_eq!(
+      t.resolve(false).color(Color8::Ansi(1)),
+      Color::Red,
+      "terminal palette"
+    );
+    for bad in ["palette: { purple: '#000000' }", "palette: { red: blue }"] {
+      let t: Theme = serde_norway::from_str(bad).unwrap();
+      assert!(t.validate().is_err(), "{bad}");
+    }
   }
 
   #[test]

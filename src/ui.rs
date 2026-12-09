@@ -11,10 +11,11 @@ use ratatui::{
 use crate::{
   address::{CellAddr, col_to_letters},
   app::{App, Mode},
+  format::{Align, Format, NumberSettings},
   keymap::{Action, KeyMode},
   menu::{MENUS, SEPARATOR, plain_label, split_label},
+  theme::Styles,
   value::Value,
-  workbook::CellFormat,
 };
 
 const COL_WIDTH: u16 = 10;
@@ -177,7 +178,7 @@ fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
   let prefix_len = addr.chars().count() as u16;
   let content = match app.mode {
     Mode::Edit => app.edit.as_string(),
-    Mode::Navigate | Mode::Prompt(_) | Mode::Menu { .. } => app.current_raw().to_string(),
+    Mode::Navigate | Mode::Prompt(_) | Mode::Menu { .. } => app.current_display_raw(),
   };
   let line = Line::from(vec![
     Span::styled(addr, st.edit_address),
@@ -233,9 +234,8 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
     for col in app.scroll.col..app.scroll.col + visible_cols {
       let addr = CellAddr::new(col, row);
       let value = app.book.value(app.active_sheet, addr);
-      let mut style = st
-        .cell
-        .add_modifier(format_modifiers(app.book.format(app.active_sheet, addr)));
+      let fmt = app.book.effective_format(app.active_sheet, addr);
+      let mut style = apply_format(st.cell, &fmt, st);
       if matches!(value, Value::Error(_)) {
         style = style.patch(st.cell_error);
       }
@@ -244,7 +244,8 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
       } else if app.is_selected(addr) {
         style = style.patch(st.cell_selected);
       }
-      spans.push(Span::styled(cell_text(value, COL_WIDTH as usize), style));
+      let text = cell_text(value, &fmt, &app.numbers, COL_WIDTH as usize);
+      spans.push(Span::styled(text, style));
     }
     lines.push(Line::from(spans));
   }
@@ -312,26 +313,40 @@ fn key_hints(app: &App) -> String {
   .join("  ")
 }
 
-fn format_modifiers(f: CellFormat) -> Modifier {
-  let mut m = Modifier::empty();
-  if f.bold {
-    m |= Modifier::BOLD;
+/// Theme cell style with a cell format applied: colors, then attributes (explicit `false`
+/// removes an attribute the theme may set).
+fn apply_format(base: Style, f: &Format, st: &Styles) -> Style {
+  let mut style = base;
+  if let Some(c) = f.fg {
+    style = style.fg(st.color(c));
   }
-  if f.italic {
-    m |= Modifier::ITALIC;
+  if let Some(c) = f.bg {
+    style = style.bg(st.color(c));
   }
-  if f.underline {
-    m |= Modifier::UNDERLINED;
+  for (attr, m) in [
+    (f.bold, Modifier::BOLD),
+    (f.italic, Modifier::ITALIC),
+    (f.underline, Modifier::UNDERLINED),
+    (f.strikethrough, Modifier::CROSSED_OUT),
+  ] {
+    match attr {
+      Some(true) => style = style.add_modifier(m),
+      Some(false) => style = style.remove_modifier(m),
+      None => {}
+    }
   }
-  m
+  style
 }
 
-/// Render a value into exactly `w` chars with a 1-char gap on the right. Text is left aligned
-/// and truncated; numbers and booleans are right aligned, numbers too wide show `###`.
-fn cell_text(v: &Value, w: usize) -> String {
+/// Render a value into exactly `w` chars with a 1-char gap on the right: number format
+/// (decimals, grouping, separators), then alignment. Text that does not fit is truncated,
+/// numbers show `###`.
+fn cell_text(v: &Value, f: &Format, numbers: &NumberSettings, w: usize) -> String {
   let inner = w.saturating_sub(1);
-  let s = v.display();
-  let right = matches!(v, Value::Number(_) | Value::Bool(_));
+  let s = match v {
+    Value::Number(n) => numbers.format_number(*n, f.decimals, f.thousands.unwrap_or(false)),
+    v => v.display(),
+  };
   let s = if s.chars().count() > inner {
     if matches!(v, Value::Number(_)) {
       "#".repeat(inner)
@@ -341,9 +356,14 @@ fn cell_text(v: &Value, w: usize) -> String {
   } else {
     s
   };
-  if right {
-    format!("{s:>inner$} ")
-  } else {
-    format!("{s:<inner$} ")
+  let align = match f.align.unwrap_or(Align::General) {
+    Align::General if matches!(v, Value::Number(_) | Value::Bool(_)) => Align::Right,
+    Align::General => Align::Left,
+    a => a,
+  };
+  match align {
+    Align::Right => format!("{s:>inner$} "),
+    Align::Center => format!("{s:^inner$} "),
+    _ => format!("{s:<inner$} "),
   }
 }
