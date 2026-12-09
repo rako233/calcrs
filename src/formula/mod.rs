@@ -9,4 +9,7 @@ mod refs;
 
 pub use eval::{Ctx, Lookup};
 pub use parser::{Expr, ParseError, parse};
-pub use refs::{remove_sheet_references, rename_sheet_references, shift_references};
+pub use refs::{
+  Axis, Shift, adjust_references, remove_sheet_references, rename_sheet_references,
+  shift_references,
+};

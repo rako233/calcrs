@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::address::CellAddr;
 use crate::format::{Format, RangeFormat};
-use crate::formula::{self, Ctx, Expr, Lookup, ParseError};
+use crate::formula::{self, Axis, Ctx, Expr, Lookup, ParseError, Shift, adjust_references};
 use crate::value::{ErrorKind, Value};
 
 /// Stable sheet identity; survives renames and reordering.
@@ -70,6 +70,55 @@ pub struct SheetData {
   pub ranges: Vec<RangeFormat>,
   pub format: Format,
   pub col_widths: BTreeMap<u32, u16>,
+}
+
+impl SheetData {
+  /// The sheet after inserting/deleting rows or columns: cells, formats, range formats and
+  /// column widths move; formulas in it are adjusted (`name` is this sheet's name).
+  pub fn shifted(&self, shift: Shift) -> SheetData {
+    let name = &self.name;
+    let own = |s: Option<&str>| s.is_none_or(|n| n.eq_ignore_ascii_case(name));
+    let cells = self
+      .cells
+      .iter()
+      .filter_map(|(a, raw)| {
+        let raw = match raw.strip_prefix('=') {
+          Some(f) => format!("={}", adjust_references(f, own, shift)),
+          None => raw.clone(),
+        };
+        Some((shift.addr(*a)?, raw))
+      })
+      .collect();
+    let formats = self
+      .formats
+      .iter()
+      .filter_map(|(a, f)| Some((shift.addr(*a)?, *f)))
+      .collect();
+    let ranges = self
+      .ranges
+      .iter()
+      .filter_map(|r| {
+        let (lo, hi) = shift.rect(r.lo, r.hi)?;
+        Some(RangeFormat::new(lo, hi, r.format))
+      })
+      .collect();
+    let col_widths = match shift.axis {
+      Axis::Row => self.col_widths.clone(),
+      Axis::Col => self
+        .col_widths
+        .iter()
+        .filter_map(|(c, w)| Some((shift.pos(*c)?, *w)))
+        .collect(),
+    };
+    SheetData {
+      name: self.name.clone(),
+      cells,
+      formats,
+      ranges,
+      format: self.format,
+      col_widths,
+    }
+  }
 }
 
 pub struct Workbook {
@@ -221,6 +270,22 @@ impl Workbook {
       }
       _ => widths.remove(&col),
     }
+  }
+
+  /// Replace a sheet's content (not its id or name) and recalculate.
+  pub fn replace_sheet_content(&mut self, index: usize, data: &SheetData) {
+    let s = &mut self.sheets[index];
+    s.cells = data
+      .cells
+      .iter()
+      .filter(|(_, raw)| !raw.is_empty())
+      .map(|(a, raw)| (*a, Cell::new(raw.clone())))
+      .collect();
+    s.formats = data.formats.iter().copied().collect();
+    s.ranges = data.ranges.clone();
+    s.format = data.format;
+    s.col_widths = data.col_widths.clone();
+    self.rebuild();
   }
 
   /// Rename a sheet; references by name are resolved again.
