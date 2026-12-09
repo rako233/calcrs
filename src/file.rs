@@ -163,6 +163,9 @@ struct SheetData {
   /// Column letters -> width; only columns that differ from the default.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   column_widths: Option<ColumnWidths>,
+  /// Frozen panes: the first cell that scrolls (`B2` freezes row 1 and column A).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  freeze: Option<String>,
   #[serde(default)]
   cells: Cells,
 }
@@ -299,6 +302,7 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
         style,
         ranges,
         column_widths: (!widths.is_empty()).then_some(ColumnWidths(widths)),
+        freeze: (s.freeze != CellAddr::default()).then(|| s.freeze.to_string()),
         cells: Cells(cells.into_iter().collect()),
       }
     })
@@ -361,6 +365,11 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       })?;
       ranges.push(RangeFormat::new(a, b, f));
     }
+    let freeze = match &s.freeze {
+      Some(f) => CellAddr::parse(&f.to_ascii_uppercase())
+        .with_context(|| format!("sheet '{sheet_name}': invalid freeze cell '{f}'"))?,
+      None => CellAddr::default(),
+    };
     let mut cells = Vec::new();
     let mut formats = Vec::new();
     for (addr, c) in s.cells.0 {
@@ -378,6 +387,7 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       formats,
       ranges,
       format,
+      freeze,
       col_widths: s
         .column_widths
         .map(|w| {
@@ -573,6 +583,18 @@ mod tests {
     assert_eq!(wb2.sheets[0].ranges, wb.sheets[0].ranges);
     assert_eq!(wb2.sheets[0].format, wb.sheets[0].format);
     assert_eq!(to_yaml(&wb2).unwrap(), yaml);
+  }
+
+  #[test]
+  fn freeze_roundtrip() {
+    let mut wb = Workbook::new();
+    wb.sheets[0].freeze = a("B3");
+    let yaml = to_yaml(&wb).unwrap();
+    assert!(yaml.contains("  freeze: B3\n"), "{yaml}");
+    assert_eq!(from_yaml(&yaml).unwrap().sheets[0].freeze, a("B3"));
+    assert!(!to_yaml(&Workbook::new()).unwrap().contains("freeze"));
+    let bad = yaml.replace("freeze: B3", "freeze: 3B");
+    assert!(from_yaml(&bad).is_err());
   }
 
   #[test]

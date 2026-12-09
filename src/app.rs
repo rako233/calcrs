@@ -835,6 +835,18 @@ impl App {
       Action::SortAscending => self.sort(false),
       Action::SortDescending => self.sort(true),
       Action::SortDialog => self.open_sort_dialog(),
+      Action::FreezePanes => {
+        let frozen = self.book.sheets[self.active_sheet].freeze != CellAddr::default();
+        if frozen {
+          self.set_freeze(CellAddr::default());
+        } else if self.cursor == CellAddr::default() {
+          self.message = Some("Move the cursor below/right of the rows/columns to freeze".into());
+        } else {
+          self.set_freeze(self.cursor);
+        }
+      }
+      Action::FreezeTopRow => self.set_freeze(CellAddr::new(0, 1)),
+      Action::FreezeFirstColumn => self.set_freeze(CellAddr::new(1, 0)),
       Action::InsertRows => self.insert_delete(Axis::Row, true),
       Action::InsertCols => self.insert_delete(Axis::Col, true),
       Action::DeleteRows => self.insert_delete(Axis::Row, false),
@@ -1470,6 +1482,39 @@ impl App {
       msg.push_str(&format!(" (row {} kept as header)", lo.row + 1));
     }
     self.message = Some(msg);
+  }
+
+  /// Freeze the rows above and the columns left of `at` (`A1` unfreezes), as one undo step.
+  fn set_freeze(&mut self, at: CellAddr) {
+    let loc = self.location();
+    let sheet = &mut self.book.sheets[self.active_sheet];
+    let old = std::mem::replace(&mut sheet.freeze, at);
+    if old != at {
+      self.history.record(
+        vec![Op::SetFreeze {
+          sheet: loc.sheet,
+          old,
+          new: at,
+        }],
+        loc,
+      );
+    }
+    let mut parts = Vec::new();
+    match at.row {
+      0 => {}
+      1 => parts.push("row 1".to_string()),
+      n => parts.push(format!("rows 1-{n}")),
+    }
+    match at.col {
+      0 => {}
+      1 => parts.push("column A".to_string()),
+      n => parts.push(format!("columns A-{}", col_to_letters(n - 1))),
+    }
+    self.message = Some(if parts.is_empty() {
+      "Panes unfrozen".into()
+    } else {
+      format!("Frozen {}", parts.join(" and "))
+    });
   }
 
   fn open_sort_dialog(&mut self) {
@@ -2116,6 +2161,31 @@ mod tests {
     fill(&mut app, "B", &["Qty", "3", "10"]);
     press(&mut app, "ctrl+space d a");
     assert_eq!(column(&app, "A", 1..=3), ["Name", "apple", "cherry"]);
+  }
+
+  #[test]
+  fn freeze_toggle_undo_and_insert() {
+    let mut app = app();
+    let freeze = |app: &App| app.book.sheets[0].freeze;
+    press(&mut app, "ctrl+space s f");
+    assert_eq!(freeze(&app), CellAddr::default(), "nothing to freeze at A1");
+    press(&mut app, "down down right ctrl+space s f");
+    assert_eq!(freeze(&app), addr("B3"));
+    assert_eq!(app.message.as_deref(), Some("Frozen rows 1-2 and column A"));
+    // Inserting a row above the freeze line grows the frozen rows.
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space + r");
+    assert_eq!(freeze(&app), addr("B4"));
+    press(&mut app, "ctrl+z");
+    assert_eq!(freeze(&app), addr("B3"));
+    press(&mut app, "ctrl+space s f");
+    assert_eq!(freeze(&app), CellAddr::default(), "toggle unfreezes");
+    press(&mut app, "ctrl+z");
+    assert_eq!(freeze(&app), addr("B3"));
+    press(&mut app, "ctrl+space s t");
+    assert_eq!(freeze(&app), addr("A2"));
+    press(&mut app, "ctrl+space s c");
+    assert_eq!(freeze(&app), addr("B1"));
   }
 
   #[test]
