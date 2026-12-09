@@ -31,6 +31,33 @@ impl CellAddr {
   }
 }
 
+/// The rectangle `lo..=hi` cut by `blo..=bhi`: the overlap, if any, and the rest as up to four
+/// rectangles (full-width bands above and below the overlap, then left and right of it).
+pub type Rect = (CellAddr, CellAddr);
+
+pub fn split_rect((lo, hi): Rect, (blo, bhi): Rect) -> (Option<Rect>, Vec<Rect>) {
+  let ilo = CellAddr::new(lo.col.max(blo.col), lo.row.max(blo.row));
+  let ihi = CellAddr::new(hi.col.min(bhi.col), hi.row.min(bhi.row));
+  if ilo.col > ihi.col || ilo.row > ihi.row {
+    return (None, vec![(lo, hi)]);
+  }
+  let a = CellAddr::new;
+  let mut rest = Vec::new();
+  if lo.row < ilo.row {
+    rest.push((lo, a(hi.col, ilo.row - 1)));
+  }
+  if ihi.row < hi.row {
+    rest.push((a(lo.col, ihi.row + 1), hi));
+  }
+  if lo.col < ilo.col {
+    rest.push((a(lo.col, ilo.row), a(ilo.col - 1, ihi.row)));
+  }
+  if ihi.col < hi.col {
+    rest.push((a(ihi.col + 1, ilo.row), a(hi.col, ihi.row)));
+  }
+  (Some((ilo, ihi)), rest)
+}
+
 impl fmt::Display for CellAddr {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(f, "{}{}", col_to_letters(self.col), self.row + 1)
@@ -99,5 +126,26 @@ mod tests {
     for s in ["", "A", "1", "A0", "1A", "A1B", "A-1", "Ä1"] {
       assert_eq!(CellAddr::parse(s), None, "{s}");
     }
+  }
+
+  #[test]
+  fn splitting_rectangles() {
+    let r = |a: &str, b: &str| (CellAddr::parse(a).unwrap(), CellAddr::parse(b).unwrap());
+    let (inter, rest) = split_rect(r("A1", "D4"), r("B2", "C3"));
+    assert_eq!(inter, Some(r("B2", "C3")));
+    assert_eq!(
+      rest,
+      vec![r("A1", "D1"), r("A4", "D4"), r("A2", "A3"), r("D2", "D3")]
+    );
+    assert_eq!(
+      split_rect(r("A1", "B2"), r("C1", "D9")),
+      (None, vec![r("A1", "B2")])
+    );
+    assert_eq!(
+      split_rect(r("B2", "C3"), r("A1", "Z9")),
+      (Some(r("B2", "C3")), vec![])
+    );
+    let (inter, rest) = split_rect(r("A1", "A9"), r("A5", "C20"));
+    assert_eq!((inter, rest), (Some(r("A5", "A9")), vec![r("A1", "A4")]));
   }
 }

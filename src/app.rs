@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::address::{CellAddr, col_to_letters};
+use crate::address::{CellAddr, col_to_letters, split_rect};
 use crate::clipboard;
 use crate::conditional::{CondFormat, RuleKind};
 use crate::config::Settings;
@@ -1468,9 +1468,13 @@ impl App {
       })
       .collect();
     let mut ops = Vec::new();
+    if format {
+      self.move_block_formats(&mut ops, &mv, src, dst);
+    }
 
     if content {
-      // Formulas outside the block and outside the area pasted over.
+      // Formulas outside the block and outside the area pasted over (and in rules not in
+      // the block, see `move_block_formats`).
       ops.extend(self.rewrite_formulas(|sheet, addr, f| {
         if mv.in_source(&sheet.name, addr) || mv.in_target(&sheet.name, addr) {
           f.to_string()
@@ -1485,23 +1489,6 @@ impl App {
       }
       if format {
         self.set_format_op(&mut ops, src, *addr, Format::default());
-      }
-    }
-    if format {
-      let (moving, staying): (Vec<RangeFormat>, Vec<RangeFormat>) = self.book.sheets[src]
-        .ranges
-        .iter()
-        .cloned()
-        .partition(|r| mv.in_source(&from_name, r.lo) && mv.in_source(&from_name, r.hi));
-      if !moving.is_empty() {
-        self.change_ranges_of(&mut ops, src, staying);
-        let mut ranges = self.book.sheets[dst].ranges.clone();
-        ranges.extend(
-          moving
-            .into_iter()
-            .map(|r| RangeFormat::new(mv.moved(r.lo), mv.moved(r.hi), r.format)),
-        );
-        self.change_ranges_of(&mut ops, dst, ranges);
       }
     }
     for (addr, raw, visible) in cells {
@@ -1519,6 +1506,78 @@ impl App {
     }
     self.history.record(ops, loc);
     self.select_pasted(to_lo, w, h);
+  }
+
+  /// Range formats and conditional rules of a moved block (cut + paste) go with its cells:
+  /// each is split at the block's border, the part inside moves (range formats at the end of
+  /// the target's list, rules at the top of it), the rest stays. Rules lose the area pasted
+  /// over, like Excel. Rule formulas of moved parts follow the block like the formulas in it.
+  fn move_block_formats(&mut self, ops: &mut Vec<Op>, mv: &BlockMove, src: usize, dst: usize) {
+    let block = (mv.from_lo, mv.from_hi);
+    let target = (mv.to_lo, mv.moved(mv.from_hi));
+    // Range formats.
+    let mut staying = Vec::new();
+    let mut moving = Vec::new();
+    for r in &self.book.sheets[src].ranges {
+      let (inside, rest) = split_rect((r.lo, r.hi), block);
+      staying.extend(
+        rest
+          .into_iter()
+          .map(|(lo, hi)| RangeFormat::new(lo, hi, r.format)),
+      );
+      if let Some((lo, hi)) = inside {
+        moving.push(RangeFormat::new(mv.moved(lo), mv.moved(hi), r.format));
+      }
+    }
+    if !moving.is_empty() {
+      self.change_ranges_of(ops, src, staying);
+      let mut ranges = self.book.sheets[dst].ranges.clone();
+      ranges.extend(moving);
+      self.change_ranges_of(ops, dst, ranges);
+    }
+    // Conditional rules.
+    let mut staying = Vec::new();
+    let mut moving = Vec::new();
+    for c in &self.book.sheets[src].conditional {
+      let (inside, rest) = split_rect((c.lo, c.hi), block);
+      staying.extend(rest.into_iter().map(|(lo, hi)| c.piece(lo, hi)));
+      if let Some((lo, hi)) = inside {
+        let p = c.piece(lo, hi);
+        let values = p.values.clone().map(|v| {
+          let moved = |f: &str| move_references(f, mv.from_sheet, mv.to_sheet, mv);
+          match v.strip_prefix('=') {
+            Some(f) => format!("={}", moved(f)),
+            None if c.kind == RuleKind::Formula => moved(&v),
+            None => v,
+          }
+        });
+        moving.push(p.with_values(values).with_rect(mv.moved(lo), mv.moved(hi)));
+      }
+    }
+    let others = if src == dst {
+      staying
+    } else {
+      self.change_conditional_of(ops, src, staying);
+      self.book.sheets[dst].conditional.clone()
+    };
+    let rest = others.iter().flat_map(|c| {
+      let (_, rest) = split_rect((c.lo, c.hi), target);
+      rest.into_iter().map(|(lo, hi)| c.piece(lo, hi))
+    });
+    let rules = moving.into_iter().chain(rest).collect();
+    self.change_conditional_of(ops, dst, rules);
+  }
+
+  /// Replace a sheet's conditional rules, recording the op.
+  fn change_conditional_of(&mut self, ops: &mut Vec<Op>, sheet: usize, rules: Vec<CondFormat>) {
+    let old = self.book.set_conditional(sheet, rules.clone());
+    if old != rules {
+      ops.push(Op::SetConditional {
+        sheet: self.book.sheets[sheet].id,
+        old,
+        new: rules,
+      });
+    }
   }
 
   /// Replace a sheet's range formats, recording the op.
@@ -2602,16 +2661,15 @@ mod tests {
     );
     assert_eq!(app.book.raw(0, addr("B2")), "=C5");
     assert_eq!(app.book.value(0, addr("B1")).display(), "30");
-    let ranges = &app.book.sheets[0].ranges;
+    let rects: Vec<String> = app.book.sheets[0]
+      .ranges
+      .iter()
+      .map(|r| format!("{}:{}", r.lo, r.hi))
+      .collect();
     assert_eq!(
-      (ranges[0].lo, ranges[0].hi),
-      (addr("A1"), addr("B9")),
-      "partial range stays"
-    );
-    assert_eq!(
-      (ranges[1].lo, ranges[1].hi),
-      (addr("C5"), addr("C6")),
-      "inner range moves"
+      rects,
+      ["A3:B9", "B1:B2", "C5:C6", "C5:C6"],
+      "the inner range moves, the partly covered one is split"
     );
     assert_eq!(app.selection(), (addr("C5"), addr("C6")));
     press(&mut app, "ctrl+z");
@@ -3148,6 +3206,61 @@ mod tests {
     assert_eq!(app.book.raw(0, addr("A1")), "");
     assert_eq!(app.book.raw(0, addr("A2")), "a");
     assert_eq!(app.book.raw(0, addr("A3")), "b");
+  }
+
+  #[test]
+  fn cut_moves_parts_of_ranges_and_rules() {
+    let mut app = app();
+    let bold = Format {
+      bold: Some(true),
+      ..Default::default()
+    };
+    app
+      .book
+      .set_ranges(0, vec![RangeFormat::new(addr("A1"), addr("A6"), bold)]);
+    let rule = |lo, hi, kind, v: &str| {
+      CondFormat::new(addr(lo), addr(hi), kind, [v.into(), String::new()], bold)
+    };
+    app.book.set_conditional(
+      0,
+      vec![
+        rule("A1", "A6", RuleKind::OddRows, ""),
+        rule("A1", "A6", RuleKind::Formula, "A1>B1"),
+        rule("C1", "C9", RuleKind::NotBlank, ""),
+      ],
+    );
+    // Cut A4:A6 and paste it at C2.
+    app.cursor = addr("A4");
+    press(&mut app, "shift+down shift+down ctrl+x esc");
+    app.cursor = addr("C2");
+    press(&mut app, "ctrl+v");
+    let s = &app.book.sheets[0];
+    let rects: Vec<String> = s
+      .ranges
+      .iter()
+      .map(|r| format!("{}:{}", r.lo, r.hi))
+      .collect();
+    assert_eq!(rects, ["A1:A3", "C2:C4"]);
+    let rules: Vec<String> = s
+      .conditional
+      .iter()
+      .map(|c| format!("{}:{} {} {}", c.lo, c.hi, c.kind.name(), c.values[0]))
+      .collect();
+    assert_eq!(
+      rules,
+      [
+        "C2:C4 even_rows ",
+        "C2:C4 formula C2>B4",
+        "A1:A3 odd_rows ",
+        "A1:A3 formula A1>B1",
+        "C1:C1 not_blank ",
+        "C5:C9 not_blank ",
+      ],
+      "moved parts first, the pasted-over area left out"
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[0].conditional.len(), 3, "one undo step");
+    assert_eq!(app.book.sheets[0].ranges.len(), 1);
   }
 
   fn rename_to(app: &mut App, name: &str) {
