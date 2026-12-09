@@ -795,6 +795,8 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
     }
   }
   let rest = " ".repeat(avail.saturating_sub(used) as usize);
+  // The scrolling part's last column is cut off when it is wider than the space left.
+  let cut_off = cols.last().is_some_and(|&(col, w)| w < width(app, col));
   let parts = [frozen_cols, cols];
 
   let st = &app.styles;
@@ -822,12 +824,27 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
     // Characters of the row; frozen and scrolling columns are laid out separately (they are
     // not neighbours, so text does not spill across the freeze line).
     let mut chars = Vec::new();
-    for part in &parts {
-      let cells: Vec<RowCell> = part
+    for (i, part) in parts.iter().enumerate() {
+      let mut cells: Vec<RowCell> = part
         .iter()
         .map(|&(col, w)| row_cell(app, row, col, w))
         .collect();
-      chars.extend(layout_row(&cells));
+      // Text from cells scrolled out of view spills in too (not into the frozen part).
+      let (mut hidden_left, mut hidden_right) = (Vec::new(), Vec::new());
+      if i == 1 && !part.is_empty() {
+        let first = part[0].0;
+        hidden_left = hidden_spill_sources(app, row, (freeze.col..first).rev(), true);
+        if !cut_off {
+          let last = part[part.len() - 1].0;
+          hidden_right = hidden_spill_sources(app, row, last + 1..u32::MAX, false);
+        }
+      }
+      let skip: usize = hidden_left.iter().map(|c: &RowCell| c.w).sum();
+      let shown: usize = cells.iter().map(|c| c.w).sum();
+      hidden_left.reverse();
+      hidden_left.append(&mut cells);
+      hidden_left.append(&mut hidden_right);
+      chars.extend(layout_row(&hidden_left).into_iter().skip(skip).take(shown));
     }
     // Group characters of equal style into spans.
     let mut row_spans: Vec<Span> = Vec::new();
@@ -843,6 +860,40 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
   }
 
   f.render_widget(Paragraph::new(lines).style(st.cell), area);
+}
+
+/// Columns of a row outside the view whose text may spill into it: the empty cells in `cols`
+/// (walking away from the view) up to the first filled one, if that one spills towards the
+/// view (`towards_right`: left/general/center aligned text); otherwise nothing. Gives up
+/// after `MAX_HIDDEN_SPILL` columns.
+fn hidden_spill_sources(
+  app: &App,
+  row: u32,
+  cols: impl Iterator<Item = u32>,
+  towards_right: bool,
+) -> Vec<RowCell> {
+  const MAX_HIDDEN_SPILL: usize = 256;
+  let sheet = app.active_sheet;
+  let mut out = Vec::new();
+  for col in cols.take(MAX_HIDDEN_SPILL) {
+    let c = row_cell(app, row, col, app.book.col_width(sheet, col));
+    if c.empty {
+      out.push(c);
+      continue;
+    }
+    let spills = match &c.spill {
+      Some((_, Align::Center)) => true,
+      Some((_, Align::Right)) => !towards_right,
+      Some(_) => towards_right,
+      None => false,
+    };
+    if spills {
+      out.push(c);
+      return out;
+    }
+    break;
+  }
+  Vec::new()
 }
 
 /// A table cell with its text, styles and spill information.
@@ -1151,6 +1202,28 @@ mod tests {
     app.mode = Mode::Menu { menu: 1, item: 0 };
     let lines = screen(&mut app, 60, 12);
     assert!(lines.iter().any(|l| l.contains("Undo")), "{lines:#?}");
+  }
+
+  #[test]
+  fn text_spills_in_from_columns_out_of_view() {
+    let mut app = App::new(crate::config::Settings::default());
+    let text = "0123456789abcdefghijklmnopqrstu";
+    app.book.set_cell(0, CellAddr::new(0, 0), text);
+    app.book.set_cell(0, CellAddr::new(4, 1), text);
+    let right = Format {
+      align: Some(Align::Right),
+      ..Default::default()
+    };
+    app.book.set_format(0, CellAddr::new(4, 1), right);
+    app.book.set_cell(0, CellAddr::new(0, 2), text);
+    app.book.set_cell(0, CellAddr::new(1, 2), "x");
+    app.cursor = CellAddr::new(2, 5);
+    // 20 columns for cells: B and C are shown.
+    let lines = screen(&mut app, 25, 12);
+    assert!(lines[2].starts_with("         B         C"), "{lines:#?}");
+    assert_eq!(&lines[3][..25], "   1 abcdefghijklmnopqrs ", "{lines:#?}");
+    assert_eq!(&lines[4][..25], "   2         0123456789ab", "{lines:#?}");
+    assert_eq!(&lines[5][..25], "   3 x                   ", "blocked");
   }
 
   #[test]

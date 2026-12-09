@@ -469,8 +469,10 @@ freeze panes / top row / first column, `:` command line. Edit: `enter` / `tab` c
   to the right, right aligned to the left, centered to both sides; it stops at the first
   filled cell and leaves the 1 character gap. Spilled characters use the source cell's
   format, except on a highlighted neighbour (cursor, selection), which keeps its highlight.
-  Numbers never spill (`###`). Only cells in view spill (text from a cell scrolled out to
-  the left is not shown). Layout: `ui::layout_row`.
+  Numbers never spill (`###`). Text from cells scrolled out of view spills in too, from
+  both sides (`ui::hidden_spill_sources`: the empty cells next to the view up to the first
+  filled one, at most 256 columns; not into the frozen part). Layout: `ui::layout_row` on the
+  extended row, cropped to the view.
 
 ### Command line
 
