@@ -287,6 +287,93 @@ fn cycle_color(c: &mut ColorEdit, step: isize, truecolor: bool) {
   c.choice = (c.choice as isize + step).rem_euclid(n as isize) as usize;
 }
 
+/// One sort key: a column and its direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SortKey {
+  pub col: u32,
+  pub descending: bool,
+}
+
+/// Number of sort keys the dialog offers.
+pub const SORT_KEYS: usize = 3;
+
+/// Sort dialog: header choice and up to three keys (the first is required).
+#[derive(Debug, Clone)]
+pub struct SortDialog {
+  pub lo: CellAddr,
+  pub hi: CellAddr,
+  pub header: bool,
+  pub keys: [Option<SortKey>; SORT_KEYS],
+  /// Focused field: 0 header, then column and order of each key (1 + 2 * key + 0/1).
+  pub field: usize,
+}
+
+impl SortDialog {
+  pub fn new(lo: CellAddr, hi: CellAddr, header: bool, col: u32) -> Self {
+    let col = col.clamp(lo.col, hi.col);
+    Self {
+      lo,
+      hi,
+      header,
+      keys: [
+        Some(SortKey {
+          col,
+          descending: false,
+        }),
+        None,
+        None,
+      ],
+      field: 1,
+    }
+  }
+
+  pub const FIELDS: usize = 1 + 2 * SORT_KEYS;
+
+  /// The keys that are set, in order.
+  pub fn keys(&self) -> Vec<SortKey> {
+    self.keys.iter().flatten().copied().collect()
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    let n = Self::FIELDS as isize;
+    self.field = (self.field as isize + step).rem_euclid(n) as usize;
+  }
+
+  /// Change the focused field: header yes/no, a key's column (`none` allowed for keys 2 and
+  /// 3), or its order.
+  pub fn change(&mut self, step: isize) {
+    if self.field == 0 {
+      self.header = !self.header;
+      return;
+    }
+    let k = (self.field - 1) / 2;
+    let cols = self.hi.col - self.lo.col + 1;
+    if (self.field - 1).is_multiple_of(2) {
+      // Choices: the range's columns, plus "none" (index `cols`) for keys after the first.
+      let n = if k == 0 { cols } else { cols + 1 } as isize;
+      let cur = match self.keys[k] {
+        Some(key) => (key.col - self.lo.col) as isize,
+        None => cols as isize,
+      };
+      let next = (cur + step).rem_euclid(n) as u32;
+      self.keys[k] = (next < cols).then(|| SortKey {
+        col: self.lo.col + next,
+        descending: self.keys[k].is_some_and(|key| key.descending),
+      });
+    } else if let Some(key) = self.keys[k].as_mut() {
+      key.descending = !key.descending;
+    }
+  }
+
+  /// Delete: remove a key after the first.
+  pub fn delete(&mut self) {
+    let k = self.field.saturating_sub(1) / 2;
+    if self.field > 0 && k > 0 {
+      self.keys[k] = None;
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -356,6 +443,34 @@ mod tests {
     assert_eq!(d.result().unwrap().fg, Some(Color::Rgb(255, 128, 0)));
     d.delete();
     assert_eq!(d.fg.hex, "ff800");
+  }
+
+  #[test]
+  fn sort_dialog() {
+    let mut d = SortDialog::new(CellAddr::new(1, 0), CellAddr::new(3, 9), true, 2);
+    assert_eq!(
+      d.keys(),
+      [SortKey {
+        col: 2,
+        descending: false
+      }]
+    );
+    d.change(1);
+    assert_eq!(d.keys[0].unwrap().col, 3);
+    d.change(1);
+    assert_eq!(d.keys[0].unwrap().col, 1, "first key has no 'none'");
+    d.move_field(1);
+    d.change(1);
+    assert!(d.keys[0].unwrap().descending);
+    d.move_field(1); // key 2 column
+    d.change(-1);
+    assert_eq!(d.keys[1].unwrap().col, 3, "none -> last column backwards");
+    d.delete();
+    assert_eq!(d.keys.iter().flatten().count(), 1);
+    d.move_field(-3);
+    assert_eq!(d.field, 0);
+    d.change(1);
+    assert!(!d.header);
   }
 
   #[test]
