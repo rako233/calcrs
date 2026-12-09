@@ -1,0 +1,35 @@
+# sheet – user documentation
+
+`sheet` is a spreadsheet for the Linux terminal: formulas, formatting, conditional
+formatting, several sheets per workbook, undo/redo, themes and configurable keys. Files are
+plain YAML (`.sheet.yaml`), so they are readable and work well with git.
+
+## Contents
+
+1. [Getting started](getting-started.md): installing, starting, the screen, modes
+2. [Working with cells](editing.md): moving, selecting, editing, copy and paste, fill,
+   find, rows and columns, sheets, frozen panes, undo
+3. [Formulas](formulas.md): references, operators, errors, dates and times, formula help
+4. [Function reference](functions.md): all functions with their arguments
+5. [Formatting](formatting.md): text attributes, colors, number formats, column widths,
+   the Format dialog, range formats
+6. [Conditional formatting](conditional-formatting.md): rules, banding, top N, color
+   scales, data bars, icon sets
+7. [Data and files](data-and-files.md): sorting, saving and opening, CSV export, the file
+   format
+8. [Settings and themes](settings.md): the Settings dialog, `config.yaml`, themes, own key
+   bindings
+9. [Key reference](keys.md): all default keys, menus and the command line
+
+## Quick start
+
+```sh
+cargo install --path .        # from the source folder; installs `sheet` into ~/.cargo/bin
+sheet budget.sheet.yaml       # open (or create) a workbook
+```
+
+- Arrow keys move, typing writes into the cell, `Enter` confirms.
+- `=` starts a formula: `=SUM(B2:B10)`.
+- `F10` or `Alt+F` opens the menu; `Ctrl+Space` is the *leader key* for all other
+  commands: press it and the status line shows what can follow.
+- `Ctrl+S` saves, `Ctrl+Z` undoes, `Ctrl+Q` quits.
