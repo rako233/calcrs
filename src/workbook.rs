@@ -1,10 +1,12 @@
 //! Workbook model: sheets, cells, dependency graph and recalculation.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 use crate::address::CellAddr;
-use crate::conditional::{CondFormat, RuleKind};
-use crate::format::{Format, NumberKind, RangeFormat};
+use crate::conditional::{self, CondFormat, ICON_COLORS, ICON_SETS, RuleKind};
+use crate::format::{Color, Format, NumberKind, RangeFormat};
 use crate::formula::{
   self, Axis, Ctx, Expr, Lookup, ParseError, Shift, VOLATILE, adjust_references,
 };
@@ -154,6 +156,53 @@ pub struct Workbook {
   pub sheets: Vec<Sheet>,
   next_id: SheetId,
   deps: Deps,
+  /// Statistics of rule ranges (top N, average, duplicates, scales), computed when first
+  /// needed and dropped on every value change.
+  stats: RefCell<HashMap<(SheetId, CellAddr, CellAddr), Rc<RangeStats>>>,
+}
+
+/// Values of a conditional rule's range, for the rules that compare a cell with the others.
+#[derive(Debug, Default)]
+pub struct RangeStats {
+  /// Numbers, ascending.
+  pub numbers: Vec<f64>,
+  /// How often each non-empty, non-error value occurs (text case-insensitive).
+  pub counts: HashMap<String, usize>,
+}
+
+impl RangeStats {
+  fn mean(&self) -> Option<f64> {
+    (!self.numbers.is_empty()).then(|| self.numbers.iter().sum::<f64>() / self.numbers.len() as f64)
+  }
+
+  fn min_max(&self) -> Option<(f64, f64)> {
+    Some((*self.numbers.first()?, *self.numbers.last()?))
+  }
+
+  /// Where `n` lies between the smallest and largest number, 0..=1 (0.5 when all are
+  /// equal).
+  fn position(&self, n: f64) -> Option<f64> {
+    let (lo, hi) = self.min_max()?;
+    Some(if hi > lo { (n - lo) / (hi - lo) } else { 0.5 })
+  }
+}
+
+/// Key of a value for duplicate counting.
+fn dup_key(v: &Value) -> Option<String> {
+  match v {
+    Value::Empty | Value::Error(_) => None,
+    Value::Text(t) => Some(format!("t{}", t.to_lowercase())),
+    v => Some(format!("v{}", v.display())),
+  }
+}
+
+/// What a data bar or icon rule draws in a cell (besides formats).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Decor {
+  /// Filled part of the cell (0..=1) and the bar color.
+  pub bar: Option<(f64, Color)>,
+  /// Icon shown before the value, with its color.
+  pub icon: Option<(char, Color)>,
 }
 
 static EMPTY: Value = Value::Empty;
@@ -164,6 +213,7 @@ impl Workbook {
       sheets: Vec::new(),
       next_id: 0,
       deps: Deps::default(),
+      stats: RefCell::default(),
     };
     wb.add_sheet("Sheet1");
     wb
@@ -175,6 +225,7 @@ impl Workbook {
       sheets: Vec::new(),
       next_id: 0,
       deps: Deps::default(),
+      stats: RefCell::default(),
     };
     for data in sheets {
       let id = wb.next_id;
@@ -401,8 +452,104 @@ impl Workbook {
       .conditional
       .iter()
       .filter(|c| c.contains(addr) && self.rule_holds(sheet, c, addr))
-      .fold(Format::default(), |acc, c| acc.or(&c.format))
+      .fold(Format::default(), |acc, c| {
+        let mut f = c.format;
+        // A color scale colors the background by the value's place in the range.
+        if c.kind == RuleKind::ColorScale
+          && let Value::Number(n) = self.value(sheet, addr)
+          && let Some(colors) = conditional::parse_colors(&c.values[0])
+          && let Some(t) = self.range_stats(sheet, c).position(*n)
+        {
+          f.bg = f.bg.or(Some(conditional::blend(&colors, t)));
+        }
+        acc.or(&f)
+      })
       .or(&base)
+  }
+
+  /// Data bar and icon of a cell from the first data bar / icon set rule that covers it (a
+  /// number cell).
+  pub fn decor(&self, sheet: usize, addr: CellAddr) -> Decor {
+    let mut d = Decor::default();
+    let Value::Number(n) = *self.value(sheet, addr) else {
+      return d;
+    };
+    for c in &self.sheets[sheet].conditional {
+      if !c.contains(addr) {
+        continue;
+      }
+      let stats = || self.range_stats(sheet, c);
+      match c.kind {
+        RuleKind::DataBar if d.bar.is_none() => {
+          let Some(color) = Color::parse(&c.values[0]) else {
+            continue;
+          };
+          let Some((lo, hi)) = stats().min_max() else {
+            continue;
+          };
+          // Bars start at 0 (or the smallest value below 0), like the usual automatic bars.
+          let (lo, hi) = (lo.min(0.0), hi.max(0.0));
+          let t = if hi > lo { (n - lo) / (hi - lo) } else { 1.0 };
+          d.bar = Some((t.clamp(0.0, 1.0), color));
+        }
+        RuleKind::IconSet if d.icon.is_none() => {
+          let name = c.values[0].trim().to_ascii_lowercase();
+          let Some((_, icons)) = ICON_SETS.iter().find(|(n, _)| *n == name) else {
+            continue;
+          };
+          let Some(t) = stats().position(n) else {
+            continue;
+          };
+          // Thirds of the value range, like the usual default 67% / 33% thresholds.
+          let i = if t >= 2.0 / 3.0 {
+            0
+          } else if t >= 1.0 / 3.0 {
+            1
+          } else {
+            2
+          };
+          d.icon = Some((icons[i], ICON_COLORS[i]));
+        }
+        _ => {}
+      }
+    }
+    d
+  }
+
+  /// Statistics of a rule's range (cached until a value changes).
+  pub fn range_stats(&self, sheet: usize, c: &CondFormat) -> Rc<RangeStats> {
+    let s = &self.sheets[sheet];
+    let key = (s.id, c.lo, c.hi);
+    if let Some(st) = self.stats.borrow().get(&key) {
+      return st.clone();
+    }
+    let mut st = RangeStats::default();
+    let mut add = |v: &Value| {
+      if let Value::Number(n) = v {
+        st.numbers.push(*n);
+      }
+      if let Some(k) = dup_key(v) {
+        *st.counts.entry(k).or_default() += 1;
+      }
+    };
+    let area = (c.hi.col - c.lo.col + 1) as u64 * (c.hi.row - c.lo.row + 1) as u64;
+    if area <= s.cells.len() as u64 {
+      for row in c.lo.row..=c.hi.row {
+        for col in c.lo.col..=c.hi.col {
+          add(self.value(sheet, CellAddr::new(col, row)));
+        }
+      }
+    } else {
+      for (a, cell) in &s.cells {
+        if c.contains(*a) {
+          add(&cell.value);
+        }
+      }
+    }
+    st.numbers.sort_by(f64::total_cmp);
+    let st = Rc::new(st);
+    self.stats.borrow_mut().insert(key, st.clone());
+    st
   }
 
   /// Replace a sheet's conditional formats and return the previous list.
@@ -470,6 +617,50 @@ impl Workbook {
       OddColumns => dc % 2 == 0,
       EvenColumns => dc % 2 == 1,
       Formula => matches!(operand(0), Some(r) if r.as_bool().unwrap_or(false)),
+      TopN | BottomN | TopPercent | BottomPercent => {
+        let Value::Number(n) = *v else {
+          return false;
+        };
+        let st = self.range_stats(sheet, c);
+        let len = st.numbers.len();
+        let arg = c.values[0].trim();
+        let count = match c.kind {
+          TopN | BottomN => arg.parse::<usize>().unwrap_or(0),
+          _ => {
+            let p = arg.parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0);
+            ((len as f64 * p / 100.0).floor() as usize).max(1)
+          }
+        }
+        .min(len);
+        if count == 0 {
+          return false;
+        }
+        match c.kind {
+          TopN | TopPercent => n >= st.numbers[len - count],
+          _ => n <= st.numbers[count - 1],
+        }
+      }
+      AboveAverage | BelowAverage => {
+        let (Value::Number(n), Some(mean)) = (v, self.range_stats(sheet, c).mean()) else {
+          return false;
+        };
+        if c.kind == AboveAverage {
+          *n > mean
+        } else {
+          *n < mean
+        }
+      }
+      Duplicate | Unique => {
+        let Some(k) = dup_key(v) else { return false };
+        let count = self
+          .range_stats(sheet, c)
+          .counts
+          .get(&k)
+          .copied()
+          .unwrap_or(0);
+        (count > 1) == (c.kind == Duplicate)
+      }
+      ColorScale | DataBar | IconSet => matches!(v, Value::Number(_)),
     }
   }
 
@@ -596,6 +787,7 @@ impl Workbook {
   /// Sets the raw content of a cell (empty string clears it), recalculates dependents and
   /// returns the previous raw content.
   pub fn set_cell(&mut self, sheet: usize, addr: CellAddr, raw: &str) -> String {
+    self.stats.get_mut().clear();
     let id = self.sheets[sheet].id;
     let key = (id, addr);
     let old = if raw.is_empty() {
@@ -693,6 +885,7 @@ impl Workbook {
   /// Evaluate the dirty formula cells in topological order (Kahn). Cells left over are part of,
   /// or depend on, a cycle and get `#CIRC!`.
   fn evaluate(&mut self, dirty: HashSet<Key>) {
+    self.stats.get_mut().clear();
     let mut indeg: HashMap<Key, usize> = dirty.iter().map(|k| (*k, 0)).collect();
     let mut edges: HashMap<Key, Vec<Key>> = HashMap::new();
     for p in &dirty {
@@ -1212,6 +1405,100 @@ mod tests {
     assert!(
       !holds(&rule("A1:A6", Formula, "=1/0", "", f), "A1"),
       "error is false"
+    );
+  }
+
+  #[test]
+  fn statistical_rules() {
+    let mut wb = book(&[
+      ("A1", "5"),
+      ("A2", "1"),
+      ("A3", "9"),
+      ("A4", "3"),
+      ("A5", "apple"),
+      ("A6", "Apple"),
+      ("A7", "7"),
+    ]);
+    let f = Format::default();
+    use RuleKind::*;
+    let which = |wb: &Workbook, r: &CondFormat| -> String {
+      (1..=7)
+        .filter(|i| wb.rule_holds(0, r, a(&format!("A{i}"))))
+        .map(|i| i.to_string())
+        .collect()
+    };
+    assert_eq!(which(&wb, &rule("A1:A7", TopN, "2", "", f)), "37");
+    assert_eq!(which(&wb, &rule("A1:A7", BottomN, "1", "", f)), "2");
+    assert_eq!(
+      which(&wb, &rule("A1:A7", TopN, "99", "", f)),
+      "12347",
+      "all numbers"
+    );
+    // 40% of 5 numbers = 2.
+    assert_eq!(which(&wb, &rule("A1:A7", TopPercent, "40", "", f)), "37");
+    assert_eq!(
+      which(&wb, &rule("A1:A7", BottomPercent, "1", "", f)),
+      "2",
+      "at least one"
+    );
+    // Average 5.
+    assert_eq!(which(&wb, &rule("A1:A7", AboveAverage, "", "", f)), "37");
+    assert_eq!(which(&wb, &rule("A1:A7", BelowAverage, "", "", f)), "24");
+    assert_eq!(
+      which(&wb, &rule("A1:A7", Duplicate, "", "", f)),
+      "56",
+      "case-insensitive"
+    );
+    assert_eq!(which(&wb, &rule("A1:A7", Unique, "", "", f)), "12347");
+    // Statistics follow value changes.
+    wb.set_cell(0, a("A2"), "100");
+    assert_eq!(which(&wb, &rule("A1:A7", TopN, "1", "", f)), "2");
+    wb.set_cell(0, a("A6"), "pear");
+    assert_eq!(which(&wb, &rule("A1:A7", Duplicate, "", "", f)), "");
+  }
+
+  #[test]
+  fn color_scales_bars_and_icons() {
+    use crate::format::Color;
+    let mut wb = book(&[("A1", "0"), ("A2", "5"), ("A3", "10"), ("A4", "x")]);
+    let f = Format::default();
+    wb.sheets[0].conditional = vec![
+      rule("A1:A4", RuleKind::ColorScale, "#000000 #ffffff", "", f),
+      rule("A1:A4", RuleKind::DataBar, "blue", "", f),
+      rule("A1:A4", RuleKind::IconSet, "arrows", "", f),
+    ];
+    let bg = |wb: &Workbook, c| wb.display_format(0, a(c)).bg;
+    assert_eq!(bg(&wb, "A1"), Some(Color::Rgb(0, 0, 0)));
+    assert_eq!(bg(&wb, "A2"), Some(Color::Rgb(128, 128, 128)));
+    assert_eq!(bg(&wb, "A3"), Some(Color::Rgb(255, 255, 255)));
+    assert_eq!(bg(&wb, "A4"), None, "text is not colored");
+    let d = wb.decor(0, a("A2"));
+    assert_eq!(d.bar, Some((0.5, Color::Ansi(4))));
+    assert_eq!(d.icon, Some(('→', Color::Ansi(3))));
+    assert_eq!(wb.decor(0, a("A3")).icon, Some(('↑', Color::Ansi(2))));
+    assert_eq!(wb.decor(0, a("A1")).icon, Some(('↓', Color::Ansi(1))));
+    assert_eq!(wb.decor(0, a("A4")), Decor::default());
+    // Bars start at 0.
+    wb.set_cell(0, a("A1"), "8");
+    assert_eq!(wb.decor(0, a("A2")).bar, Some((0.5, Color::Ansi(4))));
+    // A rule's color goes under its own format.
+    let red_scale = rule("B1:B2", RuleKind::ColorScale, "red green", "", f);
+    assert!(red_scale.check().is_ok());
+    assert!(
+      rule("B1:B2", RuleKind::ColorScale, "red", "", f)
+        .check()
+        .is_err()
+    );
+    assert!(
+      rule("B1:B2", RuleKind::IconSet, "stars", "", f)
+        .check()
+        .is_err()
+    );
+    assert!(rule("B1:B2", RuleKind::TopN, "0", "", f).check().is_err());
+    assert!(
+      rule("B1:B2", RuleKind::TopPercent, "101", "", f)
+        .check()
+        .is_err()
     );
   }
 

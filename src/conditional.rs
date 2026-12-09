@@ -2,7 +2,7 @@
 //! CLAUDE.md "Conditional formatting"). Evaluation lives in `workbook`.
 
 use crate::address::CellAddr;
-use crate::format::Format;
+use crate::format::{Color, Format};
 use crate::formula::{self, Expr};
 
 /// What a rule tests.
@@ -29,10 +29,21 @@ pub enum RuleKind {
   OddColumns,
   EvenColumns,
   Formula,
+  TopN,
+  BottomN,
+  TopPercent,
+  BottomPercent,
+  AboveAverage,
+  BelowAverage,
+  Duplicate,
+  Unique,
+  ColorScale,
+  DataBar,
+  IconSet,
 }
 
 impl RuleKind {
-  pub const ALL: [RuleKind; 21] = [
+  pub const ALL: [RuleKind; 32] = [
     RuleKind::Greater,
     RuleKind::Less,
     RuleKind::GreaterEq,
@@ -54,6 +65,17 @@ impl RuleKind {
     RuleKind::OddColumns,
     RuleKind::EvenColumns,
     RuleKind::Formula,
+    RuleKind::TopN,
+    RuleKind::BottomN,
+    RuleKind::TopPercent,
+    RuleKind::BottomPercent,
+    RuleKind::AboveAverage,
+    RuleKind::BelowAverage,
+    RuleKind::Duplicate,
+    RuleKind::Unique,
+    RuleKind::ColorScale,
+    RuleKind::DataBar,
+    RuleKind::IconSet,
   ];
 
   /// Name in the file.
@@ -80,6 +102,17 @@ impl RuleKind {
       RuleKind::OddColumns => "odd_columns",
       RuleKind::EvenColumns => "even_columns",
       RuleKind::Formula => "formula",
+      RuleKind::TopN => "top_n",
+      RuleKind::BottomN => "bottom_n",
+      RuleKind::TopPercent => "top_percent",
+      RuleKind::BottomPercent => "bottom_percent",
+      RuleKind::AboveAverage => "above_average",
+      RuleKind::BelowAverage => "below_average",
+      RuleKind::Duplicate => "duplicate",
+      RuleKind::Unique => "unique",
+      RuleKind::ColorScale => "color_scale",
+      RuleKind::DataBar => "data_bar",
+      RuleKind::IconSet => "icon_set",
     }
   }
 
@@ -113,6 +146,17 @@ impl RuleKind {
       RuleKind::OddColumns => "odd columns (1st, 3rd, ...)",
       RuleKind::EvenColumns => "even columns (2nd, 4th, ...)",
       RuleKind::Formula => "formula is true",
+      RuleKind::TopN => "top N values",
+      RuleKind::BottomN => "bottom N values",
+      RuleKind::TopPercent => "top N % values",
+      RuleKind::BottomPercent => "bottom N % values",
+      RuleKind::AboveAverage => "above average",
+      RuleKind::BelowAverage => "below average",
+      RuleKind::Duplicate => "duplicate values",
+      RuleKind::Unique => "unique values",
+      RuleKind::ColorScale => "color scale",
+      RuleKind::DataBar => "data bar",
+      RuleKind::IconSet => "icon set",
     }
   }
 
@@ -127,10 +171,106 @@ impl RuleKind {
       | RuleKind::OddRows
       | RuleKind::EvenRows
       | RuleKind::OddColumns
-      | RuleKind::EvenColumns => 0,
+      | RuleKind::EvenColumns
+      | RuleKind::AboveAverage
+      | RuleKind::BelowAverage
+      | RuleKind::Duplicate
+      | RuleKind::Unique => 0,
       _ => 1,
     }
   }
+
+  /// Rules that draw on their own (color, bar, icon) and need no format.
+  pub fn is_visual(self) -> bool {
+    matches!(
+      self,
+      RuleKind::ColorScale | RuleKind::DataBar | RuleKind::IconSet
+    )
+  }
+
+  /// Label of the value fields in the rule dialog.
+  pub fn value_labels(self) -> [&'static str; 2] {
+    match self {
+      RuleKind::Between | RuleKind::NotBetween => ["From", "To"],
+      RuleKind::TopN | RuleKind::BottomN => ["Count", ""],
+      RuleKind::TopPercent | RuleKind::BottomPercent => ["Percent", ""],
+      RuleKind::ColorScale => ["Colors", ""],
+      RuleKind::DataBar => ["Color", ""],
+      RuleKind::IconSet => ["Icons", ""],
+      RuleKind::Formula => ["Formula", ""],
+      _ => ["Value", ""],
+    }
+  }
+
+  /// Value the rule dialog fills in when this kind is chosen.
+  pub fn default_value(self) -> &'static str {
+    match self {
+      RuleKind::TopN | RuleKind::BottomN | RuleKind::TopPercent | RuleKind::BottomPercent => "10",
+      RuleKind::ColorScale => "red yellow green",
+      RuleKind::DataBar => "blue",
+      RuleKind::IconSet => "arrows",
+      _ => "",
+    }
+  }
+}
+
+/// Icon sets: name and the icons for the top, middle and bottom third of the range's values
+/// (colored green, yellow, red).
+pub const ICON_SETS: [(&str, [char; 3]); 3] = [
+  ("arrows", ['↑', '→', '↓']),
+  ("triangles", ['▲', '▬', '▼']),
+  ("circles", ['●', '●', '●']),
+];
+
+/// Colors of the icon thirds: green, yellow, red (ANSI).
+pub const ICON_COLORS: [Color; 3] = [Color::Ansi(2), Color::Ansi(3), Color::Ansi(1)];
+
+/// Colors of a color scale: 2 or 3 names or `#rrggbb`, separated by spaces or commas.
+pub fn parse_colors(s: &str) -> Option<Vec<Color>> {
+  let colors: Option<Vec<Color>> = s
+    .split([' ', ','])
+    .filter(|w| !w.is_empty())
+    .map(|w| Color::parse(w).filter(|c| *c != Color::Default))
+    .collect();
+  colors.filter(|c| (2..=3).contains(&c.len()))
+}
+
+/// RGB of a color for blending (ANSI colors with the usual xterm values).
+pub fn rgb(c: Color) -> (u8, u8, u8) {
+  const ANSI: [(u8, u8, u8); 16] = [
+    (0, 0, 0),
+    (205, 0, 0),
+    (0, 205, 0),
+    (205, 205, 0),
+    (0, 0, 238),
+    (205, 0, 205),
+    (0, 205, 205),
+    (229, 229, 229),
+    (127, 127, 127),
+    (255, 0, 0),
+    (0, 255, 0),
+    (255, 255, 0),
+    (92, 92, 255),
+    (255, 0, 255),
+    (0, 255, 255),
+    (255, 255, 255),
+  ];
+  match c {
+    Color::Rgb(r, g, b) => (r, g, b),
+    Color::Ansi(i) => ANSI[i as usize % 16],
+    Color::Default => (0, 0, 0),
+  }
+}
+
+/// The color at `t` (0..=1) of a scale through `colors`, evenly spaced.
+pub fn blend(colors: &[Color], t: f64) -> Color {
+  let t = t.clamp(0.0, 1.0);
+  let segments = (colors.len() - 1) as f64;
+  let i = ((t * segments).floor() as usize).min(colors.len() - 2);
+  let local = t * segments - i as f64;
+  let (a, b) = (rgb(colors[i]), rgb(colors[i + 1]));
+  let mix = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * local).round() as u8;
+  Color::Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
 }
 
 /// A conditional format: when `kind` (with its values) holds for a cell of `lo..=hi`, the
@@ -216,6 +356,37 @@ impl CondFormat {
     self.exprs[i].as_ref()
   }
 
+  /// Check the values of a rule: counts, percentages, colors and icon set names.
+  pub fn check(&self) -> Result<(), String> {
+    let v = self.values[0].trim();
+    match self.kind {
+      RuleKind::TopN | RuleKind::BottomN => match v.parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(()),
+        _ => Err(format!("Count must be a whole number from 1: {v}")),
+      },
+      RuleKind::TopPercent | RuleKind::BottomPercent => match v.parse::<f64>() {
+        Ok(p) if p > 0.0 && p <= 100.0 => Ok(()),
+        _ => Err(format!("Percent must be from 1 to 100: {v}")),
+      },
+      RuleKind::ColorScale => parse_colors(v)
+        .map(|_| ())
+        .ok_or_else(|| format!("Two or three colors (names or #rrggbb): {v}")),
+      RuleKind::DataBar => Color::parse(v)
+        .filter(|c| *c != Color::Default)
+        .map(|_| ())
+        .ok_or_else(|| format!("Not a color: {v}")),
+      RuleKind::IconSet => {
+        let names: Vec<&str> = ICON_SETS.iter().map(|(n, _)| *n).collect();
+        if names.contains(&v.to_ascii_lowercase().as_str()) {
+          Ok(())
+        } else {
+          Err(format!("Icon set must be one of {}", names.join(", ")))
+        }
+      }
+      _ => Ok(()),
+    }
+  }
+
   /// Short description for the rules manager: `value > 10`, `even rows`, ...
   pub fn describe(&self) -> String {
     let [a, b] = &self.values;
@@ -229,6 +400,12 @@ impl CondFormat {
         .to_string(),
       1 if self.kind == RuleKind::Formula => {
         format!("formula {}{a}", if a.starts_with('=') { "" } else { "=" })
+      }
+      1 if matches!(self.kind, RuleKind::TopN | RuleKind::BottomN) => {
+        self.kind.label().replace('N', a)
+      }
+      1 if matches!(self.kind, RuleKind::TopPercent | RuleKind::BottomPercent) => {
+        self.kind.label().replace("N ", a)
       }
       1 => format!("{} {a}", self.kind.label()),
       _ => format!("{} {a} and {b}", self.kind.label()),
