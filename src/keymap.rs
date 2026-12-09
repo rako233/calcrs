@@ -536,6 +536,26 @@ impl Default for Keymap {
   }
 }
 
+/// Check a leader key for the settings: a valid key that is not a plain character and is not
+/// bound on its own in navigate mode (it could never start a sequence then).
+pub fn check_leader(leader: &str, user: &KeymapConfig) -> Result<(), String> {
+  let chord = Chord::parse(leader.trim()).map_err(|e| format!("Leader key: {e}"))?;
+  if chord.is_printable() {
+    return Err(format!(
+      "Leader key '{leader}' must not be a plain character"
+    ));
+  }
+  let (map, _) = Keymap::new(user, leader.trim());
+  let m = map.lookup(KeyMode::Navigate, &[chord]);
+  if let Some(a) = m.exact {
+    return Err(format!(
+      "Leader key '{leader}' is already bound to {}",
+      a.name()
+    ));
+  }
+  Ok(())
+}
+
 impl Keymap {
   /// Defaults plus user overrides. Invalid entries are skipped and reported as warnings.
   /// `leader` replaces `<leader>` in all bindings; an invalid leader falls back to the default.

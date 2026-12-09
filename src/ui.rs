@@ -335,6 +335,10 @@ fn draw_settings_dialog(f: &mut Frame, app: &App) {
       ),
       label("Theme", S::THEME),
     ),
+    Line::from(vec![
+      label("Leader key", S::LEADER),
+      input(&d.config.leader, S::LEADER),
+    ]),
     Line::from(""),
     row(
       choices(
@@ -415,6 +419,12 @@ fn draw_settings_dialog(f: &mut Frame, app: &App) {
     Err(e) => Line::from(Span::styled(format!(" {e}"), st.cell_error.patch(st.menu))),
   });
   lines.push(Line::from(""));
+  if d.field == S::LEADER {
+    lines.push(Line::from(Span::styled(
+      " Leader: a ctrl/alt or special key, e.g. ctrl+space, ctrl+t, f9",
+      st.menu_disabled,
+    )));
+  }
   let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
   lines.push(Line::from(Span::styled(
     format!(
