@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::address::CellAddr;
-use crate::format::{Format, RangeFormat};
+use crate::format::{Format, NumberKind, RangeFormat};
 use crate::formula::{
   self, Axis, Ctx, Expr, Lookup, ParseError, Shift, VOLATILE, adjust_references,
 };
@@ -60,6 +60,9 @@ pub struct Sheet {
   /// place. `A1` = nothing frozen.
   pub freeze: CellAddr,
 }
+
+/// How deep number kinds are inferred through chains of formulas.
+const INFER_DEPTH: u8 = 16;
 
 /// Width of a column without explicit width (including the 1 character gap to the next one).
 pub const DEFAULT_COL_WIDTH: u16 = 10;
@@ -362,11 +365,95 @@ impl Workbook {
       .or(&s.format)
   }
 
-  /// Effective format: cell -> ranges -> sheet, resolved per attribute.
+  /// Effective format: cell -> ranges -> sheet, resolved per attribute; a formula without a
+  /// number format gets the one inferred from its inputs (`=A1+30` of a date is a date).
   pub fn effective_format(&self, sheet: usize, addr: CellAddr) -> Format {
-    self
+    self.format_at_depth(sheet, addr, INFER_DEPTH)
+  }
+
+  fn format_at_depth(&self, sheet: usize, addr: CellAddr, depth: u8) -> Format {
+    let mut f = self
       .format(sheet, addr)
-      .or(&self.inherited_format(sheet, addr))
+      .or(&self.inherited_format(sheet, addr));
+    if f.number.is_none() && depth > 0 {
+      f.number = self.inferred_kind(sheet, addr, depth - 1);
+    }
+    f
+  }
+
+  /// Number kind a formula's result inherits from its inputs, like common spreadsheets: references pass
+  /// their kind on; `date + number` is a date, `date - date` a number of days, `date + time`
+  /// a date and time; `TODAY`/`DATE` are dates, `NOW` a date and time; `MIN`, `MAX`, `SUM`,
+  /// `AVERAGE`, `ROUND` take the kind of their first argument (of a range: its top-left
+  /// cell); `IF`/`IFERROR` that of their result branches; `x%` is a percentage. `General`
+  /// is never inferred. Chains are followed `depth` levels deep (this also stops cycles).
+  fn inferred_kind(&self, sheet: usize, addr: CellAddr, depth: u8) -> Option<NumberKind> {
+    let Some(Ok(e)) = &self.sheets[sheet].cells.get(&addr)?.formula else {
+      return None;
+    };
+    self.infer(sheet, e, depth)
+  }
+
+  fn infer(&self, sheet: usize, e: &Expr, depth: u8) -> Option<NumberKind> {
+    use NumberKind::*;
+    use formula::BinOp;
+    let at = |name: &Option<String>| match name {
+      None => Some(sheet),
+      Some(n) => self
+        .sheets
+        .iter()
+        .position(|s| s.name.eq_ignore_ascii_case(n)),
+    };
+    // Kind of a referenced cell: its own number format, else inferred.
+    let cell_kind = |s: usize, a: CellAddr| {
+      self
+        .format_at_depth(s, a, depth)
+        .number
+        .filter(|k| *k != General)
+    };
+    let arg = |e: &Expr| match e {
+      Expr::Range {
+        sheet: n,
+        start,
+        end,
+      } => {
+        let (a, b) = (start.addr, end.addr);
+        cell_kind(at(n)?, CellAddr::new(a.col.min(b.col), a.row.min(b.row)))
+      }
+      e => self.infer(sheet, e, depth),
+    };
+    match e {
+      Expr::Ref { sheet: n, cell } => cell_kind(at(n)?, cell.addr),
+      Expr::Percent(_) => Some(Percent),
+      Expr::Unary(_, e) => self.infer(sheet, e, depth),
+      Expr::Binary(op @ (BinOp::Add | BinOp::Sub), a, b) => {
+        let (ka, kb) = (self.infer(sheet, a, depth), self.infer(sheet, b, depth));
+        match (op, ka, kb) {
+          (BinOp::Add, Some(Date), Some(Time)) | (BinOp::Add, Some(Time), Some(Date)) => {
+            Some(DateTime)
+          }
+          (_, Some(Date | DateTime), Some(Date | DateTime)) => None,
+          (_, Some(DateTime), Some(Time)) => Some(DateTime),
+          (BinOp::Add, Some(Time), Some(DateTime)) => Some(DateTime),
+          (_, Some(k), Some(k2)) if k == k2 => Some(k),
+          (_, Some(k), None) => Some(k),
+          (BinOp::Add, None, Some(k)) => Some(k),
+          _ => None,
+        }
+      }
+      Expr::Call(name, args) => match name.as_str() {
+        "TODAY" | "DATE" => Some(Date),
+        "NOW" => Some(DateTime),
+        "MIN" | "MAX" | "SUM" | "AVERAGE" | "ROUND" => args.first().and_then(arg),
+        "IF" => args
+          .get(1)
+          .and_then(arg)
+          .or_else(|| args.get(2).and_then(arg)),
+        "IFERROR" => args.first().and_then(arg),
+        _ => None,
+      },
+      _ => None,
+    }
   }
 
   /// Set a cell's format and return the previous one.
@@ -873,6 +960,75 @@ mod tests {
     assert!(wb.deps.volatile.contains(&(id, a("A1"))));
     wb.set_cell(0, a("A1"), "5");
     assert!(wb.deps.volatile.is_empty(), "no longer volatile");
+  }
+
+  #[test]
+  fn number_kind_inferred_from_inputs() {
+    let mut wb = book(&[
+      ("A1", "2026-12-09"),
+      ("A2", "06:00"),
+      ("A3", "50%"),
+      ("A4", "7"),
+      ("B1", "=A1+30"),
+      ("B2", "=B1-A1"),
+      ("B3", "=A1+A2"),
+      ("B4", "=A2+A2"),
+      ("B5", "=A3*2"),
+      ("B6", "=MAX(A1:A2)"),
+      ("B7", "=IF(A4>1, B1, 0)"),
+      ("B8", "=TODAY()+1"),
+      ("B9", "=NOW()"),
+      ("C1", "=B1+1"),
+      ("C2", "=C2+1"),
+      ("C3", "=A3"),
+      ("C4", "=4-A1"),
+      ("C5", "=A4+1"),
+      ("C6", "=20%"),
+    ]);
+    // Typed literals get formats in the app; set them here.
+    for (cell, k) in [
+      ("A1", NumberKind::Date),
+      ("A2", NumberKind::Time),
+      ("A3", NumberKind::Percent),
+    ] {
+      wb.set_format(
+        0,
+        a(cell),
+        Format {
+          number: Some(k),
+          ..Default::default()
+        },
+      );
+    }
+    let kind = |wb: &Workbook, c: &str| wb.effective_format(0, a(c)).number;
+    use NumberKind::*;
+    for (c, want) in [
+      ("B1", Some(Date)),
+      ("B2", None),
+      ("B3", Some(DateTime)),
+      ("B4", Some(Time)),
+      ("B5", None),
+      ("B6", Some(Date)),
+      ("B7", Some(Date)),
+      ("B8", Some(Date)),
+      ("B9", Some(DateTime)),
+      ("C1", Some(Date)),
+      ("C2", None),
+      ("C3", Some(Percent)),
+      ("C4", None),
+      ("C5", None),
+      ("C6", Some(Percent)),
+    ] {
+      assert_eq!(kind(&wb, c), want, "{c}");
+    }
+    // An explicit format wins; general stops the inference.
+    let general = Format {
+      number: Some(General),
+      ..Default::default()
+    };
+    wb.set_format(0, a("B1"), general);
+    assert_eq!(kind(&wb, "B1"), Some(General));
+    assert_eq!(kind(&wb, "C1"), None);
   }
 
   #[test]
