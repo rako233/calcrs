@@ -728,8 +728,8 @@ Rule" dialog.
   list).
 - Inserting/deleting rows/columns moves and resizes rule ranges like range formats and
   adjusts their formulas; renaming/deleting sheets and moving cut blocks rewrite rule
-  formulas like cell formulas (`rewrite_formulas`); rule ranges do not move with a cut
-  block; sorting does not change rules.
+  formulas like cell formulas (`rewrite_formulas`); a cut block takes the parts of rules
+  inside it along (see "Copy and paste"); sorting does not change rules.
 - File: per sheet `conditional:` in priority order:
   `- { range: A2:D20, rule: even_rows, style: band }`,
   `- { range: B2:B20, rule: between, value: '1', value2: =$F$1, style: bold }`. Unknown
@@ -758,7 +758,14 @@ Concept (2026-12-09), implemented.
   - formulas inside the block keep pointing at the same cells: references into the block
     move along, others stay (with a prefix for the old sheet if the block changed sheets);
   - references to cells the block was pasted over (outside the source) become `#REF!`;
-  - range formats completely inside the block move with it; partly covered ones stay;
+  - range formats and conditional rules go with the cells (decided 2026-12-09): each one is
+    split at the block's border into up to four staying rectangles plus the part inside,
+    which moves (range formats appended to the target's list, rules put at the top of it).
+    Split rules keep formatting the same cells: relative references in their formulas shift
+    to the part's top-left, banding swaps odd/even when the part starts an odd number of
+    rows/columns in, and formulas of moved parts follow the block like formulas in it.
+    Rules lose the area pasted over (like common spreadsheets); range formats there stay (the pasted cell
+    formats override them);
   - paste content only / format only after a cut moves only that part (references are
     updated only when content moves).
   Implemented with `formula::BlockMove` and `move_references`.

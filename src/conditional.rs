@@ -185,6 +185,29 @@ impl CondFormat {
     Self::new(lo, hi, self.kind, self.values.clone(), self.format)
   }
 
+  /// The part `lo..=hi` of this rule's range as a rule of its own that formats its cells the
+  /// same way: relative references in formulas shift to the new top-left, and banding swaps
+  /// odd/even when the part starts an odd number of rows/columns in.
+  pub fn piece(&self, lo: CellAddr, hi: CellAddr) -> Self {
+    let (dc, dr) = (
+      lo.col as i64 - self.lo.col as i64,
+      lo.row as i64 - self.lo.row as i64,
+    );
+    let values = self.values.clone().map(|v| match v.strip_prefix('=') {
+      Some(f) => format!("={}", formula::shift_references(f, dc, dr)),
+      None if self.kind == RuleKind::Formula => formula::shift_references(&v, dc, dr),
+      None => v,
+    });
+    let kind = match self.kind {
+      RuleKind::OddRows if dr % 2 != 0 => RuleKind::EvenRows,
+      RuleKind::EvenRows if dr % 2 != 0 => RuleKind::OddRows,
+      RuleKind::OddColumns if dc % 2 != 0 => RuleKind::EvenColumns,
+      RuleKind::EvenColumns if dc % 2 != 0 => RuleKind::OddColumns,
+      k => k,
+    };
+    Self::new(lo, hi, kind, values, self.format)
+  }
+
   pub fn contains(&self, a: CellAddr) -> bool {
     (self.lo.col..=self.hi.col).contains(&a.col) && (self.lo.row..=self.hi.row).contains(&a.row)
   }
@@ -235,5 +258,13 @@ mod tests {
     assert_eq!(f.describe(), "formula =B2>3");
     assert!(f.expr(0).unwrap().is_ok(), "formula without '='");
     assert!(r(RuleKind::Formula, "=1+", "").expr(0).unwrap().is_err());
+    // Pieces keep formatting the same cells.
+    let odd = r(RuleKind::OddRows, "", "");
+    assert_eq!(odd.piece(a(0, 2), a(2, 5)).kind, RuleKind::EvenRows);
+    assert_eq!(odd.piece(a(1, 3), a(2, 5)).kind, RuleKind::OddRows);
+    let f = r(RuleKind::Formula, "B2>$C$1", "").piece(a(1, 3), a(2, 5));
+    assert_eq!(f.values[0], "C4>$C$1");
+    let b = between.piece(a(0, 2), a(2, 5));
+    assert_eq!(b.values, ["1".to_string(), "=$F$1".to_string()]);
   }
 }
