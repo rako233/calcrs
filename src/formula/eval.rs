@@ -34,6 +34,7 @@ impl Ctx<'_> {
       Expr::Text(s) => Value::Text(s.clone()),
       Expr::Bool(b) => Value::Bool(*b),
       Expr::Name(_) => Value::Error(ErrorKind::Name),
+      Expr::RefError => Value::Error(ErrorKind::Ref),
       Expr::Ref { sheet, cell } => match self.resolve(sheet) {
         Some(id) => self.book.value(id, cell.addr),
         None => Value::Error(ErrorKind::Ref),

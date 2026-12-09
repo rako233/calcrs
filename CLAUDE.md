@@ -306,7 +306,8 @@ keymap:
 All actions are named, and menus, key bindings and any later command line call the same action
 layer. Current actions:
 
-- Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `format_dialog`, `range_manager`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
+- Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `format_dialog`, `range_manager`, `copy`, `cut`, `paste`,
+  `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
@@ -320,9 +321,10 @@ layer. Current actions:
 Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f12` save as, `ctrl+o` open, `ctrl+z` /
 `ctrl+y` undo/redo, `shift+f11` new sheet, `ctrl+pageup/pagedown` switch sheet, arrows, `tab` /
 `backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell,
-`shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
+`shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+c/x/v` copy/cut/paste, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
-format, `f` Format dialog, `r` range manager, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+format, `f` Format dialog, `r` range manager, `v v` / `v c` / `v f` paste / content only /
+format only, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
 `backtab`/`up` previous, `left`/`right` change, `delete`/`backspace` inherit (or remove),
@@ -491,7 +493,7 @@ Text is then number-formatted, aligned, and truncated or replaced by `###`.
 
 ### Copy and paste
 
-Concept (2026-12-09), not implemented yet.
+Concept (2026-12-09), implemented.
 
 - `ctrl+c` copy, `ctrl+x` cut, `ctrl+v` paste (content and format). Paste special:
   `<leader> v c` content only, `<leader> v f` format only, `<leader> v v` both. Edit menu: Copy,
@@ -507,12 +509,20 @@ Concept (2026-12-09), not implemented yet.
   source is cleared. Updating other formulas that point to the moved cells comes later.
 - Content only: formats at the target stay. Format only: contents at the target stay.
 - A paste (including the clearing of a cut source) is one undo step.
+- After pasting, the pasted area is selected. A cut can be pasted once (then the clipboard is
+  empty); the cut source loses what is pasted (content and/or cell formats; range and sheet
+  formats stay).
+- Pasted formats are stored without the attributes the target cell inherits anyway.
+- Implementation: `formula::shift_references` rewrites the formula source text (spacing and
+  case stay; shifted references are written upper case, a range as `A1:B2`). A reference or
+  range moved off the sheet becomes `#REF!`, together with its sheet prefix. `#REF!` is a
+  literal in formulas (lexer token, `Expr::RefError`) that evaluates to the `#REF!` error.
 - Later: system clipboard (text as tab-separated values, e.g. via OSC 52).
 
 ### Menu
 
-- Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Edit
-  cell, Clear contents, Go to first cell), **Sheet** (New sheet, Next sheet, Previous sheet),
+- Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Cut, Copy,
+  Paste, Paste content only, Paste format only, Edit cell, Clear contents, Go to first cell), **Sheet** (New sheet, Next sheet, Previous sheet),
   **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…), **Data** (Sort ascending, Sort
   descending). Data items are shown disabled until implemented.
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for

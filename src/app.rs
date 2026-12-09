@@ -10,6 +10,7 @@ use crate::config::Settings;
 use crate::dialog::{FormatDialog, Level, Outcome};
 use crate::file;
 use crate::format::{Format, NumberSettings, RangeFormat};
+use crate::formula::shift_references;
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
@@ -71,6 +72,33 @@ impl Mode {
       Mode::Dialog | Mode::Ranges { .. } => KeyMode::Dialog,
     }
   }
+}
+
+/// What a paste writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasteKind {
+  Both,
+  Content,
+  Format,
+}
+
+/// One copied cell: raw content and effective format (all levels resolved).
+#[derive(Debug, Clone)]
+struct ClipCell {
+  raw: String,
+  format: Format,
+}
+
+/// Internal clipboard: a rectangle of cells, row-major.
+#[derive(Debug, Clone)]
+struct Clipboard {
+  /// Top-left source cell (formulas are shifted by the distance to the target).
+  origin: CellAddr,
+  width: u32,
+  height: u32,
+  cells: Vec<ClipCell>,
+  /// Set by cut: the source sheet, cleared on paste.
+  cut: Option<SheetId>,
 }
 
 /// Destructive actions that need the key pressed twice when there are unsaved changes.
@@ -168,6 +196,7 @@ pub struct App {
   pub mode: Mode,
   pub edit: EditLine,
   pub prompt: EditLine,
+  clipboard: Option<Clipboard>,
   /// State of the Format dialog while it is open.
   pub dialog: Option<FormatDialog>,
   pub path: Option<PathBuf>,
@@ -201,6 +230,7 @@ impl App {
       edit: EditLine::default(),
       prompt: EditLine::default(),
       dialog: None,
+      clipboard: None,
       path: None,
       message,
       confirm: None,
@@ -719,6 +749,11 @@ impl App {
         self.mode = Mode::Edit;
       }
       Action::ClearCell => self.clear_selection_contents(),
+      Action::Copy => self.copy(false),
+      Action::Cut => self.copy(true),
+      Action::Paste => self.paste(PasteKind::Both),
+      Action::PasteContent => self.paste(PasteKind::Content),
+      Action::PasteFormat => self.paste(PasteKind::Format),
       // Toggles follow the cursor cell, like Excel: if it is bold, the selection becomes
       // not bold, otherwise all of it becomes bold.
       Action::ToggleBold => self.change_format(|cur, f| Format {
@@ -845,6 +880,140 @@ impl App {
       })
       .collect();
     self.history.record(ops, loc);
+  }
+
+  // ---- copy and paste
+
+  fn copy(&mut self, cut: bool) {
+    let (lo, hi) = self.selection();
+    let sheet = self.active_sheet;
+    let cells = self
+      .selected_cells()
+      .map(|a| ClipCell {
+        raw: self.book.raw(sheet, a).to_string(),
+        format: self.book.effective_format(sheet, a),
+      })
+      .collect();
+    self.clipboard = Some(Clipboard {
+      origin: lo,
+      width: hi.col - lo.col + 1,
+      height: hi.row - lo.row + 1,
+      cells,
+      cut: cut.then(|| self.active_id()),
+    });
+    let what = if cut { "Cut" } else { "Copied" };
+    let range = if lo == hi {
+      lo.to_string()
+    } else {
+      format!("{lo}:{hi}")
+    };
+    self.message = Some(format!("{what} {range}"));
+  }
+
+  /// Paste at the selection as one undo step. A single copied cell fills the whole selection;
+  /// otherwise the block goes to the selection's top-left corner. After a cut the source is
+  /// cleared (content and/or cell formats, whatever is pasted) and formulas are not shifted.
+  fn paste(&mut self, kind: PasteKind) {
+    let Some(clip) = self.clipboard.clone() else {
+      self.message = Some("Clipboard is empty".into());
+      return;
+    };
+    let loc = self.location();
+    let sheet = self.active_sheet;
+    let id = loc.sheet;
+    let (lo, hi) = self.selection();
+    let (w, h) = if clip.width == 1 && clip.height == 1 {
+      (hi.col - lo.col + 1, hi.row - lo.row + 1)
+    } else {
+      (clip.width, clip.height)
+    };
+    let content = kind != PasteKind::Format;
+    let format = kind != PasteKind::Content;
+    let mut ops = Vec::new();
+
+    // A cut source is cleared first, so cells pasted over it keep the pasted values.
+    if let Some(src_id) = clip.cut
+      && let Some(src) = self.book.index_of(src_id)
+    {
+      for r in 0..clip.height {
+        for c in 0..clip.width {
+          let addr = CellAddr::new(clip.origin.col + c, clip.origin.row + r);
+          if content {
+            let old = self.book.set_cell(src, addr, "");
+            if !old.is_empty() {
+              ops.push(Op::SetCell {
+                sheet: src_id,
+                addr,
+                old,
+                new: String::new(),
+              });
+            }
+          }
+          if format {
+            let old = self.book.set_format(src, addr, Format::default());
+            if !old.is_empty() {
+              ops.push(Op::SetFormat {
+                sheet: src_id,
+                addr,
+                old,
+                new: Format::default(),
+              });
+            }
+          }
+        }
+      }
+    }
+
+    for r in 0..h {
+      for c in 0..w {
+        let addr = CellAddr::new(lo.col + c, lo.row + r);
+        let cell = &clip.cells[((r % clip.height) * clip.width + c % clip.width) as usize];
+        if content {
+          let source = CellAddr::new(
+            clip.origin.col + c % clip.width,
+            clip.origin.row + r % clip.height,
+          );
+          let new = match cell.raw.strip_prefix('=') {
+            Some(f) if clip.cut.is_none() => {
+              let dc = addr.col as i64 - source.col as i64;
+              let dr = addr.row as i64 - source.row as i64;
+              format!("={}", shift_references(f, dc, dr))
+            }
+            _ => cell.raw.clone(),
+          };
+          let old = self.book.set_cell(sheet, addr, &new);
+          if old != new {
+            ops.push(Op::SetCell {
+              sheet: id,
+              addr,
+              old,
+              new,
+            });
+          }
+        }
+        if format {
+          // Stored on cell level, without what the target inherits anyway.
+          let inherited = self.book.inherited_format(sheet, addr);
+          let new = cell.format.without_inherited(&inherited);
+          let old = self.book.set_format(sheet, addr, new);
+          if old != new {
+            ops.push(Op::SetFormat {
+              sheet: id,
+              addr,
+              old,
+              new,
+            });
+          }
+        }
+      }
+    }
+    if clip.cut.is_some() {
+      self.clipboard = None;
+    }
+    self.history.record(ops, loc);
+    // Select what was pasted.
+    self.cursor = lo;
+    self.anchor = (w > 1 || h > 1).then(|| CellAddr::new(lo.col + w - 1, lo.row + h - 1));
   }
 
   /// Change the cell-level format of all selected cells as one undo step. `change` gets the
@@ -1106,6 +1275,107 @@ mod tests {
     );
     press(&mut app, "ctrl+z");
     assert!(app.book.sheets[0].format.is_empty());
+  }
+
+  #[test]
+  fn copy_paste_shifts_formulas_and_formats() {
+    let mut app = app();
+    type_str(&mut app, "1"); // A1
+    type_str(&mut app, "2"); // A2
+    type_str(&mut app, "=A1+A2*$A$1"); // A3
+    press(&mut app, "up ctrl+b ctrl+c right ctrl+v");
+    assert_eq!(app.book.raw(0, addr("B3")), "=B1+B2*$A$1");
+    assert_eq!(app.book.format(0, addr("B3")).bold, Some(true));
+    assert_eq!(app.book.value(0, addr("B3")).display(), "0");
+    // Off the sheet: #REF!.
+    press(&mut app, "up up ctrl+v");
+    assert_eq!(app.book.raw(0, addr("B1")), "=#REF!+#REF!*$A$1");
+    assert_eq!(app.book.value(0, addr("B1")).display(), "#REF!");
+    press(&mut app, "ctrl+z ctrl+z");
+    assert_eq!(
+      app.book.raw(0, addr("B3")),
+      "",
+      "each paste is one undo step"
+    );
+    assert!(app.book.format(0, addr("B3")).is_empty());
+  }
+
+  #[test]
+  fn paste_variants() {
+    let mut app = app();
+    type_str(&mut app, "x"); // A1
+    press(&mut app, "up ctrl+b ctrl+c down");
+    type_str(&mut app, "y"); // A2, keeps its content on format-only paste
+    press(&mut app, "up ctrl+space v f");
+    assert_eq!(app.book.raw(0, addr("A2")), "y");
+    assert_eq!(app.book.format(0, addr("A2")).bold, Some(true));
+    press(&mut app, "down");
+    press(&mut app, "ctrl+u ctrl+space v c");
+    assert_eq!(app.book.raw(0, addr("A3")), "x");
+    let f = app.book.format(0, addr("A3"));
+    assert_eq!(
+      (f.bold, f.underline),
+      (None, Some(true)),
+      "content only keeps the format"
+    );
+  }
+
+  #[test]
+  fn single_cell_fills_selection_and_block_pastes_at_corner() {
+    let mut app = app();
+    type_str(&mut app, "=ROW_X"); // not a ref
+    press(&mut app, "up");
+    type_str(&mut app, "=B1*2"); // A1
+    press(&mut app, "up ctrl+c down shift+down shift+right ctrl+v");
+    assert_eq!(app.book.raw(0, addr("A2")), "=B2*2");
+    assert_eq!(app.book.raw(0, addr("B3")), "=C3*2");
+    assert_eq!(
+      app.selection(),
+      (addr("A2"), addr("B3")),
+      "pasted area selected"
+    );
+    // Block copy, pasted at the top-left of a larger selection.
+    press(&mut app, "ctrl+c esc down down down ctrl+v");
+    assert_eq!(app.book.raw(0, addr("A5")), "=B5*2");
+    assert_eq!(app.book.raw(0, addr("B6")), "=C6*2");
+    assert_eq!(app.book.raw(0, addr("A7")), "");
+  }
+
+  #[test]
+  fn cut_moves_without_shifting() {
+    let mut app = app();
+    type_str(&mut app, "5");
+    type_str(&mut app, "=A1*2"); // A2
+    press(&mut app, "up ctrl+b ctrl+x right right ctrl+v");
+    assert_eq!(app.book.raw(0, addr("C2")), "=A1*2", "not shifted");
+    assert_eq!(app.book.format(0, addr("C2")).bold, Some(true));
+    assert_eq!(app.book.raw(0, addr("A2")), "");
+    assert!(app.book.format(0, addr("A2")).is_empty());
+    press(&mut app, "ctrl+v");
+    assert_eq!(
+      app.message.as_deref(),
+      Some("Clipboard is empty"),
+      "cut pastes once"
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(
+      app.book.raw(0, addr("A2")),
+      "=A1*2",
+      "one undo step restores both"
+    );
+    assert_eq!(app.book.raw(0, addr("C2")), "");
+    assert_eq!(app.book.format(0, addr("A2")).bold, Some(true));
+  }
+
+  #[test]
+  fn cut_onto_overlapping_target() {
+    let mut app = app();
+    type_str(&mut app, "a");
+    type_str(&mut app, "b");
+    press(&mut app, "up up shift+down ctrl+x esc ctrl+v"); // cursor is on A2
+    assert_eq!(app.book.raw(0, addr("A1")), "");
+    assert_eq!(app.book.raw(0, addr("A2")), "a");
+    assert_eq!(app.book.raw(0, addr("A3")), "b");
   }
 
   #[test]

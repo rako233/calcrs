@@ -79,6 +79,8 @@ pub enum Expr {
   Call(String, Vec<Expr>),
   /// Unknown identifier; evaluates to `#NAME?`.
   Name(String),
+  /// `#REF!` in the source.
+  RefError,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,6 +170,7 @@ impl Parser {
     match self.next() {
       Some(Token::Number(n)) => Ok(Expr::Number(n)),
       Some(Token::Text(s)) => Ok(Expr::Text(s)),
+      Some(Token::RefError) => Ok(Expr::RefError),
       Some(Token::Minus) => Ok(Expr::Unary(UnOp::Neg, Box::new(self.expr(PREFIX_BP)?))),
       Some(Token::Plus) => Ok(Expr::Unary(UnOp::Plus, Box::new(self.expr(PREFIX_BP)?))),
       Some(Token::LParen) => {
