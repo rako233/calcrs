@@ -210,6 +210,16 @@ impl Workbook {
     old.unwrap_or_default()
   }
 
+  /// Replace a sheet's range formats and return the previous list.
+  pub fn set_ranges(&mut self, sheet: usize, ranges: Vec<RangeFormat>) -> Vec<RangeFormat> {
+    std::mem::replace(&mut self.sheets[sheet].ranges, ranges)
+  }
+
+  /// Replace a sheet's sheet-level format and return the previous one.
+  pub fn set_sheet_format(&mut self, sheet: usize, format: Format) -> Format {
+    std::mem::replace(&mut self.sheets[sheet].format, format)
+  }
+
   pub fn value(&self, sheet: usize, addr: CellAddr) -> &Value {
     self.sheets[sheet]
       .cells

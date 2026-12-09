@@ -79,6 +79,9 @@ pub static MENUS: &[Menu] = &[
       item("&Underline", Action::ToggleUnderline),
       sep(),
       item("&Clear formatting", Action::ClearFormat),
+      sep(),
+      item("&Format…", Action::FormatDialog),
+      item("&Ranges…", Action::RangeManager),
     ],
   },
   Menu {

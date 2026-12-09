@@ -49,6 +49,7 @@ From top to bottom:
   - `config`: `config.yaml` -> `Settings` (keymap, styles, number separators, undo limit, key
     timeout, warnings)
   - `format`: format attributes, levels, number display with separators
+  - `dialog`: Format dialog state (fields, choices, custom color input)
   - `keymap`: key parsing (`Chord`), named `Action`s, default bindings, sequence lookup
   - `theme`: theme files -> ratatui styles, truecolor fallback
   - `menu`: menu bar content (titles, items -> actions, accelerators)
@@ -258,10 +259,12 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   Format, `Alt+D` Data) or `F10` (File). Left/Right switch menus (wrapping), Up/Down move between
   items (skipping separators and disabled items), `Enter` runs the item, a letter runs the item
   with that underlined accelerator, `Esc`/`F10` close. See "Menu".
+- **Dialog** (status `FORMAT` / `RANGES`): the Format dialog and the range manager, see
+  "Formatting".
 - **Prompt**: one-line input in the status line (file name for Save as / Open). `Enter` accepts,
   `Esc` cancels.
 
-Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`; prompts use the
+Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`, `dialog`; prompts use the
 `edit` map), in `config.yaml`, mapping a key or a **key sequence** to a named action. User entries
 are applied on top of the defaults; mapping a key to `null` or `none` removes a binding.
 
@@ -303,12 +306,14 @@ keymap:
 All actions are named, and menus, key bindings and any later command line call the same action
 layer. Current actions:
 
-- Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
+- Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `format_dialog`, `range_manager`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
   File), `menu_file`, `menu_edit`, `menu_sheet`, `menu_format`, `menu_data`.
 - Menu: `menu_left`, `menu_right`, `menu_up`, `menu_down`, `menu_select`, `menu_close`.
+- Dialog: `dialog_next`, `dialog_prev`, `dialog_left`, `dialog_right`, `dialog_delete`,
+  `dialog_move_up`, `dialog_move_down`, `dialog_ok`, `dialog_cancel`.
 - Edit: `commit_down`, `commit_right`, `cancel`, `cursor_left/right`, `cursor_word_left/right`,
   `cursor_line_start/end`, `delete_back`, `delete_forward`.
 
@@ -317,9 +322,11 @@ Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f1
 `backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell,
 `shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
-format, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+format, `f` Format dialog, `r` range manager, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
-`ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`.
+`ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
+`backtab`/`up` previous, `left`/`right` change, `delete`/`backspace` inherit (or remove),
+`shift+up/down` move, `enter` OK, `esc` cancel.
 
 ### Selection
 
@@ -335,9 +342,9 @@ sheet. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 
 ### Formatting
 
-Concept agreed on 2026-12-09. Status: the model, all three levels, rendering, number separators,
-theme palette and file format are implemented; the Format dialog and the range manager are not
-yet (range and sheet formats can so far only be written by hand in the file).
+Concept agreed on 2026-12-09. Status: implemented (model, three levels, rendering, number
+separators, theme palette, file format, Format dialog, range manager). Not yet: moving range
+rectangles when rows/columns are inserted or deleted (that feature does not exist yet).
 
 **Levels and precedence.** Formatting exists on three levels: **cell**, **range** and **sheet**.
 Every attribute is optional ("inherit"), and each attribute is resolved separately: the effective
@@ -443,6 +450,20 @@ Text is then number-formatted, aligned, and truncated or replaced by `###`.
 - Italic is `<leader> i` (no direct default: `Ctrl+I` is the same byte as `Tab` in most
   terminals, and `alt+` combos collide with window managers). `Ctrl+B` is free here: the user's
   tmux prefix is `Ctrl+A`, so default bindings and config examples must not use `Ctrl+A`.
+- Format dialog as built (differences to the sketch above): no OK/Cancel buttons, `Enter` is OK
+  from any field and `Esc` cancels; one field per line (bold, italic, ... each its own line);
+  the selected choice is shown in brackets. Plain keys in the dialog: `space` next value, a
+  field's underlined letter focuses it, hex digits type into a custom color. A custom color
+  needs all 6 digits, otherwise OK is refused with a message.
+- Switching "Apply to" loads the format stored at that level (cursor cell / the range with
+  exactly the selection's rectangle, if any / sheet). For *Cells* only the attributes changed
+  in the dialog are applied to each selected cell; others keep their own values.
+- *Range*: if a range format with the same rectangle exists (last one), it is edited instead of
+  adding a duplicate; setting every attribute to inherit removes it.
+- Range manager (`<leader> r`): list in priority order with a preview and the generated style
+  name; `enter` edits (dialog fixed to that range, returns to the list), `delete` removes,
+  `shift+up/down` moves. Every change is one undo step (`Op::SetRanges` holds the old/new list;
+  `Op::SetSheetFormat` for the sheet level).
 - Generated style names: `bold`, `no-bold` (explicit false), `strike`, `fg-red`, `bg-102030`
   (rgb without `#`), alignment name, `dec2`, `thousands`, joined by `_` in that order; an empty
   format is `plain`.
@@ -492,7 +513,7 @@ Concept (2026-12-09), not implemented yet.
 
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Edit
   cell, Clear contents, Go to first cell), **Sheet** (New sheet, Next sheet, Previous sheet),
-  **Format** (Bold, Italic, Underline, Clear formatting), **Data** (Sort ascending, Sort
+  **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…), **Data** (Sort ascending, Sort
   descending). Data items are shown disabled until implemented.
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
   confirmation like `Open`/`Quit` when there are unsaved changes.

@@ -11,7 +11,9 @@ use ratatui::{
 use crate::{
   address::{CellAddr, col_to_letters},
   app::{App, Mode},
-  format::{Align, Format, NumberSettings},
+  dialog::{CUSTOM, Field, Level},
+  file::style_name,
+  format::{ANSI_NAMES, Align, Color as FmtColor, Format, NumberSettings},
   keymap::{Action, KeyMode},
   menu::{MENUS, SEPARATOR, plain_label, split_label},
   theme::Styles,
@@ -36,9 +38,267 @@ pub fn draw(f: &mut Frame, app: &mut App) {
   draw_table(f, app, table);
   draw_tabs(f, app, tabs);
   draw_status(f, app, status);
-  if let Mode::Menu { menu: m, item } = app.mode {
-    draw_dropdown(f, app, menu, m, item);
+  match app.mode {
+    Mode::Menu { menu: m, item } => draw_dropdown(f, app, menu, m, item),
+    Mode::Dialog => draw_format_dialog(f, app),
+    Mode::Ranges { item } => draw_range_manager(f, app, item),
+    _ => {}
   }
+}
+
+/// A bordered popup centered on the screen; returns the inner area.
+fn popup(f: &mut Frame, title: &str, w: u16, h: u16, style: Style) -> Rect {
+  let screen = f.area();
+  let (w, h) = (w.min(screen.width), h.min(screen.height));
+  let rect = Rect::new(
+    screen.x + (screen.width - w) / 2,
+    screen.y + (screen.height - h) / 2,
+    w,
+    h,
+  );
+  f.render_widget(Clear, rect);
+  let block = Block::bordered()
+    .title(format!(" {title} "))
+    .border_style(style)
+    .style(style);
+  let inner = block.inner(rect);
+  f.render_widget(block, rect);
+  inner
+}
+
+const DIALOG_LABEL_W: usize = 15;
+
+/// Options of a choice field: the selected one in brackets (highlighted while focused).
+fn choice_spans<'a>(opts: &[String], selected: usize, focused: bool, st: &Styles) -> Vec<Span<'a>> {
+  let mut spans = Vec::new();
+  for (i, o) in opts.iter().enumerate() {
+    if i == selected {
+      let style = if focused { st.menu_selected } else { st.menu };
+      spans.push(Span::styled(format!("[{o}]"), style));
+    } else {
+      spans.push(Span::styled(format!(" {o} "), st.menu));
+    }
+  }
+  spans
+}
+
+/// Swatches for ANSI colors `from..to` (choice indices `2 + i`), selected one in brackets.
+fn swatch_spans<'a>(from: u8, to: u8, choice: usize, focused: bool, st: &Styles) -> Vec<Span<'a>> {
+  let mut spans = Vec::new();
+  for i in from..to {
+    let sel = choice == 2 + i as usize;
+    let bracket = if sel && focused {
+      st.menu_selected
+    } else {
+      st.menu
+    };
+    let swatch = Style::new().fg(st.color(FmtColor::Ansi(i)));
+    spans.push(Span::styled(if sel { "[" } else { " " }, bracket));
+    spans.push(Span::styled("■", swatch));
+    spans.push(Span::styled(if sel { "]" } else { " " }, bracket));
+  }
+  spans
+}
+
+fn draw_format_dialog(f: &mut Frame, app: &App) {
+  let Some(d) = &app.dialog else { return };
+  let st = &app.styles;
+  let inner = popup(f, "Format", 66, 19, st.menu);
+  let focused = d.focused();
+  let tri = |v: Option<bool>| match v {
+    None => 0,
+    Some(true) => 1,
+    Some(false) => 2,
+  };
+  let tri_opts: Vec<String> = ["inherit", "on", "off"].map(String::from).to_vec();
+  let mut lines: Vec<Line> = Vec::new();
+  let label = |field: Field| -> Vec<Span<'static>> {
+    let (style, key) = if field == focused {
+      (
+        st.menu_selected,
+        st.menu_selected.add_modifier(Modifier::UNDERLINED),
+      )
+    } else {
+      (st.menu, st.menu_key)
+    };
+    let mut spans = label_spans(field.label(), style, key);
+    let used = plain_label(field.label()).chars().count() + 2;
+    spans.push(Span::styled(
+      " ".repeat(DIALOG_LABEL_W.saturating_sub(used)),
+      st.menu,
+    ));
+    spans
+  };
+  let indent = || Span::styled(" ".repeat(DIALOG_LABEL_W), st.menu);
+
+  for field in Field::ALL {
+    let is_focused = field == focused;
+    let mut spans = label(field);
+    match field {
+      Field::ApplyTo => {
+        let (lo, hi) = d.range;
+        let range = if lo == hi {
+          format!("Range {lo}")
+        } else {
+          format!("Range {lo}:{hi}")
+        };
+        let opts = vec!["Cells".to_string(), range, "Sheet".to_string()];
+        let sel = Level::ALL.iter().position(|l| *l == d.level).unwrap_or(0);
+        spans.extend(choice_spans(&opts, sel, is_focused, st));
+        lines.push(Line::from(spans));
+        lines.push(Line::from(""));
+      }
+      Field::Fg | Field::Bg => {
+        let c = if field == Field::Fg { &d.fg } else { &d.bg };
+        let first = ["inherit", "default"].map(String::from).to_vec();
+        let sel = if c.choice < 2 { c.choice } else { usize::MAX };
+        spans.extend(choice_spans(&first, sel, is_focused, st));
+        spans.extend(swatch_spans(0, 8, c.choice, is_focused, st));
+        lines.push(Line::from(spans));
+        let mut row = vec![indent()];
+        // Line up the second swatch row under the first.
+        row.push(Span::styled(" ".repeat(18), st.menu));
+        row.extend(swatch_spans(8, 16, c.choice, is_focused, st));
+        if c.choice == CUSTOM {
+          let hex = format!("custom #{:_<6}", c.hex);
+          row.extend(choice_spans(&[hex], 0, is_focused, st));
+        } else {
+          if d.truecolor {
+            row.push(Span::styled(" custom ", st.menu));
+          }
+          if (2..CUSTOM).contains(&c.choice) {
+            row.push(Span::styled(
+              format!(" {}", ANSI_NAMES[c.choice - 2]),
+              st.menu,
+            ));
+          }
+        }
+        lines.push(Line::from(row));
+      }
+      Field::Bold | Field::Italic | Field::Underline | Field::Strike | Field::Thousands => {
+        let v = match field {
+          Field::Bold => d.format.bold,
+          Field::Italic => d.format.italic,
+          Field::Underline => d.format.underline,
+          Field::Strike => d.format.strikethrough,
+          _ => d.format.thousands,
+        };
+        spans.extend(choice_spans(&tri_opts, tri(v), is_focused, st));
+        lines.push(Line::from(spans));
+      }
+      Field::Align => {
+        let mut opts = vec!["inherit".to_string()];
+        opts.extend(Align::ALL.iter().map(|a| a.name().to_string()));
+        let sel = d.format.align.map_or(0, |a| 1 + a as usize);
+        spans.extend(choice_spans(&opts, sel, is_focused, st));
+        lines.push(Line::from(spans));
+      }
+      Field::Decimals => {
+        let v = d
+          .format
+          .decimals
+          .map_or("inherit".to_string(), |n| n.to_string());
+        spans.extend(choice_spans(&[format!("‹ {v} ›")], 0, is_focused, st));
+        lines.push(Line::from(spans));
+      }
+    }
+  }
+
+  // Preview: the cursor cell's value (or a sample number) with the resulting format.
+  lines.push(Line::from(""));
+  let mut spans = vec![Span::styled(
+    format!(" {:<w$}", "Preview", w = DIALOG_LABEL_W - 1),
+    st.menu,
+  )];
+  match d.result() {
+    Ok(fmt) => {
+      let sheet = &app.book.sheets[app.active_sheet];
+      let eff = match d.level {
+        Level::Cells => fmt.or(&app.book.inherited_format(app.active_sheet, app.cursor)),
+        Level::Range => fmt.or(&sheet.format),
+        Level::Sheet => fmt,
+      };
+      let sample = Value::Number(1234.5678);
+      let value = match app.book.value(app.active_sheet, app.cursor) {
+        Value::Empty => &sample,
+        v => v,
+      };
+      let text = cell_text(value, &eff, &app.numbers, 21);
+      spans.push(Span::styled(text, apply_format(st.cell, &eff, st)));
+    }
+    Err(e) => spans.push(Span::styled(e, st.menu)),
+  }
+  lines.push(Line::from(spans));
+
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  let help = [
+    format!(
+      " {} OK  {} cancel  {} inherit  Space next value",
+      key(Action::DialogOk),
+      key(Action::DialogCancel),
+      key(Action::DialogDelete),
+    ),
+    format!(
+      " {}/{} change  {}/{} field  letter: jump to field",
+      key(Action::DialogLeft),
+      key(Action::DialogRight),
+      key(Action::DialogPrev),
+      key(Action::DialogNext),
+    ),
+  ];
+  for h in help {
+    lines.push(Line::from(Span::styled(h, st.menu_disabled)));
+  }
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_range_manager(f: &mut Frame, app: &App, selected: usize) {
+  let st = &app.styles;
+  let ranges = &app.book.sheets[app.active_sheet].ranges;
+  let rows = ranges.len().max(1) as u16;
+  let inner = popup(
+    f,
+    "Range formats (later entries win)",
+    66,
+    rows + 4,
+    st.menu,
+  );
+  let mut lines: Vec<Line> = Vec::new();
+  if ranges.is_empty() {
+    lines.push(Line::from(
+      " No range formats. Select cells, open Format… and apply to Range.",
+    ));
+  }
+  for (i, r) in ranges.iter().enumerate() {
+    let style = if i == selected {
+      st.menu_selected
+    } else {
+      st.menu
+    };
+    let rect = if r.lo == r.hi {
+      r.lo.to_string()
+    } else {
+      format!("{}:{}", r.lo, r.hi)
+    };
+    let preview = cell_text(&Value::Text("Sample".into()), &r.format, &app.numbers, 9);
+    lines.push(Line::from(vec![
+      Span::styled(format!(" {:>2}  {rect:<12} ", i + 1), style),
+      Span::styled(preview, apply_format(st.cell, &r.format, st)),
+      Span::styled(format!(" {:<w$}", style_name(&r.format), w = 40), style),
+    ]));
+  }
+  lines.push(Line::from(""));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  let help = format!(
+    " {} edit  {} remove  {}/{} move  {} close",
+    key(Action::DialogOk),
+    key(Action::DialogDelete),
+    key(Action::DialogMoveUp),
+    key(Action::DialogMoveDown),
+    key(Action::DialogCancel),
+  );
+  lines.push(Line::from(Span::styled(help, st.menu_disabled)));
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
 }
 
 /// Width of a menu title in the menu line (label plus one space on each side).
@@ -178,7 +438,7 @@ fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
   let prefix_len = addr.chars().count() as u16;
   let content = match app.mode {
     Mode::Edit => app.edit.as_string(),
-    Mode::Navigate | Mode::Prompt(_) | Mode::Menu { .. } => app.current_display_raw(),
+    _ => app.current_display_raw(),
   };
   let line = Line::from(vec![
     Span::styled(addr, st.edit_address),

@@ -172,16 +172,24 @@ pub enum KeyMode {
   Edit,
   /// An open menu.
   Menu,
+  /// Format dialog and range manager.
+  Dialog,
 }
 
 impl KeyMode {
-  pub const ALL: [KeyMode; 3] = [KeyMode::Navigate, KeyMode::Edit, KeyMode::Menu];
+  pub const ALL: [KeyMode; 4] = [
+    KeyMode::Navigate,
+    KeyMode::Edit,
+    KeyMode::Menu,
+    KeyMode::Dialog,
+  ];
 
   pub fn name(self) -> &'static str {
     match self {
       KeyMode::Navigate => "navigate",
       KeyMode::Edit => "edit",
       KeyMode::Menu => "menu",
+      KeyMode::Dialog => "dialog",
     }
   }
 
@@ -191,6 +199,7 @@ impl KeyMode {
       KeyMode::Navigate => DEFAULT_NAVIGATE,
       KeyMode::Edit => DEFAULT_EDIT,
       KeyMode::Menu => DEFAULT_MENU,
+      KeyMode::Dialog => DEFAULT_DIALOG,
     }
   }
 }
@@ -203,6 +212,7 @@ pub struct KeymapConfig {
   pub navigate: BTreeMap<String, Option<String>>,
   pub edit: BTreeMap<String, Option<String>>,
   pub menu: BTreeMap<String, Option<String>>,
+  pub dialog: BTreeMap<String, Option<String>>,
 }
 
 impl KeymapConfig {
@@ -211,6 +221,7 @@ impl KeymapConfig {
       KeyMode::Navigate => &self.navigate,
       KeyMode::Edit => &self.edit,
       KeyMode::Menu => &self.menu,
+      KeyMode::Dialog => &self.dialog,
     }
   }
 }
@@ -257,6 +268,8 @@ actions! {
     ToggleItalic = "toggle_italic",
     ToggleUnderline = "toggle_underline",
     ClearFormat = "clear_format",
+    FormatDialog = "format_dialog",
+    RangeManager = "range_manager",
     OpenMenu = "menu",
     MenuFile = "menu_file",
     MenuEdit = "menu_edit",
@@ -271,6 +284,17 @@ actions! {
     MenuDown = "menu_down",
     MenuSelect = "menu_select",
     MenuClose = "menu_close",
+  }
+  Dialog {
+    DialogNext = "dialog_next",
+    DialogPrev = "dialog_prev",
+    DialogLeft = "dialog_left",
+    DialogRight = "dialog_right",
+    DialogDelete = "dialog_delete",
+    DialogMoveUp = "dialog_move_up",
+    DialogMoveDown = "dialog_move_down",
+    DialogOk = "dialog_ok",
+    DialogCancel = "dialog_cancel",
   }
   Edit {
     CommitDown = "commit_down",
@@ -343,6 +367,8 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("<leader> i", "toggle_italic"),
   ("<leader> u", "toggle_underline"),
   ("<leader> x", "clear_format"),
+  ("<leader> f", "format_dialog"),
+  ("<leader> r", "range_manager"),
   ("<leader> w", "save"),
   ("<leader> q", "quit"),
   ("<leader> g", "goto_first_cell"),
@@ -366,6 +392,21 @@ const DEFAULT_MENU: &[(&str, &str)] = &[
   ("enter", "menu_select"),
   ("esc", "menu_close"),
   ("f10", "menu_close"),
+];
+
+const DEFAULT_DIALOG: &[(&str, &str)] = &[
+  ("tab", "dialog_next"),
+  ("down", "dialog_next"),
+  ("backtab", "dialog_prev"),
+  ("up", "dialog_prev"),
+  ("left", "dialog_left"),
+  ("right", "dialog_right"),
+  ("delete", "dialog_delete"),
+  ("backspace", "dialog_delete"),
+  ("shift+up", "dialog_move_up"),
+  ("shift+down", "dialog_move_down"),
+  ("enter", "dialog_ok"),
+  ("esc", "dialog_cancel"),
 ];
 
 const DEFAULT_EDIT: &[(&str, &str)] = &[

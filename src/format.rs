@@ -130,6 +130,29 @@ impl Format {
     }
   }
 
+  /// `self` with the attributes that differ between `initial` and `edited` taken from `edited`
+  /// (applying a dialog to several cells changes only what the user changed).
+  pub fn with_changes(self, initial: &Format, edited: &Format) -> Format {
+    fn pick<T: PartialEq + Copy>(own: Option<T>, i: Option<T>, e: Option<T>) -> Option<T> {
+      if i != e { e } else { own }
+    }
+    Format {
+      fg: pick(self.fg, initial.fg, edited.fg),
+      bg: pick(self.bg, initial.bg, edited.bg),
+      bold: pick(self.bold, initial.bold, edited.bold),
+      italic: pick(self.italic, initial.italic, edited.italic),
+      underline: pick(self.underline, initial.underline, edited.underline),
+      strikethrough: pick(
+        self.strikethrough,
+        initial.strikethrough,
+        edited.strikethrough,
+      ),
+      align: pick(self.align, initial.align, edited.align),
+      decimals: pick(self.decimals, initial.decimals, edited.decimals),
+      thousands: pick(self.thousands, initial.thousands, edited.thousands),
+    }
+  }
+
   /// Drop attributes that would be inherited anyway (unset booleans count as `false`), so a
   /// toggle back to the inherited state leaves no explicit value behind.
   pub fn without_inherited(self, inherited: &Format) -> Format {
@@ -419,6 +442,29 @@ mod tests {
       bold_off.without_inherited(&inherited),
       bold_off,
       "needed to override"
+    );
+  }
+
+  #[test]
+  fn with_changes_keeps_untouched_attributes() {
+    let own = Format {
+      bold: Some(true),
+      decimals: Some(1),
+      ..Default::default()
+    };
+    let initial = Format {
+      decimals: Some(1),
+      ..Default::default()
+    };
+    let edited = Format {
+      decimals: Some(3),
+      italic: Some(true),
+      ..Default::default()
+    };
+    let r = own.with_changes(&initial, &edited);
+    assert_eq!(
+      (r.bold, r.italic, r.decimals),
+      (Some(true), Some(true), Some(3))
     );
   }
 

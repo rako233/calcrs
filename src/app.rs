@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use crate::address::CellAddr;
 use crate::config::Settings;
+use crate::dialog::{FormatDialog, Level, Outcome};
 use crate::file;
-use crate::format::{Format, NumberSettings};
+use crate::format::{Format, NumberSettings, RangeFormat};
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
@@ -25,6 +26,12 @@ pub enum Mode {
   /// An open menu: index into `menu::MENUS` and the selected item.
   Menu {
     menu: usize,
+    item: usize,
+  },
+  /// The Format dialog (`App::dialog`).
+  Dialog,
+  /// The range manager: list of the sheet's range formats, `item` selected.
+  Ranges {
     item: usize,
   },
 }
@@ -51,6 +58,8 @@ impl Mode {
       Mode::Edit => "EDIT",
       Mode::Prompt(_) => "PROMPT",
       Mode::Menu { .. } => "MENU",
+      Mode::Dialog => "FORMAT",
+      Mode::Ranges { .. } => "RANGES",
     }
   }
 
@@ -59,6 +68,7 @@ impl Mode {
       Mode::Navigate => KeyMode::Navigate,
       Mode::Edit | Mode::Prompt(_) => KeyMode::Edit,
       Mode::Menu { .. } => KeyMode::Menu,
+      Mode::Dialog | Mode::Ranges { .. } => KeyMode::Dialog,
     }
   }
 }
@@ -158,6 +168,8 @@ pub struct App {
   pub mode: Mode,
   pub edit: EditLine,
   pub prompt: EditLine,
+  /// State of the Format dialog while it is open.
+  pub dialog: Option<FormatDialog>,
   pub path: Option<PathBuf>,
   /// One-shot message for the status line, cleared on the next key.
   pub message: Option<String>,
@@ -188,6 +200,7 @@ impl App {
       mode: Mode::Navigate,
       edit: EditLine::default(),
       prompt: EditLine::default(),
+      dialog: None,
       path: None,
       message,
       confirm: None,
@@ -223,6 +236,7 @@ impl App {
     self.scroll = CellAddr::default();
     self.views.clear();
     self.mode = Mode::Navigate;
+    self.dialog = None;
   }
 
   pub fn is_modified(&self) -> bool {
@@ -336,6 +350,14 @@ impl App {
           self.select_menu_item();
         }
       }
+      Mode::Dialog => {
+        if let Some(d) = self.dialog.as_mut()
+          && d.type_char(c) == Outcome::LevelChanged
+        {
+          self.load_dialog_level();
+        }
+      }
+      Mode::Ranges { .. } => {}
     }
   }
 
@@ -381,7 +403,216 @@ impl App {
           _ => {}
         }
       }
+      Mode::Dialog => self.run_dialog(a),
+      Mode::Ranges { item } => self.run_ranges(a, item),
     }
+  }
+
+  // ---- format dialog and range manager
+
+  /// Open the Format dialog for the selection, on cell level.
+  fn open_format_dialog(&mut self) {
+    let range = self.selection();
+    let mut d = FormatDialog::new(Level::Cells, range, self.styles.truecolor);
+    // An existing range format with exactly this rectangle is edited, not duplicated.
+    d.range_index = self.book.sheets[self.active_sheet]
+      .ranges
+      .iter()
+      .rposition(|r| (r.lo, r.hi) == range);
+    self.dialog = Some(d);
+    self.load_dialog_level();
+    self.mode = Mode::Dialog;
+  }
+
+  /// Load the format of the dialog's level: the cursor cell's own format, the range format
+  /// being edited (empty for a new one), or the sheet format.
+  fn load_dialog_level(&mut self) {
+    let Some(d) = self.dialog.as_mut() else {
+      return;
+    };
+    let sheet = &self.book.sheets[self.active_sheet];
+    let f = match d.level {
+      Level::Cells => self.book.format(self.active_sheet, self.cursor),
+      Level::Range => d
+        .range_index
+        .and_then(|i| sheet.ranges.get(i))
+        .map(|r| r.format)
+        .unwrap_or_default(),
+      Level::Sheet => sheet.format,
+    };
+    d.load(f);
+  }
+
+  fn run_dialog(&mut self, a: Action) {
+    let Some(d) = self.dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    let outcome = match a {
+      Action::DialogNext => {
+        d.move_field(1);
+        Outcome::None
+      }
+      Action::DialogPrev => {
+        d.move_field(-1);
+        Outcome::None
+      }
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => {
+        d.delete();
+        Outcome::None
+      }
+      Action::DialogOk => {
+        match d.result() {
+          Ok(f) => {
+            let d = self.dialog.take().expect("open");
+            self.apply_dialog(&d, f);
+            self.close_dialog(&d);
+          }
+          Err(e) => self.message = Some(e),
+        }
+        return;
+      }
+      Action::DialogCancel => {
+        let d = self.dialog.take().expect("open");
+        self.close_dialog(&d);
+        return;
+      }
+      _ => Outcome::None,
+    };
+    if outcome == Outcome::LevelChanged {
+      self.load_dialog_level();
+    }
+  }
+
+  fn close_dialog(&mut self, d: &FormatDialog) {
+    self.mode = if d.from_manager {
+      Mode::Ranges {
+        item: d.range_index.unwrap_or(0),
+      }
+    } else {
+      Mode::Navigate
+    };
+  }
+
+  /// Apply the dialog's format to its level as one undo step.
+  fn apply_dialog(&mut self, d: &FormatDialog, f: Format) {
+    let loc = self.location();
+    let sheet = self.active_sheet;
+    let id = loc.sheet;
+    let mut ops = Vec::new();
+    match d.level {
+      Level::Cells => {
+        for addr in self.selected_cells() {
+          let old = self.book.format(sheet, addr);
+          let new = old.with_changes(&d.initial, &f);
+          if new != old {
+            self.book.set_format(sheet, addr, new);
+            ops.push(Op::SetFormat {
+              sheet: id,
+              addr,
+              old,
+              new,
+            });
+          }
+        }
+      }
+      Level::Range => {
+        let mut ranges = self.book.sheets[sheet].ranges.clone();
+        match d.range_index.filter(|i| *i < ranges.len()) {
+          Some(i) if f.is_empty() => {
+            ranges.remove(i);
+          }
+          Some(i) => ranges[i].format = f,
+          None if f.is_empty() => {}
+          None => ranges.push(RangeFormat::new(d.range.0, d.range.1, f)),
+        }
+        if ranges != self.book.sheets[sheet].ranges {
+          let old = self.book.set_ranges(sheet, ranges.clone());
+          ops.push(Op::SetRanges {
+            sheet: id,
+            old,
+            new: ranges,
+          });
+        }
+      }
+      Level::Sheet => {
+        let old = self.book.set_sheet_format(sheet, f);
+        if old != f {
+          ops.push(Op::SetSheetFormat {
+            sheet: id,
+            old,
+            new: f,
+          });
+        }
+      }
+    }
+    self.history.record(ops, loc);
+  }
+
+  fn run_ranges(&mut self, a: Action, item: usize) {
+    let sheet = self.active_sheet;
+    let n = self.book.sheets[sheet].ranges.len();
+    let item = item.min(n.saturating_sub(1));
+    match a {
+      Action::DialogNext | Action::DialogRight => {
+        self.mode = Mode::Ranges {
+          item: (item + 1).min(n.saturating_sub(1)),
+        }
+      }
+      Action::DialogPrev | Action::DialogLeft => {
+        self.mode = Mode::Ranges {
+          item: item.saturating_sub(1),
+        }
+      }
+      Action::DialogCancel => self.mode = Mode::Navigate,
+      Action::DialogOk if n > 0 => {
+        let r = &self.book.sheets[sheet].ranges[item];
+        let mut d = FormatDialog::new(Level::Range, (r.lo, r.hi), self.styles.truecolor);
+        d.range_index = Some(item);
+        d.from_manager = true;
+        d.field = 1; // the level is fixed to this range; start at the first attribute
+        self.dialog = Some(d);
+        self.load_dialog_level();
+        self.mode = Mode::Dialog;
+      }
+      Action::DialogDelete if n > 0 => {
+        let mut ranges = self.book.sheets[sheet].ranges.clone();
+        ranges.remove(item);
+        self.change_ranges(ranges);
+        self.mode = Mode::Ranges {
+          item: item.min(n.saturating_sub(2)),
+        };
+      }
+      Action::DialogMoveUp if item > 0 => {
+        let mut ranges = self.book.sheets[sheet].ranges.clone();
+        ranges.swap(item, item - 1);
+        self.change_ranges(ranges);
+        self.mode = Mode::Ranges { item: item - 1 };
+      }
+      Action::DialogMoveDown if item + 1 < n => {
+        let mut ranges = self.book.sheets[sheet].ranges.clone();
+        ranges.swap(item, item + 1);
+        self.change_ranges(ranges);
+        self.mode = Mode::Ranges { item: item + 1 };
+      }
+      _ => {}
+    }
+  }
+
+  /// Replace the active sheet's range formats as one undo step.
+  fn change_ranges(&mut self, ranges: Vec<RangeFormat>) {
+    let loc = self.location();
+    let old = self.book.set_ranges(self.active_sheet, ranges.clone());
+    self.history.record(
+      vec![Op::SetRanges {
+        sheet: loc.sheet,
+        old,
+        new: ranges,
+      }],
+      loc,
+    );
   }
 
   fn open_menu(&mut self, menu: usize) {
@@ -504,6 +735,8 @@ impl App {
       }),
       // Removes cell-level formats only; range and sheet formats stay.
       Action::ClearFormat => self.change_format(|_, _| Format::default()),
+      Action::FormatDialog => self.open_format_dialog(),
+      Action::RangeManager => self.mode = Mode::Ranges { item: 0 },
       // Actions of other modes cannot be bound in navigate mode (rejected by the keymap).
       _ => {}
     }
@@ -762,6 +995,156 @@ mod tests {
       app.handle_key(Chord::parse(&c.to_string()).unwrap());
     }
     press(app, "enter");
+  }
+
+  /// Type characters without committing (dialog accelerators, hex digits).
+  fn chars(app: &mut App, s: &str) {
+    for c in s.chars() {
+      app.handle_key(Chord::parse(&c.to_string()).unwrap());
+    }
+  }
+
+  fn addr(s: &str) -> CellAddr {
+    CellAddr::parse(s).unwrap()
+  }
+
+  #[test]
+  fn format_dialog_on_cells() {
+    let mut app = app();
+    press(&mut app, "ctrl+b"); // A1 bold, must survive the dialog
+    press(&mut app, "shift+right shift+down ctrl+space f");
+    assert_eq!(app.mode, Mode::Dialog);
+    chars(&mut app, "d"); // decimals
+    press(&mut app, "right right right");
+    chars(&mut app, "i ");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate);
+    for a in ["A1", "B1", "A2", "B2"] {
+      let f = app.book.format(0, addr(a));
+      assert_eq!((f.decimals, f.italic), (Some(2), Some(true)), "{a}");
+    }
+    assert_eq!(
+      app.book.format(0, addr("A1")).bold,
+      Some(true),
+      "untouched attribute kept"
+    );
+    assert_eq!(app.book.format(0, addr("B2")).bold, None);
+    press(&mut app, "ctrl+z");
+    assert!(app.book.format(0, addr("B2")).is_empty(), "one undo step");
+    assert_eq!(app.book.format(0, addr("A1")).bold, Some(true));
+  }
+
+  #[test]
+  fn format_dialog_cancel_and_incomplete_color() {
+    let numbers = NumberSettings::default();
+    let mut app = App::new(Settings {
+      numbers,
+      ..Settings::default()
+    });
+    app.styles.truecolor = true;
+    press(&mut app, "ctrl+space f");
+    chars(&mut app, "t");
+    press(&mut app, "left"); // inherit -> custom (wraps)
+    chars(&mut app, "abc");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Dialog, "incomplete custom color is refused");
+    assert!(app.message.as_deref().unwrap().contains("6 hex digits"));
+    press(&mut app, "esc");
+    assert_eq!(app.mode, Mode::Navigate);
+    assert!(app.book.format(0, addr("A1")).is_empty());
+    assert!(!app.is_modified());
+  }
+
+  #[test]
+  fn format_dialog_on_range_and_sheet() {
+    use crate::format::Color;
+    let mut app = app();
+    press(&mut app, "shift+right shift+right ctrl+space f");
+    press(&mut app, "right"); // apply to: range
+    chars(&mut app, "b ");
+    press(&mut app, "enter");
+    let ranges = &app.book.sheets[0].ranges;
+    assert_eq!(ranges.len(), 1);
+    assert_eq!((ranges[0].lo, ranges[0].hi), (addr("A1"), addr("C1")));
+    assert_eq!(app.book.effective_format(0, addr("B1")).bold, Some(true));
+    assert!(
+      app.book.format(0, addr("B1")).is_empty(),
+      "not on cell level"
+    );
+
+    // Same selection again: the existing range is edited, not duplicated.
+    press(&mut app, "ctrl+space f right");
+    assert_eq!(
+      app.dialog.as_ref().unwrap().format.bold,
+      Some(true),
+      "loaded"
+    );
+    chars(&mut app, "u ");
+    press(&mut app, "enter");
+    let ranges = &app.book.sheets[0].ranges;
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].format.underline, Some(true));
+
+    // Everything back to inherit removes the range.
+    press(&mut app, "ctrl+space f right");
+    chars(&mut app, "b");
+    press(&mut app, "delete");
+    chars(&mut app, "u");
+    press(&mut app, "delete enter");
+    assert!(app.book.sheets[0].ranges.is_empty());
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[0].ranges.len(), 1, "undo");
+
+    // Sheet level.
+    press(&mut app, "esc ctrl+space f left"); // cells -> sheet (wraps)
+    chars(&mut app, "t");
+    press(&mut app, "right right right enter"); // red
+    assert_eq!(app.book.sheets[0].format.fg, Some(Color::Ansi(1)));
+    assert_eq!(
+      app.book.effective_format(0, addr("Z99")).fg,
+      Some(Color::Ansi(1))
+    );
+    press(&mut app, "ctrl+z");
+    assert!(app.book.sheets[0].format.is_empty());
+  }
+
+  #[test]
+  fn range_manager() {
+    let mut app = app();
+    let f = |b| Format {
+      bold: Some(b),
+      ..Default::default()
+    };
+    let ranges = vec![
+      RangeFormat::new(addr("A1"), addr("B2"), f(true)),
+      RangeFormat::new(addr("A1"), addr("A1"), f(false)),
+    ];
+    app.book.sheets[0].ranges = ranges.clone();
+    press(&mut app, "ctrl+space r");
+    assert_eq!(app.mode, Mode::Ranges { item: 0 });
+    assert_eq!(
+      app.book.effective_format(0, addr("A1")).bold,
+      Some(false),
+      "later wins"
+    );
+    press(&mut app, "shift+down");
+    assert_eq!(app.mode, Mode::Ranges { item: 1 });
+    assert_eq!(
+      app.book.effective_format(0, addr("A1")).bold,
+      Some(true),
+      "moved"
+    );
+    // Edit opens the dialog for this range and returns to the manager.
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Dialog);
+    chars(&mut app, "i ");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Ranges { item: 1 });
+    assert_eq!(app.book.sheets[0].ranges[1].format.italic, Some(true));
+    press(&mut app, "up delete");
+    assert_eq!(app.book.sheets[0].ranges.len(), 1);
+    press(&mut app, "esc ctrl+z ctrl+z ctrl+z");
+    assert_eq!(app.book.sheets[0].ranges, ranges, "every change undoable");
   }
 
   #[test]

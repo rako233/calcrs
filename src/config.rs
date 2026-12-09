@@ -237,8 +237,8 @@ number:
   decimal_separator: "{dec}"
   thousands_separator: "{thou}"
 
-# Key bindings per mode (navigate, edit, menu). Entries here are added to the defaults below;
-# map a key to null to remove a default binding.
+# Key bindings per mode (navigate, edit, menu, dialog). Entries here are added to the defaults
+# below; map a key to null to remove a default binding.
 #
 # Keys: ctrl+, alt+, shift+ combined with a character or a key name (enter, esc, tab, backtab,
 # backspace, delete, insert, home, end, pageup, pagedown, up, down, left, right, space,
