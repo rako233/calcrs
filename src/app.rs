@@ -329,7 +329,7 @@ impl App {
       pending_since: None,
       keymap: settings.keymap,
       styles: settings.styles,
-      numbers: settings.numbers,
+      numbers: settings.numbers.clone(),
       undo_limit: settings.undo_limit,
       key_timeout: settings.key_timeout,
       quit: false,
@@ -1146,32 +1146,40 @@ impl App {
   }
 
   /// Store typed (or terminal-pasted) input in a cell. Numbers are stored canonically ('.'
-  /// decimal point, no grouping, also before a `%`). A date, time or percentage gets the
-  /// matching number format when the cell has none yet (like Excel).
+  /// decimal point, no grouping, also before a `%`), dates in the configured style as ISO,
+  /// currency as the plain number. A date, time, percentage or currency gets the matching
+  /// number format when the cell has none yet (like Excel).
   fn store_typed(&mut self, ops: &mut Vec<Op>, sheet: usize, addr: CellAddr, text: &str) {
     let mut raw = text.to_string();
     if !text.starts_with(['=', '\'']) {
+      let mut kind = None;
       if let Some(canonical) = self.numbers.canonicalize(text) {
         raw = canonical;
       } else if let Some(p) = text.trim().strip_suffix('%')
         && let Some(canonical) = self.numbers.canonicalize(p)
       {
         raw = format!("{canonical}%");
+      } else if let Some(iso) = date::canonicalize(text, self.numbers.date) {
+        raw = iso;
+      } else if let Some(n) = self.numbers.parse_currency(text) {
+        raw = n;
+        kind = Some(NumberKind::Currency);
       }
-      if let Some((_, kind)) = date::parse_literal(&raw)
+      let kind = kind.or_else(|| date::parse_literal(&raw).map(|(_, k)| NumberKind::of_literal(k)));
+      if let Some(kind) = kind
         && self.book.effective_format(sheet, addr).number.is_none()
       {
         let mut f = self.book.format(sheet, addr);
-        f.number = Some(NumberKind::of_literal(kind));
+        f.number = Some(kind);
         self.set_format_op(ops, sheet, addr, f);
       }
     }
     self.set_cell_op(ops, sheet, addr, &raw);
-    // A date or time that does not fit widens its column (like Excel).
+    // A date, time or amount of money that does not fit widens its column (like Excel).
     let f = self.book.effective_format(sheet, addr);
     if matches!(
       f.number,
-      Some(NumberKind::Date | NumberKind::Time | NumberKind::DateTime)
+      Some(NumberKind::Date | NumberKind::Time | NumberKind::DateTime | NumberKind::Currency)
     ) {
       let need = display_value(self.book.value(sheet, addr), &f, &self.numbers)
         .chars()
@@ -3651,6 +3659,35 @@ mod tests {
     );
     type_str(&mut app, "=A1*1.5");
     assert_eq!(app.book.value(0, CellAddr::new(0, 1)).display(), "1851.75");
+  }
+
+  #[test]
+  fn typed_currency_and_local_dates() {
+    let numbers = NumberSettings::new(",", ".")
+      .unwrap()
+      .with_currency_and_date(" kr", "after", "dd.mm.yyyy")
+      .unwrap();
+    let mut app = App::new(Settings {
+      numbers,
+      ..Settings::default()
+    });
+    let at = |r| CellAddr::new(0, r);
+    type_str(&mut app, "1.234,5 kr");
+    type_str(&mut app, "09.12.2026");
+    type_str(&mut app, "=A1*2");
+    assert_eq!(app.book.raw(0, at(0)), "1234.5");
+    assert_eq!(app.book.raw(0, at(1)), "2026-12-09", "stored as ISO");
+    let shown = |app: &App, r| {
+      let f = app.book.effective_format(0, at(r));
+      display_value(app.book.value(0, at(r)), &f, &app.numbers)
+    };
+    assert_eq!(shown(&app, 0), "1.234,50 kr");
+    assert_eq!(shown(&app, 1), "09.12.2026");
+    assert_eq!(shown(&app, 2), "2.469,00 kr", "money times a number");
+    app.cursor = at(1);
+    assert_eq!(app.current_display_raw(), "09.12.2026");
+    press(&mut app, "f2 enter");
+    assert_eq!(app.book.raw(0, at(1)), "2026-12-09", "edit round trip");
   }
 
   #[test]

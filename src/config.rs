@@ -35,12 +35,15 @@ pub struct Config {
   pub keymap: KeymapConfig,
 }
 
-/// Decimal and thousands separator for displaying and typing numbers.
+/// Separators, currency and date style for displaying and typing numbers.
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct NumberConfig {
   pub decimal_separator: String,
   pub thousands_separator: String,
+  pub currency_symbol: String,
+  pub currency_position: String,
+  pub date_format: String,
 }
 
 impl Default for NumberConfig {
@@ -48,6 +51,9 @@ impl Default for NumberConfig {
     Self {
       decimal_separator: ".".into(),
       thousands_separator: ",".into(),
+      currency_symbol: "$".into(),
+      currency_position: "before".into(),
+      date_format: "yyyy-mm-dd".into(),
     }
   }
 }
@@ -153,13 +159,16 @@ impl Settings {
       }
     };
     let n = &config.number;
-    let numbers = match NumberSettings::new(&n.decimal_separator, &n.thousands_separator) {
-      Ok(ns) => ns,
-      Err(e) => {
-        messages.push(format!("number: {e}"));
-        NumberSettings::default()
-      }
-    };
+    let numbers =
+      match NumberSettings::new(&n.decimal_separator, &n.thousands_separator).and_then(|ns| {
+        ns.with_currency_and_date(&n.currency_symbol, &n.currency_position, &n.date_format)
+      }) {
+        Ok(ns) => ns,
+        Err(e) => {
+          messages.push(format!("number: {e}"));
+          NumberSettings::default()
+        }
+      };
     Self {
       undo_limit: config.undo_limit,
       key_timeout: Duration::from_millis(config.key_timeout_ms),
@@ -242,9 +251,16 @@ system_clipboard: {clip}
 # Separators for displaying and typing numbers. decimal_separator: "." or ",";
 # thousands_separator: ",", ".", " ", "'" or "" (none). Formulas and saved files always use "."
 # as decimal point, so files are the same on every machine.
+# currency_symbol is written as is before or after (currency_position) numbers with the
+# currency format, e.g. "$" before or " kr" after.
+# date_format: how dates are shown and typed: yyyy-mm-dd, dd.mm.yyyy, dd/mm/yyyy or
+# mm/dd/yyyy (ISO dates can always be typed; files always store ISO dates).
 number:
   decimal_separator: "{dec}"
   thousands_separator: "{thou}"
+  currency_symbol: "{cur}"
+  currency_position: {curpos}
+  date_format: {datefmt}
 
 # Key bindings per mode (navigate, edit, menu, dialog). Entries here are added to the defaults
 # below; map a key to null to remove a default binding.
@@ -270,6 +286,9 @@ number:
     clip = d.system_clipboard,
     dec = d.number.decimal_separator,
     thou = d.number.thousands_separator,
+    cur = d.number.currency_symbol,
+    curpos = d.number.currency_position,
+    datefmt = d.number.date_format,
   );
   s.push_str("#\n# Default bindings:\n");
   for mode in KeyMode::ALL {
@@ -387,6 +406,22 @@ mod tests {
     let s = Settings::load_from(Some(&d), false);
     assert!(s.messages[0].contains("must differ"), "{:?}", s.messages);
     assert_eq!(s.numbers, NumberSettings::default());
+    let cfg =
+      "number: { currency_symbol: \" kr\", currency_position: after, date_format: dd.mm.yyyy }";
+    fs::write(d.join("config.yaml"), cfg).unwrap();
+    let s = Settings::load_from(Some(&d), false);
+    assert!(s.messages.is_empty(), "{:?}", s.messages);
+    assert_eq!(
+      (
+        s.numbers.currency.as_str(),
+        s.numbers.currency_after,
+        s.numbers.date
+      ),
+      (" kr", true, crate::date::DateStyle::DayDot)
+    );
+    fs::write(d.join("config.yaml"), "number: { date_format: ddmmyy }").unwrap();
+    let s = Settings::load_from(Some(&d), false);
+    assert!(s.messages[0].contains("date_format"), "{:?}", s.messages);
     fs::remove_dir_all(&d).unwrap();
   }
 

@@ -3,7 +3,7 @@
 //! with the configured separators.
 
 use crate::address::CellAddr;
-use crate::date::{self, LiteralKind};
+use crate::date::{self, DateStyle, LiteralKind};
 use crate::value::{self, Value};
 
 /// Names of the 16 ANSI colors, in palette order (index = ANSI color number).
@@ -107,7 +107,8 @@ pub struct Format {
   /// Digits after the decimal separator (0..=MAX_DECIMALS); `None` = general display.
   pub decimals: Option<u8>,
   pub thousands: Option<bool>,
-  /// How numbers are shown: general, percent, date, time, date and time.
+  /// How numbers are shown: general, percent, currency, scientific, date, time, date and
+  /// time.
   pub number: Option<NumberKind>,
 }
 
@@ -116,15 +117,19 @@ pub struct Format {
 pub enum NumberKind {
   General,
   Percent,
+  Currency,
+  Scientific,
   Date,
   Time,
   DateTime,
 }
 
 impl NumberKind {
-  pub const ALL: [NumberKind; 5] = [
+  pub const ALL: [NumberKind; 7] = [
     NumberKind::General,
     NumberKind::Percent,
+    NumberKind::Currency,
+    NumberKind::Scientific,
     NumberKind::Date,
     NumberKind::Time,
     NumberKind::DateTime,
@@ -134,6 +139,8 @@ impl NumberKind {
     match self {
       NumberKind::General => "general",
       NumberKind::Percent => "percent",
+      NumberKind::Currency => "currency",
+      NumberKind::Scientific => "scientific",
       NumberKind::Date => "date",
       NumberKind::Time => "time",
       NumberKind::DateTime => "datetime",
@@ -255,11 +262,16 @@ impl RangeFormat {
   }
 }
 
-/// Decimal and thousands separator (global setting, see CLAUDE.md).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Decimal and thousands separator, currency symbol and date style (global settings, see
+/// CLAUDE.md).
+#[derive(Debug, Clone, PartialEq)]
 pub struct NumberSettings {
   pub decimal: char,
   pub thousands: Option<char>,
+  /// Currency symbol, written as is before or after the number (`"$"`, `" kr"`).
+  pub currency: String,
+  pub currency_after: bool,
+  pub date: DateStyle,
 }
 
 impl Default for NumberSettings {
@@ -267,6 +279,9 @@ impl Default for NumberSettings {
     Self {
       decimal: '.',
       thousands: Some(','),
+      currency: "$".into(),
+      currency_after: false,
+      date: DateStyle::Iso,
     }
   }
 }
@@ -294,7 +309,93 @@ impl NumberSettings {
     if thousands == Some(decimal) {
       return Err("decimal_separator and thousands_separator must differ".into());
     }
-    Ok(Self { decimal, thousands })
+    Ok(Self {
+      decimal,
+      thousands,
+      ..Self::default()
+    })
+  }
+
+  /// The same with a currency symbol (`before` or `after` the number) and a date style
+  /// (`yyyy-mm-dd`, `dd.mm.yyyy`, `dd/mm/yyyy`, `mm/dd/yyyy`).
+  pub fn with_currency_and_date(
+    self,
+    symbol: &str,
+    position: &str,
+    date: &str,
+  ) -> Result<Self, String> {
+    let currency_after = match position.trim().to_ascii_lowercase().as_str() {
+      "before" => false,
+      "after" => true,
+      other => {
+        return Err(format!(
+          "currency_position must be before or after, not {other:?}"
+        ));
+      }
+    };
+    if symbol.trim().is_empty() || symbol.chars().any(|c| c.is_ascii_digit() || c.is_control()) {
+      return Err(format!(
+        "currency_symbol {symbol:?} must be non-empty text without digits"
+      ));
+    }
+    let date = DateStyle::parse(date).ok_or_else(|| {
+      let names: Vec<_> = DateStyle::ALL.iter().map(|d| d.name()).collect();
+      format!(
+        "date_format must be one of {}, not {date:?}",
+        names.join(", ")
+      )
+    })?;
+    Ok(Self {
+      currency: symbol.to_string(),
+      currency_after,
+      date,
+      ..self
+    })
+  }
+
+  /// A number with the currency symbol (2 decimals and grouping unless the format sets
+  /// them); the sign goes before the symbol: `-$1,234.50`, `-1 234,50 kr`.
+  pub fn format_currency(&self, n: f64, decimals: Option<u8>, thousands: Option<bool>) -> String {
+    let s = self.format_number(n.abs(), decimals.or(Some(2)), thousands.unwrap_or(true));
+    let zero = s.bytes().all(|b| !(b'1'..=b'9').contains(&b));
+    let sign = if n < 0.0 && !zero { "-" } else { "" };
+    if self.currency_after {
+      format!("{sign}{s}{}", self.currency)
+    } else {
+      format!("{sign}{}{s}", self.currency)
+    }
+  }
+
+  /// Scientific display with `decimals` (default 2) mantissa digits: `1.23E+04`.
+  pub fn format_scientific(&self, n: f64, decimals: Option<u8>) -> String {
+    let d = decimals.unwrap_or(2).min(MAX_DECIMALS) as usize;
+    let s = format!("{n:.d$e}");
+    let (mantissa, exp) = s.split_once('e').expect("exponent form");
+    let exp: i32 = exp.parse().expect("exponent");
+    let sign = if exp < 0 { '-' } else { '+' };
+    let mantissa = mantissa.replace('.', &self.decimal.to_string());
+    format!("{mantissa}E{sign}{:02}", exp.abs())
+  }
+
+  /// Typed currency (`$1,234.50`, `-$5`, `12 kr` with the configured symbol): the canonical
+  /// number, or `None`.
+  pub fn parse_currency(&self, s: &str) -> Option<String> {
+    let t = s.trim();
+    let (neg, t) = match t.strip_prefix('-') {
+      Some(r) => (true, r.trim_start()),
+      None => (false, t),
+    };
+    let sym = self.currency.trim();
+    let body = if self.currency_after {
+      t.strip_suffix(sym)?
+    } else {
+      t.strip_prefix(sym)?
+    };
+    let n = self.canonicalize(body.trim())?;
+    if n.starts_with('-') {
+      return None;
+    }
+    Some(if neg { format!("-{n}") } else { n })
   }
 
   /// Display a number: fixed `decimals` (rounded half away from zero) or general format,
@@ -363,8 +464,13 @@ impl NumberSettings {
 
   /// Show a stored literal number with the configured decimal separator (for editing).
   pub fn localize(&self, raw: &str) -> String {
-    let is_number = !raw.starts_with(['=', '\'']) && value::parse_number(raw.trim()).is_some();
-    if self.decimal == '.' || !is_number {
+    if raw.starts_with(['=', '\'']) {
+      return raw.to_string();
+    }
+    let is_number = value::parse_number(raw.trim()).is_some();
+    if !is_number {
+      date::localize(raw, self.date)
+    } else if self.decimal == '.' {
       raw.to_string()
     } else {
       raw.replace('.', &self.decimal.to_string())
@@ -372,15 +478,16 @@ impl NumberSettings {
   }
 }
 
-/// A value as displayed in a cell: numbers by the format's number kind (percent with
-/// decimals, ISO date/time) or with decimals, grouping and the configured separators;
-/// everything else as is. A date out of range shows `#####`.
+/// A value as displayed in a cell: numbers by the format's number kind (percent and currency
+/// with decimals and grouping, scientific, date in the configured style, time) or with
+/// decimals, grouping and the configured separators; everything else as is. A date out of
+/// range shows `#####`.
 pub fn display_value(v: &Value, f: &Format, numbers: &NumberSettings) -> String {
   let Value::Number(n) = v else {
     return v.display();
   };
   let thousands = f.thousands.unwrap_or(false);
-  let dt = || date::to_datetime(*n);
+  let parts = || date::parts(*n);
   let shown = match f.number.unwrap_or(NumberKind::General) {
     NumberKind::General => None,
     NumberKind::Percent => {
@@ -389,9 +496,17 @@ pub fn display_value(v: &Value, f: &Format, numbers: &NumberSettings) -> String 
         numbers.format_number(n * 100.0, f.decimals, thousands)
       );
     }
-    NumberKind::Date => dt().map(|d| d.format("%Y-%m-%d").to_string()),
-    NumberKind::Time => dt().map(|d| d.format("%H:%M:%S").to_string()),
-    NumberKind::DateTime => dt().map(|d| d.format("%Y-%m-%d %H:%M").to_string()),
+    NumberKind::Currency => return numbers.format_currency(*n, f.decimals, f.thousands),
+    NumberKind::Scientific => return numbers.format_scientific(*n, f.decimals),
+    NumberKind::Date => parts().map(|p| numbers.date.show(p.ymd)),
+    NumberKind::Time => parts().map(|p| {
+      let (h, m, s) = p.hms;
+      format!("{h:02}:{m:02}:{s:02}")
+    }),
+    NumberKind::DateTime => parts().map(|p| {
+      let (h, m, _) = p.hms;
+      format!("{} {h:02}:{m:02}", numbers.date.show(p.ymd))
+    }),
   };
   match (f.number, shown) {
     (_, Some(s)) => s,
@@ -571,6 +686,62 @@ mod tests {
     assert_eq!(show(0.5, &pct2), "50.00%");
     assert_eq!(show(2.5, &f(NumberKind::General)), "2.5");
     assert_eq!(NumberKind::parse("DateTime"), Some(NumberKind::DateTime));
+    assert_eq!(show(60.0, &f(NumberKind::Date)), "1900-02-29");
+    assert_eq!(show(1234.5, &f(NumberKind::Currency)), "$1,234.50");
+    assert_eq!(show(-0.004, &f(NumberKind::Currency)), "$0.00");
+    assert_eq!(show(-5.0, &f(NumberKind::Currency)), "-$5.00");
+    assert_eq!(show(12345.678, &f(NumberKind::Scientific)), "1.23E+04");
+    assert_eq!(show(0.000123, &f(NumberKind::Scientific)), "1.23E-04");
+    assert_eq!(show(0.0, &f(NumberKind::Scientific)), "0.00E+00");
+    let sci0 = Format {
+      decimals: Some(0),
+      ..f(NumberKind::Scientific)
+    };
+    assert_eq!(show(-5e100, &sci0), "-5E+100");
+    let nok = eu()
+      .with_currency_and_date(" kr", "after", "dd.mm.yyyy")
+      .unwrap();
+    let shown = |n: f64, k| display_value(&Value::Number(n), &f(k), &nok);
+    assert_eq!(shown(-1234.5, NumberKind::Currency), "-1.234,50 kr");
+    assert_eq!(shown(1.5, NumberKind::Scientific), "1,50E+00");
+    assert_eq!(shown(46365.75, NumberKind::Date), "09.12.2026");
+    assert_eq!(shown(46365.75, NumberKind::DateTime), "09.12.2026 18:00");
+    let no_group = Format {
+      thousands: Some(false),
+      ..f(NumberKind::Currency)
+    };
+    assert_eq!(show(1234.0, &no_group), "$1234.00");
+  }
+
+  #[test]
+  fn currency_and_date_settings() {
+    let us = NumberSettings::default();
+    assert_eq!(us.parse_currency("$1,234.50").as_deref(), Some("1234.50"));
+    assert_eq!(us.parse_currency("-$5").as_deref(), Some("-5"));
+    assert_eq!(us.parse_currency("$-5"), None);
+    assert_eq!(us.parse_currency("5$"), None);
+    assert_eq!(us.parse_currency("$abc"), None);
+    let nok = eu()
+      .with_currency_and_date(" kr", "after", "dd.mm.yyyy")
+      .unwrap();
+    assert_eq!(nok.parse_currency("1.234,5 kr").as_deref(), Some("1234.5"));
+    assert_eq!(nok.parse_currency("12kr").as_deref(), Some("12"));
+    assert_eq!(nok.localize("2026-12-09"), "09.12.2026");
+    assert_eq!(nok.localize("1.5"), "1,5");
+    assert!(
+      us.clone()
+        .with_currency_and_date("$", "middle", "yyyy-mm-dd")
+        .is_err()
+    );
+    assert!(
+      us.clone()
+        .with_currency_and_date("", "before", "yyyy-mm-dd")
+        .is_err()
+    );
+    assert!(
+      us.with_currency_and_date("$", "before", "dd-mm-yy")
+        .is_err()
+    );
   }
 
   #[test]

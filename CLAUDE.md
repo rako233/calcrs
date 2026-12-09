@@ -162,14 +162,19 @@ Details of the second function set (2026-12-09):
 - `IFERROR` evaluates the fallback only for an error.
 - Range arguments keep their shape (`Ctx::grid`) for these functions.
 - **Dates and times are serial numbers** like Excel: days since 1899-12-30, the time of day as
-  fraction. Excel's fictitious 1900-02-29 is not reproduced, so serials before 1900-03-01
-  differ by one from Excel. `DATE` rolls months/days over and maps years 0..1899 to 1900+
-  like Excel; dates outside years 1..9999 are `#NUM!`.
+  fraction. Like Excel, serial 1 is 1900-01-01 and serial 60 the fictitious 1900-02-29 (shown
+  and typed as such; decided 2026-12-09), so all serials match Excel's; `WEEKDAY` counts on
+  serials like Excel. Dates before 1900 (impossible in Excel) continue below serial 1 with
+  the real calendar. `DATE` rolls months/days over in serial numbers (`DATE(1900,3,0)` is
+  60) and maps years 0..1899 to 1900+ like Excel; dates outside years 1..9999 are `#NUM!`.
 - Typed literals `2026-12-09`, `2026-12-09 14:30[:15]`, `14:30[:15]` and `12.5%` are numbers
-  (content stays as typed; text in arithmetic converts the same way). When typed (or
-  terminal-pasted) into a cell without a number format, the cell gets the matching format
-  (`date`, `time`, `datetime`, `percent`), and a date/time that does not fit widens its
-  column; same undo step.
+  (content stays as typed; text in arithmetic converts the same way). Dates typed in the
+  configured `date_format` (`09.12.2026`, also with a time) are stored as ISO, like numbers
+  are stored canonically, and the edit line shows them in the configured style again.
+  Typed currency (`$1,234.50`, `-$5`, `12 kr` with the configured symbol) is stored as the
+  plain number. When typed (or terminal-pasted) into a cell without a number format, the
+  cell gets the matching format (`date`, `time`, `datetime`, `percent`, `currency`), and a
+  date/time/currency value that does not fit widens its column; same undo step.
 - **Formulas inherit a number format** from their inputs when no level sets one (decided
   2026-12-09, like Excel): references pass their kind on; `date + n` is a date,
   `date - date` a number of days, `date + time` a date and time, `time + time` a time; `x%`
@@ -177,7 +182,8 @@ Details of the second function set (2026-12-09):
   the kind of their first argument (a range: its top-left cell), `IF`/`IFERROR` that of their
   result branches. Multiplication/division and other functions infer nothing. It is resolved
   at display time as the last level of `effective_format` (cell -> range -> sheet ->
-  inferred), so it follows later format changes of the inputs; an explicit `general` stops
+  inferred), so it follows later format changes of the inputs; currency multiplied or divided
+  by a plain number stays currency; an explicit `general` stops
   it. Chains are followed 16 levels deep (also ends cycles). Copy/paste carries it like any
   effective format.
 - **Volatile functions** (`TODAY`, `NOW`, `formula::VOLATILE`): their cells and dependents are
@@ -306,7 +312,8 @@ Opening and saving:
 - The built-in default theme uses only reverse video, bold, underline and basic ANSI colors
   (red for errors, white on blue for the selection), so it works on any terminal.
 - `config.yaml` keys: `theme` (default `default`), `undo_limit` (1000), `key_timeout_ms` (1000),
-  `leader` (`ctrl+space`), `number` (`decimal_separator` `.`, `thousands_separator` `,`),
+  `leader` (`ctrl+space`), `number` (`decimal_separator` `.`, `thousands_separator` `,`,
+  `currency_symbol` `$`, `currency_position` `before`, `date_format` `yyyy-mm-dd`),
   `system_clipboard` (`true`), `keymap`.
   All optional.
 - Loading config never stops the app: an invalid `config.yaml`, a missing or invalid theme, or bad
@@ -555,7 +562,7 @@ decimals.
 | `align` | `general` (text left, numbers and booleans right; the current behaviour), `left`, `center`, `right` |
 | `decimals` | digits after the decimal separator, `0`..`15`; unset = general display (up to 10 decimals, trailing zeros removed) |
 | `thousands` | digit grouping on/off |
-| `number` | `general`, `percent` (value x 100 with `%`, uses `decimals`), `date` (`2026-12-09`), `time` (`14:30:00`), `datetime` (`2026-12-09 14:30`); a date outside years 1..9999 shows `#####` |
+| `number` | `general`, `percent` (value x 100 with `%`, uses `decimals`), `currency` (configured symbol; `decimals` default 2, `thousands` default on; `-$1,234.50`), `scientific` (`1.23E+04`, `decimals` default 2), `date` (`2026-12-09` or the configured `date_format`), `time` (`14:30:00`), `datetime` (date + `14:30`); a date outside years 1..9999 shows `#####` |
 
 - The 16 ANSI colors are drawn with the terminal's own palette, so they follow the terminal's
   color scheme and work everywhere.
@@ -565,8 +572,11 @@ decimals.
 - `decimals`/`thousands` change only the display. The cell keeps its full value and formulas
   calculate with it (like Excel). Display rounding is half away from zero. A number that does not
   fit the column shows `###`.
-- Extension point: `number` (percent, date/time) is the number format kind; currency and
-  scientific are added later as further kinds.
+- `number` is the number format kind (decided 2026-12-09): the currency symbol and the date
+  style are global settings like the separators (`number.currency_symbol`,
+  `currency_position: before|after`, written as is, so `" kr"` after gives `12,00 kr`;
+  `date_format`: `yyyy-mm-dd` (default), `dd.mm.yyyy`, `dd/mm/yyyy`, `mm/dd/yyyy`). Times are
+  always `HH:MM:SS`. Files and CSV export always use ISO dates.
 
 **Applying formats.**
 
@@ -695,8 +705,9 @@ Rule" dialog.
   `not_blank`, `error`, `no_error`; banding `odd_rows`, `even_rows`, `odd_columns`,
   `even_columns` (counted from the range's first row/column: its first row is odd);
   `formula` (true when the result is TRUE or a non-zero number).
-- Value and text rules never match empty cells or errors (deviation from Excel, where an
-  empty cell counts as 0); use `blank`/`error` for those.
+- Like Excel, an empty cell counts as 0 in value rules (as `""` against a text value) and as
+  empty text in text rules (`text_not_contains` matches it); errors never match value or text
+  rules (use `error`).
 - **Values** are literals (`.` as decimal point, like formulas) or `=formulas`. Formulas
   (also the `formula` rule, `=` optional there) are written for the **top-left cell** of the
   range: relative references move with the cell, `$` parts stay (`=$C2>100`, `=$F$1`).
