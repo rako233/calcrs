@@ -166,7 +166,17 @@ Details of the second function set (2026-12-09):
   (content stays as typed; text in arithmetic converts the same way). When typed (or
   terminal-pasted) into a cell without a number format, the cell gets the matching format
   (`date`, `time`, `datetime`, `percent`), and a date/time that does not fit widens its
-  column; same undo step. Formulas do not inherit formats (`=A1+30` shows a number).
+  column; same undo step.
+- **Formulas inherit a number format** from their inputs when no level sets one (decided
+  2026-12-09, like Excel): references pass their kind on; `date + n` is a date,
+  `date - date` a number of days, `date + time` a date and time, `time + time` a time; `x%`
+  a percentage; `TODAY`/`DATE` date, `NOW` date and time; `MIN`/`MAX`/`SUM`/`AVERAGE`/`ROUND`
+  the kind of their first argument (a range: its top-left cell), `IF`/`IFERROR` that of their
+  result branches. Multiplication/division and other functions infer nothing. It is resolved
+  at display time as the last level of `effective_format` (cell -> range -> sheet ->
+  inferred), so it follows later format changes of the inputs; an explicit `general` stops
+  it. Chains are followed 16 levels deep (also ends cycles). Copy/paste carries it like any
+  effective format.
 - **Volatile functions** (`TODAY`, `NOW`, `formula::VOLATILE`): their cells and dependents are
   recalculated on every change (and on load).
 

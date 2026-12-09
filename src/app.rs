@@ -3095,7 +3095,7 @@ mod tests {
     assert_eq!(app.book.col_width(0, 0), 11, "widened for the date");
     assert_eq!(shown(&app, 1), "12.5%");
     assert_eq!(shown(&app, 2), "06:30:00");
-    assert_eq!(shown(&app, 3), "46366", "formulas keep general display");
+    assert_eq!(shown(&app, 3), "2026-12-10", "formula inherits the date format");
     // One undo step removes content and format together.
     press(&mut app, "ctrl+z ctrl+z ctrl+z ctrl+z");
     assert_eq!(app.book.format(0, at(0)), Format::default());
