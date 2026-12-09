@@ -3,7 +3,7 @@
 
 use crate::address::CellAddr;
 use crate::format::{Format, RangeFormat};
-use crate::workbook::{SheetId, Workbook};
+use crate::workbook::{SheetData, SheetId, Workbook};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
@@ -35,6 +35,22 @@ pub enum Op {
     index: usize,
     name: String,
   },
+  /// Delete a sheet; `data` restores it on undo.
+  RemoveSheet {
+    id: SheetId,
+    index: usize,
+    data: SheetData,
+  },
+  RenameSheet {
+    id: SheetId,
+    old: String,
+    new: String,
+  },
+  MoveSheet {
+    id: SheetId,
+    from: usize,
+    to: usize,
+  },
 }
 
 impl Op {
@@ -49,6 +65,11 @@ impl Op {
       Op::SetRanges { sheet, new, .. } => set_ranges(wb, *sheet, new),
       Op::SetSheetFormat { sheet, new, .. } => set_sheet_format(wb, *sheet, *new),
       Op::AddSheet { id, index, name } => wb.insert_sheet(*index, *id, name),
+      Op::RemoveSheet { id, .. } => {
+        wb.remove_sheet(*id);
+      }
+      Op::RenameSheet { id, new, .. } => rename(wb, *id, new),
+      Op::MoveSheet { id, to, .. } => move_sheet(wb, *id, *to),
     }
   }
 
@@ -65,6 +86,9 @@ impl Op {
       Op::AddSheet { id, .. } => {
         wb.remove_sheet(*id);
       }
+      Op::RemoveSheet { id, index, data } => wb.insert_sheet_data(*index, *id, data),
+      Op::RenameSheet { id, old, .. } => rename(wb, *id, old),
+      Op::MoveSheet { id, from, .. } => move_sheet(wb, *id, *from),
     }
   }
 }
@@ -90,6 +114,18 @@ fn set_ranges(wb: &mut Workbook, id: SheetId, ranges: &[RangeFormat]) {
 fn set_sheet_format(wb: &mut Workbook, id: SheetId, f: Format) {
   if let Some(i) = wb.index_of(id) {
     wb.set_sheet_format(i, f);
+  }
+}
+
+fn rename(wb: &mut Workbook, id: SheetId, name: &str) {
+  if let Some(i) = wb.index_of(id) {
+    wb.rename_sheet(i, name);
+  }
+}
+
+fn move_sheet(wb: &mut Workbook, id: SheetId, to: usize) {
+  if let Some(i) = wb.index_of(id) {
+    wb.move_sheet(i, to);
   }
 }
 

@@ -54,8 +54,8 @@ pub struct Sheet {
   pub format: Format,
 }
 
-/// Loaded sheet data for `Workbook::from_sheets`.
-#[derive(Default)]
+/// Sheet content without identity: loading files, and restoring a deleted sheet on undo.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SheetData {
   pub name: String,
   pub cells: Vec<(CellAddr, String)>,
@@ -151,6 +151,66 @@ impl Workbook {
     let sheet = self.sheets.remove(self.index_of(id)?);
     self.rebuild();
     Some(sheet)
+  }
+
+  /// Snapshot of a sheet's content (for undoing its deletion).
+  pub fn sheet_data(&self, index: usize) -> SheetData {
+    let s = &self.sheets[index];
+    let mut cells: Vec<_> = s.cells.iter().map(|(a, c)| (*a, c.raw.clone())).collect();
+    cells.sort_by_key(|(a, _)| (a.row, a.col));
+    let mut formats: Vec<_> = s.formats.iter().map(|(a, f)| (*a, *f)).collect();
+    formats.sort_by_key(|(a, _)| (a.row, a.col));
+    SheetData {
+      name: s.name.clone(),
+      cells,
+      formats,
+      ranges: s.ranges.clone(),
+      format: s.format,
+    }
+  }
+
+  /// Insert a sheet with given id and content (undo of a deletion).
+  pub fn insert_sheet_data(&mut self, index: usize, id: SheetId, data: &SheetData) {
+    self.next_id = self.next_id.max(id + 1);
+    let index = index.min(self.sheets.len());
+    self.sheets.insert(
+      index,
+      Sheet {
+        id,
+        name: data.name.clone(),
+        cells: data
+          .cells
+          .iter()
+          .filter(|(_, raw)| !raw.is_empty())
+          .map(|(a, raw)| (*a, Cell::new(raw.clone())))
+          .collect(),
+        formats: data.formats.iter().copied().collect(),
+        ranges: data.ranges.clone(),
+        format: data.format,
+      },
+    );
+    self.rebuild();
+  }
+
+  /// Rename a sheet; references by name are resolved again.
+  pub fn rename_sheet(&mut self, index: usize, name: &str) {
+    self.sheets[index].name = name.to_string();
+    self.rebuild();
+  }
+
+  /// Move a sheet to another position (ids stay, so nothing is recalculated).
+  pub fn move_sheet(&mut self, from: usize, to: usize) {
+    let s = self.sheets.remove(from);
+    self.sheets.insert(to.min(self.sheets.len()), s);
+  }
+
+  /// Is `name` free for a sheet (case-insensitive), not counting sheet `except`?
+  pub fn sheet_name_free(&self, name: &str, except: Option<usize>) -> bool {
+    !self
+      .sheets
+      .iter()
+      .enumerate()
+      .any(|(i, s)| Some(i) != except && s.name.eq_ignore_ascii_case(name))
   }
 
   pub fn index_of(&self, id: SheetId) -> Option<usize> {
