@@ -10,6 +10,6 @@ mod refs;
 pub use eval::{Ctx, Lookup};
 pub use parser::{Expr, ParseError, parse};
 pub use refs::{
-  Axis, Shift, adjust_references, remove_sheet_references, rename_sheet_references,
-  shift_references,
+  Axis, BlockMove, Shift, adjust_references, move_references, remove_sheet_references,
+  rename_sheet_references, shift_references,
 };
