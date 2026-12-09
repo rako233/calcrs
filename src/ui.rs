@@ -17,6 +17,7 @@ use crate::{
   format::{
     ANSI_NAMES, Align, Color as FmtColor, Format, NumberKind, NumberSettings, display_value,
   },
+  formula::help,
   keymap::{Action, KeyMode},
   menu::{MENUS, SEPARATOR, plain_label, split_label},
   theme::Styles,
@@ -1049,6 +1050,15 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     .as_ref()
     .map_or("[no file]".to_string(), |p| p.display().to_string());
   let modified = if app.is_modified() { " [+]" } else { "" };
+  if app.mode == Mode::Edit
+    && app.pending_help().is_none()
+    && let Some(help) = formula_help(app, style)
+  {
+    let mut spans = vec![Span::styled(format!(" {} │ ", app.mode.label()), style)];
+    spans.extend(help);
+    f.render_widget(Paragraph::new(Line::from(spans)).style(style), area);
+    return;
+  }
   let tail = match (app.pending_help(), &app.message) {
     (Some(help), _) => help,
     (None, Some(msg)) => msg.clone(),
@@ -1056,6 +1066,38 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
   };
   let text = format!(" {} │ {file}{modified} │ {tail}", app.mode.label());
   f.render_widget(Paragraph::new(text).style(style), area);
+}
+
+/// Help while typing a formula: the function names matching the word before the cursor (the
+/// first, which `tab` inserts, bold), otherwise the argument list of the call the cursor is
+/// in with the current argument bold.
+fn formula_help(app: &App, style: Style) -> Option<Vec<Span<'static>>> {
+  let bold = style.add_modifier(Modifier::BOLD);
+  let (text, cursor) = (&app.edit.text, app.edit.cursor);
+  if let Some((_, names)) = help::completions(text, cursor) {
+    let mut spans = vec![Span::styled(names[0], bold)];
+    for n in &names[1..] {
+      spans.push(Span::styled(format!("  {n}"), style));
+    }
+    if let Some(key) = app.edit_hint(Action::CommitRight) {
+      spans.push(Span::styled(
+        format!("   ({key} inserts)"),
+        style.add_modifier(Modifier::DIM),
+      ));
+    }
+    return Some(spans);
+  }
+  let (name, arg) = help::current_call(text, cursor)?;
+  let (params, current) = help::call_hint(name, arg)?;
+  let mut spans = vec![Span::styled(format!("{name}("), style)];
+  for (i, p) in params.iter().enumerate() {
+    if i > 0 {
+      spans.push(Span::styled(", ", style));
+    }
+    spans.push(Span::styled(*p, if i == current { bold } else { style }));
+  }
+  spans.push(Span::styled(")", style));
+  Some(spans)
 }
 
 /// Hints built from the current key bindings, so they stay right when keys are remapped.
@@ -1202,6 +1244,28 @@ mod tests {
     app.mode = Mode::Menu { menu: 1, item: 0 };
     let lines = screen(&mut app, 60, 12);
     assert!(lines.iter().any(|l| l.contains("Undo")), "{lines:#?}");
+  }
+
+  #[test]
+  fn formula_help_in_the_status_line() {
+    let mut app = App::new(crate::config::Settings::default());
+    let type_ = |app: &mut App, s: &str| {
+      for c in s.chars() {
+        app.handle_key(crate::keymap::Chord::parse(&c.to_string()).unwrap());
+      }
+    };
+    type_(&mut app, "=1+su");
+    let lines = screen(&mut app, 80, 8);
+    assert!(
+      lines[7].contains("SUM  SUMIF   (Tab inserts)"),
+      "{lines:#?}"
+    );
+    type_(&mut app, "m(A1, ");
+    let lines = screen(&mut app, 80, 8);
+    assert!(
+      lines[7].contains("SUM(number1, [number2], ...)"),
+      "{lines:#?}"
+    );
   }
 
   #[test]

@@ -13,6 +13,7 @@ use crate::date;
 use crate::dialog::{FormatDialog, Level, Outcome, RuleDialog, SortDialog, SortKey};
 use crate::file;
 use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
+use crate::formula::help;
 use crate::formula::{
   self as formula, Axis, BlockMove, Expr, Shift, adjust_references, move_references,
   remove_sheet_references, rename_sheet_references, shift_references,
@@ -405,6 +406,11 @@ impl App {
     self.keymap.key_for(KeyMode::Navigate, action)
   }
 
+  /// Key of an edit-mode action, for hints.
+  pub fn edit_hint(&self, action: Action) -> Option<String> {
+    self.keymap.key_for(KeyMode::Edit, action)
+  }
+
   fn active_id(&self) -> SheetId {
     self.book.sheets[self.active_sheet].id
   }
@@ -512,6 +518,14 @@ impl App {
           self.move_cursor(0, 1);
         }
         Action::CommitRight => {
+          // In a formula, `tab` completes the function name being typed (like common spreadsheets).
+          if let Some((start, names)) = help::completions(&self.edit.text, self.edit.cursor) {
+            let name: Vec<char> = format!("{}(", names[0]).chars().collect();
+            let n = name.len();
+            self.edit.text.splice(start..self.edit.cursor, name);
+            self.edit.cursor = start + n;
+            return;
+          }
           self.commit_edit();
           self.move_cursor(1, 0);
         }
@@ -3129,6 +3143,23 @@ mod tests {
     app.anchor = None;
     press(&mut app, "ctrl+d");
     assert_eq!(app.message.as_deref(), Some("Nothing to fill from"));
+  }
+
+  #[test]
+  fn tab_completes_function_names() {
+    let mut app = app();
+    chars(&mut app, "=rou");
+    press(&mut app, "tab");
+    assert_eq!(app.edit.as_string(), "=ROUND(");
+    assert_eq!(app.mode, Mode::Edit, "still editing");
+    chars(&mut app, "2.5)");
+    press(&mut app, "tab");
+    assert_eq!(
+      app.book.raw(0, addr("A1")),
+      "=ROUND(2.5)",
+      "no name: commits"
+    );
+    assert_eq!(app.cursor, addr("B1"));
   }
 
   #[test]

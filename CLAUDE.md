@@ -191,7 +191,20 @@ Details of the second function set (2026-12-09):
   recalculated on every change (and on load).
 
 Functions are registered in a table (name -> arity + implementation), so new functions can be
-added without touching the parser.
+added without touching the parser. Each also has an argument list in `SIGNATURES` (checked
+by a test) for the formula help.
+
+#### Formula help
+
+Decided 2026-12-09, like common spreadsheets. While editing a formula (`formula::help`), the status line
+shows instead of the key hints:
+
+- the functions whose names start with the word before the cursor (case-insensitive, table
+  order, so `SUM` comes before `SUMIF`; not inside strings, after `!`/`$`/`'`, or when a
+  `(` follows); the first is bold and `tab` (`commit_right`) replaces the word with it plus
+  `(` instead of committing;
+- otherwise, inside a function call, its argument list `ROUND(number, [digits])` with the
+  argument the cursor is in bold (for repeated arguments `...` the last named one).
 
 ### File format
 
@@ -329,8 +342,8 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   `Enter` switches to Edit mode for the current cell. Typing a printable character starts Edit
   mode with that character replacing the content (like common spreadsheets).
 - **Edit**: ordinary line editing in the edit line (arrows, Home/End, Ctrl+Left/Right word jump,
-  Backspace/Delete). `Enter` commits and moves down, `Tab` commits and moves right, `Esc`
-  cancels.
+  Backspace/Delete). `Enter` commits and moves down, `Tab` commits and moves right (in a
+  formula it first completes a function name, see "Formula help"), `Esc` cancels.
 - **Menu**: entered via `Alt+<letter>` (`Alt+F` File, `Alt+E` Edit, `Alt+S` Sheet, `Alt+O`
   Format, `Alt+D` Data) or `F10` (File). Left/Right switch menus (wrapping), Up/Down move between
   items (skipping separators and disabled items), `Enter` runs the item, a letter runs the item
