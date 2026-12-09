@@ -77,6 +77,8 @@ pub static MENUS: &[Menu] = &[
       item("&Clear contents", Action::ClearCell),
       item("Fill do&wn", Action::FillDown),
       item("Fill rig&ht", Action::FillRight),
+      item("Fill down &by series", Action::FillSeriesDown),
+      item("Fill right b&y series", Action::FillSeriesRight),
       sep(),
       item("&Find…", Action::Find),
       item("Find ne&xt", Action::FindNext),

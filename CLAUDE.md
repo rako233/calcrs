@@ -46,6 +46,7 @@ From top to bottom:
   - `formula/`: `lexer`, `parser` (AST), `eval` (`Ctx`, `Lookup` trait), `functions` (table)
   - `workbook`: sheets, cells, dependency graph, recalculation
   - `history`: undo/redo operations
+  - `series`: fill series (continuing start values)
   - `file`: YAML load/save
   - `config`: `config.yaml` -> `Settings` (keymap, styles, number separators, undo limit, key
     timeout, warnings)
@@ -389,7 +390,7 @@ layer. Current actions:
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`, `freeze_panes`,
   `freeze_top_row`, `freeze_first_column`, `go_to`, `find`, `find_next`, `find_previous`,
-  `fill_down`, `fill_right`, `command`, `export_csv`, `conditional_formats`,
+  `fill_down`, `fill_right`, `fill_series_down`, `fill_series_right`, `command`, `export_csv`, `conditional_formats`,
   `new_conditional_rule`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
@@ -409,7 +410,8 @@ Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f1
 `shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+c/x/v` copy/cut/paste, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
 format, `f` Format dialog, `r` range manager, `h h` / `h n` conditional formats / new rule, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
-rows / columns, `d a` / `d d` / `d s` sort ascending / descending / Sort dialog, `v v` / `v c` / `v f` paste / content only /
+rows / columns, `d a` / `d d` / `d s` sort ascending / descending / Sort dialog, `n d` / `n r` fill series
+down / right, `v v` / `v c` / `v f` paste / content only /
 format only, `w` save, `e` export CSV, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `:` command line. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
@@ -501,6 +503,22 @@ freeze panes / top row / first column, `:` command line. Edit: `enter` / `tab` c
   selection is copied into the rest of it; with one row (column) selected, the row above
   (column left) is the source. Content with formulas shifted like copies, plus the cell
   format. One undo step.
+- **Fill series** down / right (`<leader> n d` / `<leader> n r`, Edit › Fill down by series,
+  Fill right by series; decided 2026-12-09, like Excel's autofill): in each column (row) of
+  the selection the filled cells at its start are the start values, the rest of the
+  selection continues them (`series::extend`):
+  - numbers: linear (least squares fit like Excel's trend; one value counts up by 1);
+  - typed dates, times, date and times, percentages (all of one kind): linear in serials
+    (one value: +1 day, +1 hour, +1 percentage point); dates on the same day of the month
+    (or all month ends) a constant number of months apart continue by months (day clamped);
+    results are ISO literals;
+  - weekday / month names, full or three letters (`Mon`, `January`), cycle, in the case of
+    the first value;
+  - text with the same prefix and a trailing number (`Item 1`, `Q01`) counts on by the
+    step of the start values (leading zeros kept);
+  - otherwise (also when a start value is a formula) the start values repeat, formulas
+    shifted like copies. Cell formats repeat with the values. One undo step; nothing to
+    fill gives a hint.
 
 ### Frozen panes
 
@@ -798,7 +816,8 @@ Concept (2026-12-09), implemented.
 
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Export CSV…, Command…, Quit), **Edit** (Undo, Redo, Cut, Copy,
   Paste, Paste content only, Paste format only, Insert rows, Insert columns, Delete rows,
-  Delete columns, Edit cell, Clear contents, Fill down, Fill right, Find…, Find next, Find
+  Delete columns, Edit cell, Clear contents, Fill down, Fill right, Fill down by series, Fill
+  right by series, Find…, Find next, Find
   previous, Go to…, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
   Next sheet, Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column),
   **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
