@@ -10,7 +10,10 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::address::{CellAddr, col_from_letters, col_to_letters};
-use crate::format::{Align, Color, Format, MAX_DECIMALS, NumberKind, RangeFormat};
+use crate::format::{
+  Align, Color, Format, MAX_DECIMALS, NumberKind, NumberSettings, RangeFormat, display_value,
+};
+use crate::value::Value;
 use crate::workbook::{self, DEFAULT_COL_WIDTH, MAX_COL_WIDTH, MIN_COL_WIDTH, Workbook};
 
 pub const FORMAT_VERSION: u32 = 1;
@@ -418,9 +421,69 @@ pub fn load(path: &Path) -> anyhow::Result<Workbook> {
   from_yaml(&text).with_context(|| format!("cannot load {}", path.display()))
 }
 
-/// Atomic save: write a temp file in the same directory, sync, then rename over the target.
 pub fn save(wb: &Workbook, path: &Path) -> anyhow::Result<()> {
-  let text = to_yaml(wb)?;
+  write_atomic(path, &to_yaml(wb)?).with_context(|| format!("cannot save {}", path.display()))
+}
+
+/// Export the data of sheet `index` as CSV (see `to_csv`).
+pub fn export_csv(wb: &Workbook, index: usize, path: &Path) -> anyhow::Result<()> {
+  write_atomic(path, &to_csv(wb, index))
+    .with_context(|| format!("cannot export {}", path.display()))
+}
+
+/// The data of a sheet as CSV: computed values (no formulas, no formats) of the rectangle from
+/// A1 to the last filled row and column. Numbers in general form with `.` as decimal point
+/// (independent of the configured separators); cells shown as date/time get ISO text
+/// (`2026-12-09`, `14:30:00`, `2026-12-09 14:30`); booleans `TRUE`/`FALSE`, errors as their
+/// text. Fields with `,`, `"`, line ends or outer spaces are quoted (`""` escapes). Rows end
+/// with `\n`.
+pub fn to_csv(wb: &Workbook, index: usize) -> String {
+  let sheet = &wb.sheets[index];
+  let (mut rows, mut cols) = (0, 0);
+  for a in sheet.cells.keys() {
+    rows = rows.max(a.row + 1);
+    cols = cols.max(a.col + 1);
+  }
+  let plain = NumberSettings::default();
+  let mut out = String::new();
+  for row in 0..rows {
+    for col in 0..cols {
+      if col > 0 {
+        out.push(',');
+      }
+      let a = CellAddr::new(col, row);
+      let v = wb.value(index, a);
+      let field = match (v, wb.effective_format(index, a).number) {
+        (
+          Value::Number(_),
+          Some(k @ (NumberKind::Date | NumberKind::Time | NumberKind::DateTime)),
+        ) => {
+          let f = Format {
+            number: Some(k),
+            ..Default::default()
+          };
+          display_value(v, &f, &plain)
+        }
+        (v, _) => v.display(),
+      };
+      let quote = field.contains([',', '"', '\n', '\r'])
+        || field.starts_with(char::is_whitespace)
+        || field.ends_with(char::is_whitespace);
+      if quote {
+        out.push('"');
+        out.push_str(&field.replace('"', "\"\""));
+        out.push('"');
+      } else {
+        out.push_str(&field);
+      }
+    }
+    out.push('\n');
+  }
+  out
+}
+
+/// Atomic write: a temp file in the same directory, synced, then renamed over the target.
+fn write_atomic(path: &Path, text: &str) -> anyhow::Result<()> {
   let dir = path
     .parent()
     .filter(|p| !p.as_os_str().is_empty())
@@ -439,7 +502,7 @@ pub fn save(wb: &Workbook, path: &Path) -> anyhow::Result<()> {
   if result.is_err() {
     let _ = fs::remove_file(&tmp);
   }
-  result.with_context(|| format!("cannot save {}", path.display()))
+  Ok(result?)
 }
 
 #[cfg(test)]
@@ -583,6 +646,49 @@ mod tests {
     assert_eq!(wb2.sheets[0].ranges, wb.sheets[0].ranges);
     assert_eq!(wb2.sheets[0].format, wb.sheets[0].format);
     assert_eq!(to_yaml(&wb2).unwrap(), yaml);
+  }
+
+  #[test]
+  fn csv_export() {
+    let mut wb = Workbook::new();
+    for (c, raw) in [
+      ("A1", "Item"),
+      ("B1", "Price"),
+      ("C1", "Date"),
+      ("A2", "Tea, green"),
+      ("B2", "1234.5"),
+      ("C2", "2026-12-09"),
+      ("A3", "say \"hi\""),
+      ("B3", "=B2*2"),
+      ("C3", "=C2+1"),
+      ("D3", "=1/0"),
+      ("A5", " x"),
+      ("B5", "12.5%"),
+      ("C5", "TRUE"),
+    ] {
+      wb.set_cell(0, a(c), raw);
+    }
+    let date = Format {
+      number: Some(NumberKind::Date),
+      ..Default::default()
+    };
+    wb.set_format(0, a("C2"), date);
+    let money = Format {
+      decimals: Some(2),
+      thousands: Some(true),
+      ..Default::default()
+    };
+    wb.set_format(0, a("B2"), money);
+    wb.set_format(0, a("F9"), money); // format only: not part of the data
+    assert_eq!(
+      to_csv(&wb, 0),
+      "Item,Price,Date,\n\
+       \"Tea, green\",1234.5,2026-12-09,\n\
+       \"say \"\"hi\"\"\",2469,2026-12-10,#DIV/0!\n\
+       ,,,\n\
+       \" x\",0.125,TRUE,\n"
+    );
+    assert_eq!(to_csv(&Workbook::new(), 0), "");
   }
 
   #[test]
