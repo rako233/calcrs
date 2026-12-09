@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::address::CellAddr;
 use crate::format::{Format, RangeFormat};
-use crate::formula::{self, Axis, Ctx, Expr, Lookup, ParseError, Shift, adjust_references};
+use crate::formula::{
+  self, Axis, Ctx, Expr, Lookup, ParseError, Shift, VOLATILE, adjust_references,
+};
 use crate::value::{ErrorKind, Value};
 
 /// Stable sheet identity; survives renames and reordering.
@@ -452,6 +454,7 @@ impl Workbook {
           out.push(Prec::Range(id, lo, hi));
         }
       }
+      Expr::Call(name, _) if VOLATILE.contains(&name.as_str()) => out.push(Prec::Volatile),
       _ => {}
     });
     out
@@ -463,7 +466,12 @@ impl Workbook {
     if self.cell(changed).is_some_and(|c| c.formula.is_some()) {
       dirty.insert(changed);
     }
+    // Volatile cells (TODAY, NOW) and their dependents are recalculated on every change.
     let mut stack = vec![changed];
+    for &v in &self.deps.volatile {
+      dirty.insert(v);
+      stack.push(v);
+    }
     while let Some(k) = stack.pop() {
       for d in self.deps.dependents(k) {
         if dirty.insert(d) {
@@ -566,6 +574,8 @@ fn walk(e: &Expr, f: &mut impl FnMut(&Expr)) {
 
 #[derive(Debug, Clone, Copy)]
 enum Prec {
+  /// Calls a volatile function (`TODAY`, `NOW`): recalculated on every change.
+  Volatile,
   Cell(Key),
   /// Sheet, top-left, bottom-right (normalized).
   Range(SheetId, CellAddr, CellAddr),
@@ -579,6 +589,8 @@ struct Deps {
   cell_rev: HashMap<Key, HashSet<Key>>,
   /// formula cell -> ranges it reads (scanned on lookup)
   ranges: HashMap<Key, Vec<(SheetId, CellAddr, CellAddr)>>,
+  /// formula cells calling a volatile function
+  volatile: HashSet<Key>,
 }
 
 impl Deps {
@@ -594,6 +606,7 @@ impl Deps {
       }
     }
     self.ranges.remove(&k);
+    self.volatile.remove(&k);
     if precs.is_empty() {
       return;
     }
@@ -603,6 +616,9 @@ impl Deps {
           self.cell_rev.entry(c).or_default().insert(k);
         }
         Prec::Range(s, lo, hi) => self.ranges.entry(k).or_default().push((s, lo, hi)),
+        Prec::Volatile => {
+          self.volatile.insert(k);
+        }
       }
     }
     self.precedents.insert(k, precs);
@@ -727,6 +743,124 @@ mod tests {
     ] {
       assert_eq!(eval(f), want, "{f}");
     }
+  }
+
+  #[test]
+  fn conditional_and_lookup_functions() {
+    // A: fruit, B: amount, C: price table key, D: price
+    let cells = [
+      ("A1", "apple"),
+      ("B1", "3"),
+      ("A2", "Banana"),
+      ("B2", "5"),
+      ("A3", "apple"),
+      ("B3", "7"),
+      ("A4", "cherry"),
+      ("B4", "x"),
+      ("C1", "0"),
+      ("D1", "low"),
+      ("C2", "10"),
+      ("D2", "mid"),
+      ("C3", "100"),
+      ("D3", "high"),
+    ];
+    let ev = |f: &str| {
+      let mut wb = book(&cells);
+      wb.set_cell(0, a("Z1"), f);
+      val(&wb, "Z1")
+    };
+    for (f, want) in [
+      ("=SUMIF(A1:A4, \"apple\", B1:B4)", "10"),
+      ("=SUMIF(A1:A4, \"APPLE\", B1:B4)", "10"),
+      ("=SUMIF(B1:B4, \">4\")", "12"),
+      ("=SUMIF(A1:A4, \"<>apple\", B1:B4)", "5"),
+      ("=COUNTIF(A1:A4, \"*an*\")", "1"),
+      ("=COUNTIF(A1:A4, \"?pple\")", "2"),
+      ("=COUNTIF(B1:B4, 5)", "1"),
+      ("=COUNTIF(B1:B9, \"\")", "5"),
+      ("=AVERAGEIF(A1:A4, \"apple\", B1:B4)", "5"),
+      ("=AVERAGEIF(A1:A4, \"none\", B1:B4)", "#DIV/0!"),
+      ("=COUNTA(A1:B5)", "8"),
+      ("=VLOOKUP(\"banana\", A1:B4, 2, FALSE)", "5"),
+      ("=VLOOKUP(\"kiwi\", A1:B4, 2, FALSE)", "#N/A"),
+      ("=VLOOKUP(\"apple\", A1:B4, 3, FALSE)", "#REF!"),
+      ("=VLOOKUP(42, C1:D3, 2)", "mid"),
+      ("=VLOOKUP(100, C1:D3, 2, TRUE)", "high"),
+      ("=VLOOKUP(-1, C1:D3, 2)", "#N/A"),
+      ("=HLOOKUP(\"Banana\", A2:B2, 2, FALSE)", "#REF!"),
+      ("=HLOOKUP(\"Banana\", A2:B3, 2, FALSE)", "apple"),
+      ("=XLOOKUP(\"cherry\", A1:A4, B1:B4)", "x"),
+      ("=XLOOKUP(\"kiwi\", A1:A4, B1:B4, \"-\")", "-"),
+      ("=XLOOKUP(\"kiwi\", A1:A4, B1:B3)", "#VALUE!"),
+      ("=MATCH(\"banana\", A1:A4, 0)", "2"),
+      ("=MATCH(50, C1:C3)", "2"),
+      ("=MATCH(50, C1:C3, 0)", "#N/A"),
+      ("=MATCH(5, C1:C3, -1)", "#N/A"),
+      ("=MATCH(50, C1:D3)", "#N/A"),
+      ("=INDEX(C1:D3, 3, 2)", "high"),
+      ("=INDEX(D1:D3, 2)", "mid"),
+      ("=INDEX(C1:D3, 4, 1)", "#REF!"),
+      ("=INDEX(D1:D3, MATCH(\"apple\", A1:A3, 0))", "low"),
+      ("=IFERROR(1/0, \"none\")", "none"),
+      ("=IFERROR(VLOOKUP(\"kiwi\", A1:B4, 2, FALSE), 0)", "0"),
+      ("=IFERROR(2, 1/0)", "2"),
+      ("=NA()", "#N/A"),
+      ("=SUM(B1, NA())", "#N/A"),
+    ] {
+      assert_eq!(ev(f), want, "{f}");
+    }
+  }
+
+  #[test]
+  fn date_functions() {
+    for (f, want) in [
+      ("=DATE(2026, 12, 9)", "46365"),
+      ("=DATE(2026, 14, 1) - DATE(2027, 2, 1)", "0"),
+      ("=DATE(126, 1, 1) = DATE(2026, 1, 1)", "TRUE"),
+      ("=DATE(1899, 1, 1) = DATE(3799, 1, 1)", "TRUE"),
+      ("=DATE(-1, 1, 1)", "#NUM!"),
+      ("=YEAR(46365)", "2026"),
+      ("=MONTH(\"2026-12-09\")", "12"),
+      ("=DAY(46365.9)", "9"),
+      ("=HOUR(0.75)", "18"),
+      ("=MINUTE(\"14:35\")", "35"),
+      ("=SECOND(\"14:35:07\")", "7"),
+      ("=\"2026-12-09\" + 1", "46366"),
+      ("=WEEKDAY(46365)", "4"),
+      ("=WEEKDAY(46365, 2)", "3"),
+      ("=WEEKDAY(46365, 3)", "2"),
+      ("=WEEKDAY(46365, 9)", "#NUM!"),
+      ("=YEAR(-1e9)", "#NUM!"),
+      ("=TODAY() > 46000", "TRUE"),
+      ("=NOW() >= TODAY()", "TRUE"),
+    ] {
+      assert_eq!(eval(f), want, "{f}");
+    }
+  }
+
+  #[test]
+  fn typed_dates_and_percents_are_numbers() {
+    let wb = book(&[
+      ("A1", "2026-12-09"),
+      ("A2", "50%"),
+      ("A3", "=A1+A2"),
+      ("A4", "06:00"),
+    ]);
+    assert_eq!(val(&wb, "A3"), "46365.5");
+    assert_eq!(val(&wb, "A4"), "0.25");
+  }
+
+  #[test]
+  fn volatile_cells_recalculate_on_any_change() {
+    let mut wb = book(&[("A1", "=TODAY()"), ("A2", "=A1+1")]);
+    // Fake a stale value, then change an unrelated cell.
+    let id = wb.sheets[0].id;
+    wb.sheets[0].cells.get_mut(&a("A1")).unwrap().value = Value::Number(1.0);
+    wb.set_cell(0, a("C9"), "x");
+    assert!(matches!(wb.value(0, a("A1")), Value::Number(n) if *n > 46000.0));
+    assert!(wb.deps.volatile.contains(&(id, a("A1"))));
+    wb.set_cell(0, a("A1"), "5");
+    assert!(wb.deps.volatile.is_empty(), "no longer volatile");
   }
 
   #[test]

@@ -13,7 +13,9 @@ use crate::{
   app::{App, Mode},
   dialog::{CUSTOM, Field, Level},
   file::style_name,
-  format::{ANSI_NAMES, Align, Color as FmtColor, Format, NumberSettings, display_value},
+  format::{
+    ANSI_NAMES, Align, Color as FmtColor, Format, NumberKind, NumberSettings, display_value,
+  },
   keymap::{Action, KeyMode},
   menu::{MENUS, SEPARATOR, plain_label, split_label},
   theme::Styles,
@@ -103,7 +105,7 @@ fn swatch_spans<'a>(from: u8, to: u8, choice: usize, focused: bool, st: &Styles)
 fn draw_format_dialog(f: &mut Frame, app: &App) {
   let Some(d) = &app.dialog else { return };
   let st = &app.styles;
-  let inner = popup(f, "Format", 66, 19, st.menu);
+  let inner = popup(f, "Format", 66, 20, st.menu);
   let focused = d.focused();
   let tri = |v: Option<bool>| match v {
     None => 0,
@@ -190,6 +192,13 @@ fn draw_format_dialog(f: &mut Frame, app: &App) {
         let mut opts = vec!["inherit".to_string()];
         opts.extend(Align::ALL.iter().map(|a| a.name().to_string()));
         let sel = d.format.align.map_or(0, |a| 1 + a as usize);
+        spans.extend(choice_spans(&opts, sel, is_focused, st));
+        lines.push(Line::from(spans));
+      }
+      Field::Number => {
+        let mut opts = vec!["inherit".to_string()];
+        opts.extend(NumberKind::ALL.iter().map(|k| k.name().to_string()));
+        let sel = d.format.number.map_or(0, |k| 1 + k as usize);
         spans.extend(choice_spans(&opts, sel, is_focused, st));
         lines.push(Line::from(spans));
       }

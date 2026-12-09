@@ -2,7 +2,7 @@
 //! (cells, a range or the sheet); the app loads the level's format and applies the result.
 
 use crate::address::CellAddr;
-use crate::format::{Align, Color, Format, MAX_DECIMALS};
+use crate::format::{Align, Color, Format, MAX_DECIMALS, NumberKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -25,12 +25,13 @@ pub enum Field {
   Underline,
   Strike,
   Align,
+  Number,
   Decimals,
   Thousands,
 }
 
 impl Field {
-  pub const ALL: [Field; 10] = [
+  pub const ALL: [Field; 11] = [
     Field::ApplyTo,
     Field::Fg,
     Field::Bg,
@@ -39,6 +40,7 @@ impl Field {
     Field::Underline,
     Field::Strike,
     Field::Align,
+    Field::Number,
     Field::Decimals,
     Field::Thousands,
   ];
@@ -54,6 +56,7 @@ impl Field {
       Field::Underline => "&Underline",
       Field::Strike => "&Strikethrough",
       Field::Align => "A&lignment",
+      Field::Number => "&Number",
       Field::Decimals => "&Decimals",
       Field::Thousands => "T&housands",
     }
@@ -202,6 +205,12 @@ impl FormatDialog {
           .collect();
         f.align = cycle(&opts, f.align, step);
       }
+      Field::Number => {
+        let opts: Vec<Option<NumberKind>> = std::iter::once(None)
+          .chain(NumberKind::ALL.into_iter().map(Some))
+          .collect();
+        f.number = cycle(&opts, f.number, step);
+      }
       Field::Decimals => {
         let opts: Vec<Option<u8>> = std::iter::once(None)
           .chain((0..=MAX_DECIMALS).map(Some))
@@ -234,6 +243,7 @@ impl FormatDialog {
       Field::Underline => f.underline = None,
       Field::Strike => f.strikethrough = None,
       Field::Align => f.align = None,
+      Field::Number => f.number = None,
       Field::Decimals => f.decimals = None,
       Field::Thousands => f.thousands = None,
     }

@@ -2,6 +2,7 @@ mod address;
 mod app;
 mod clipboard;
 mod config;
+mod date;
 mod dialog;
 mod file;
 mod format;

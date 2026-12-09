@@ -21,6 +21,24 @@ pub enum Arg {
   Refs(Vec<Value>),
 }
 
+/// A rectangle of values (row-major), for lookup functions.
+pub struct Grid {
+  pub rows: usize,
+  pub cols: usize,
+  pub values: Vec<Value>,
+}
+
+impl Grid {
+  pub fn get(&self, row: usize, col: usize) -> &Value {
+    &self.values[row * self.cols + col]
+  }
+
+  /// A single row or column as a list; `None` for a 2-D rectangle.
+  pub fn vector(&self) -> Option<&[Value]> {
+    (self.rows == 1 || self.cols == 1).then_some(&self.values[..])
+  }
+}
+
 pub struct Ctx<'a> {
   pub book: &'a dyn Lookup,
   /// The sheet the formula lives on; references without sheet name point here.
@@ -62,6 +80,25 @@ impl Ctx<'_> {
         Err(err) => Arg::Scalar(Value::Error(err)),
       },
       _ => Arg::Scalar(self.eval(e)),
+    }
+  }
+
+  /// An argument as a rectangle: a range keeps its shape; a reference or a value is 1x1.
+  pub fn grid(&self, e: &Expr) -> Result<Grid, ErrorKind> {
+    match e {
+      Expr::Range { sheet, start, end } => {
+        let (a, b) = (start.addr, end.addr);
+        Ok(Grid {
+          rows: (a.row.abs_diff(b.row) + 1) as usize,
+          cols: (a.col.abs_diff(b.col) + 1) as usize,
+          values: self.range(sheet, start, end)?,
+        })
+      }
+      _ => Ok(Grid {
+        rows: 1,
+        cols: 1,
+        values: vec![self.eval(e)],
+      }),
     }
   }
 

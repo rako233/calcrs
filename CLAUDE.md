@@ -37,11 +37,12 @@ From top to bottom:
 - Cargo binary crate `sheet`, Rust edition 2024.
 - Crates: `ratatui` (use its `ratatui::crossterm` re-export, no separate `crossterm` dependency, to
   avoid version mismatches), `serde` + `serde_norway` (YAML), `anyhow` (errors at the app level),
-  `dirs` (XDG config directory).
+  `dirs` (XDG config directory), `chrono` (calendar math and local time, default features off).
 - Formatting: `rustfmt.toml` with 2-space indent and max width 100 (matches the modeline).
 - Modules:
   - `address`: `CellAddr` (0-based col/row internally, `A1` text form)
   - `value`: `Value`, `ErrorKind`, coercion, comparison, number formatting
+  - `date`: date/time serial numbers, typed date/time/percent literals
   - `formula/`: `lexer`, `parser` (AST), `eval` (`Ctx`, `Lookup` trait), `functions` (table)
   - `workbook`: sheets, cells, dependency graph, recalculation
   - `history`: undo/redo operations
@@ -92,7 +93,7 @@ Mechanism:
 5. **Errors are values**: errors propagate through formulas like values.
    `#DIV/0!`, `#VALUE!` (wrong type), `#REF!` (invalid reference), `#NAME?` (unknown function),
    `#CIRC!` (circular reference), `#PARSE!` (syntax error), `#NUM!` (invalid numeric result:
-   `SQRT(-1)`, overflow, NaN). Wrong argument count for a function gives `#VALUE!`.
+   `SQRT(-1)`, overflow, NaN), `#N/A` (a lookup found nothing, `NA()`). Wrong argument count for a function gives `#VALUE!`.
 
 Implementation details:
 
@@ -138,6 +139,36 @@ Basic function set (first version), names case-insensitive:
 - Math: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ABS`, `ROUND`, `INT`, `MOD`, `SQRT`, `POWER`
 - Logic: `IF`, `AND`, `OR`, `NOT`
 - Text: `CONCAT`, `LEN`, `UPPER`, `LOWER`, `TRIM`, `LEFT`, `RIGHT`, `MID`
+- Conditional: `SUMIF`, `COUNTIF`, `AVERAGEIF`, `COUNTA`
+- Lookup: `VLOOKUP`, `HLOOKUP`, `XLOOKUP`, `MATCH`, `INDEX`, `IFERROR`, `NA`
+- Date and time: `DATE`, `TODAY`, `NOW`, `YEAR`, `MONTH`, `DAY`, `WEEKDAY`, `HOUR`, `MINUTE`,
+  `SECOND`
+
+Details of the second function set (2026-12-09):
+
+- Criteria (`*IF`) like Excel: a value (`5`, `"apple"`), or text with an operator (`">=10"`,
+  `"<>x"`); text matches case-insensitively with wildcards `*`, `?` (`~` escapes); `""` / `"="`
+  match empty cells. Comparisons only between numbers or between texts. The value range of
+  `SUMIF`/`AVERAGEIF` is read from its top-left in the shape of the criteria range.
+- Lookups: exact matches use the same equality (wildcards in text); approximate `VLOOKUP` /
+  `HLOOKUP` (default, 4th argument `TRUE`) and `MATCH` type 1 (default) find the largest value
+  `<=` the needle in an ascending list, `MATCH` type -1 the smallest `>=` in a descending one.
+  Not found is `#N/A`, a column/row index outside the table `#REF!`. `XLOOKUP` is exact only,
+  with an optional "if not found" value; lookup and return ranges must be one row or column of
+  the same length (`#VALUE!` otherwise). `INDEX` with one index works on a single row/column.
+- `IFERROR` evaluates the fallback only for an error.
+- Range arguments keep their shape (`Ctx::grid`) for these functions.
+- **Dates and times are serial numbers** like Excel: days since 1899-12-30, the time of day as
+  fraction. Excel's fictitious 1900-02-29 is not reproduced, so serials before 1900-03-01
+  differ by one from Excel. `DATE` rolls months/days over and maps years 0..1899 to 1900+
+  like Excel; dates outside years 1..9999 are `#NUM!`.
+- Typed literals `2026-12-09`, `2026-12-09 14:30[:15]`, `14:30[:15]` and `12.5%` are numbers
+  (content stays as typed; text in arithmetic converts the same way). When typed (or
+  terminal-pasted) into a cell without a number format, the cell gets the matching format
+  (`date`, `time`, `datetime`, `percent`), and a date/time that does not fit widens its
+  column; same undo step. Formulas do not inherit formats (`=A1+30` shows a number).
+- **Volatile functions** (`TODAY`, `NOW`, `formula::VOLATILE`): their cells and dependents are
+  recalculated on every change (and on load).
 
 Functions are registered in a table (name -> arity + implementation), so new functions can be
 added without touching the parser.
@@ -441,6 +472,7 @@ decimals.
 | `align` | `general` (text left, numbers and booleans right; the current behaviour), `left`, `center`, `right` |
 | `decimals` | digits after the decimal separator, `0`..`15`; unset = general display (up to 10 decimals, trailing zeros removed) |
 | `thousands` | digit grouping on/off |
+| `number` | `general`, `percent` (value x 100 with `%`, uses `decimals`), `date` (`2026-12-09`), `time` (`14:30:00`), `datetime` (`2026-12-09 14:30`); a date outside years 1..9999 shows `#####` |
 
 - The 16 ANSI colors are drawn with the terminal's own palette, so they follow the terminal's
   color scheme and work everywhere.
@@ -450,8 +482,8 @@ decimals.
 - `decimals`/`thousands` change only the display. The cell keeps its full value and formulas
   calculate with it (like Excel). Display rounding is half away from zero. A number that does not
   fit the column shows `###`.
-- Extension point: `decimals`/`thousands` are the first part of a number format; percent,
-  currency, scientific and date/time formats are added later as further options.
+- Extension point: `number` (percent, date/time) is the number format kind; currency and
+  scientific are added later as further kinds.
 
 **Applying formats.**
 
@@ -495,7 +527,7 @@ Text is then number-formatted, aligned, and truncated or replaced by `###`.
 
 **File format** (stays `format_version: 1`, all additions optional):
 
-- Styles gain `fg`, `bg`, `strikethrough`, `align`, `decimals`, `thousands`. Only attributes that
+- Styles gain `fg`, `bg`, `strikethrough`, `align`, `decimals`, `thousands`, `number`. Only attributes that
   are set are written; an explicit `false` is written too (`bold: false`), because it overrides
   inherited values. Old files never contain `false` attributes, so their meaning is unchanged.
 - A sheet gets `style: <name>` (sheet format) and `ranges:` in priority order:
@@ -535,7 +567,7 @@ Inserting/deleting rows and columns moves range rectangles like formula referenc
   `shift+up/down` moves. Every change is one undo step (`Op::SetRanges` holds the old/new list;
   `Op::SetSheetFormat` for the sheet level).
 - Generated style names: `bold`, `no-bold` (explicit false), `strike`, `fg-red`, `bg-102030`
-  (rgb without `#`), alignment name, `dec2`, `thousands`, joined by `_` in that order; an empty
+  (rgb without `#`), alignment name, `dec2`, `thousands`, number kind (`date`, ...), joined by `_` in that order; an empty
   format is `plain`.
 
 **Decisions** (2026-12-09):

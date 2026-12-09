@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use crate::address::{CellAddr, col_to_letters};
 use crate::clipboard;
 use crate::config::Settings;
+use crate::date;
 use crate::dialog::{FormatDialog, Level, Outcome, SortDialog, SortKey};
 use crate::file;
-use crate::format::{Format, NumberSettings, RangeFormat, display_value};
+use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
 use crate::formula::{
   Axis, BlockMove, Shift, adjust_references, move_references, remove_sheet_references,
   rename_sheet_references, shift_references,
@@ -882,29 +883,55 @@ impl App {
   }
 
   fn commit_edit(&mut self) {
-    let mut text = self.edit.as_string();
-    // Typed numbers are stored canonically ('.' decimal point, no grouping).
-    if !text.starts_with(['=', '\''])
-      && let Some(canonical) = self.numbers.canonicalize(&text)
-    {
-      text = canonical;
-    }
-    self.set_current(&text);
+    let text = self.edit.as_string();
+    let loc = self.location();
+    let mut ops = Vec::new();
+    self.store_typed(&mut ops, self.active_sheet, self.cursor, &text);
+    self.history.record(ops, loc);
     self.mode = Mode::Navigate;
   }
 
-  /// Set the current cell and record the change for undo.
-  fn set_current(&mut self, raw: &str) {
-    let loc = self.location();
-    let old = self.book.set_cell(self.active_sheet, self.cursor, raw);
-    if old != raw {
-      let op = Op::SetCell {
-        sheet: loc.sheet,
-        addr: loc.cursor,
-        old,
-        new: raw.to_string(),
-      };
-      self.history.record(vec![op], loc);
+  /// Store typed (or terminal-pasted) input in a cell. Numbers are stored canonically ('.'
+  /// decimal point, no grouping, also before a `%`). A date, time or percentage gets the
+  /// matching number format when the cell has none yet (like Excel).
+  fn store_typed(&mut self, ops: &mut Vec<Op>, sheet: usize, addr: CellAddr, text: &str) {
+    let mut raw = text.to_string();
+    if !text.starts_with(['=', '\'']) {
+      if let Some(canonical) = self.numbers.canonicalize(text) {
+        raw = canonical;
+      } else if let Some(p) = text.trim().strip_suffix('%')
+        && let Some(canonical) = self.numbers.canonicalize(p)
+      {
+        raw = format!("{canonical}%");
+      }
+      if let Some((_, kind)) = date::parse_literal(&raw)
+        && self.book.effective_format(sheet, addr).number.is_none()
+      {
+        let mut f = self.book.format(sheet, addr);
+        f.number = Some(NumberKind::of_literal(kind));
+        self.set_format_op(ops, sheet, addr, f);
+      }
+    }
+    self.set_cell_op(ops, sheet, addr, &raw);
+    // A date or time that does not fit widens its column (like Excel).
+    let f = self.book.effective_format(sheet, addr);
+    if matches!(
+      f.number,
+      Some(NumberKind::Date | NumberKind::Time | NumberKind::DateTime)
+    ) {
+      let need = display_value(self.book.value(sheet, addr), &f, &self.numbers)
+        .chars()
+        .count() as u16
+        + 1;
+      if need > self.book.col_width(sheet, addr.col) {
+        let old = self.book.set_col_width(sheet, addr.col, Some(need));
+        ops.push(Op::SetColWidth {
+          sheet: self.book.sheets[sheet].id,
+          col: addr.col,
+          old,
+          new: Some(need.clamp(MIN_COL_WIDTH, MAX_COL_WIDTH)),
+        });
+      }
     }
   }
 
@@ -1088,11 +1115,7 @@ impl App {
         for (r, row) in rows.iter().enumerate() {
           for (c, field) in row.iter().enumerate() {
             let addr = CellAddr::new(lo.col + c as u32, lo.row + r as u32);
-            let raw = match self.numbers.canonicalize(field) {
-              Some(n) if !field.starts_with('\'') => n,
-              _ => field.clone(),
-            };
-            self.set_cell_op(&mut ops, sheet, addr, &raw);
+            self.store_typed(&mut ops, sheet, addr, field);
           }
         }
         self.history.record(ops, loc);
@@ -2727,6 +2750,38 @@ mod tests {
     );
     type_str(&mut app, "=A1*1.5");
     assert_eq!(app.book.value(0, CellAddr::new(0, 1)).display(), "1851.75");
+  }
+
+  #[test]
+  fn typed_dates_and_percents_get_a_number_format() {
+    let mut app = app();
+    let at = |r| CellAddr::new(0, r);
+    type_str(&mut app, "2026-12-09");
+    type_str(&mut app, "12.5%");
+    type_str(&mut app, "6:30");
+    type_str(&mut app, "=A1+1");
+    let shown = |app: &App, r| {
+      let f = app.book.effective_format(0, at(r));
+      display_value(app.book.value(0, at(r)), &f, &app.numbers)
+    };
+    assert_eq!(shown(&app, 0), "2026-12-09");
+    assert_eq!(app.book.col_width(0, 0), 11, "widened for the date");
+    assert_eq!(shown(&app, 1), "12.5%");
+    assert_eq!(shown(&app, 2), "06:30:00");
+    assert_eq!(shown(&app, 3), "46366", "formulas keep general display");
+    // One undo step removes content and format together.
+    press(&mut app, "ctrl+z ctrl+z ctrl+z ctrl+z");
+    assert_eq!(app.book.format(0, at(0)), Format::default());
+    assert_eq!(app.book.col_width(0, 0), 10, "width undone too");
+    // An explicit number format is kept.
+    let general = Format {
+      number: Some(NumberKind::General),
+      ..Default::default()
+    };
+    app.book.set_format(0, at(5), general);
+    app.cursor = at(5);
+    type_str(&mut app, "2026-01-01");
+    assert_eq!(app.book.format(0, at(5)), general);
   }
 
   #[test]

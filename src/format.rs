@@ -3,6 +3,7 @@
 //! with the configured separators.
 
 use crate::address::CellAddr;
+use crate::date::{self, LiteralKind};
 use crate::value::{self, Value};
 
 /// Names of the 16 ANSI colors, in palette order (index = ANSI color number).
@@ -106,6 +107,54 @@ pub struct Format {
   /// Digits after the decimal separator (0..=MAX_DECIMALS); `None` = general display.
   pub decimals: Option<u8>,
   pub thousands: Option<bool>,
+  /// How numbers are shown: general, percent, date, time, date and time.
+  pub number: Option<NumberKind>,
+}
+
+/// Number display kind. Dates and times are serial numbers (see `date`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NumberKind {
+  General,
+  Percent,
+  Date,
+  Time,
+  DateTime,
+}
+
+impl NumberKind {
+  pub const ALL: [NumberKind; 5] = [
+    NumberKind::General,
+    NumberKind::Percent,
+    NumberKind::Date,
+    NumberKind::Time,
+    NumberKind::DateTime,
+  ];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      NumberKind::General => "general",
+      NumberKind::Percent => "percent",
+      NumberKind::Date => "date",
+      NumberKind::Time => "time",
+      NumberKind::DateTime => "datetime",
+    }
+  }
+
+  pub fn parse(s: &str) -> Option<Self> {
+    Self::ALL
+      .into_iter()
+      .find(|k| k.name().eq_ignore_ascii_case(s.trim()))
+  }
+
+  /// The kind a typed literal gets automatically (like Excel).
+  pub fn of_literal(k: LiteralKind) -> Self {
+    match k {
+      LiteralKind::Date => NumberKind::Date,
+      LiteralKind::Time => NumberKind::Time,
+      LiteralKind::DateTime => NumberKind::DateTime,
+      LiteralKind::Percent => NumberKind::Percent,
+    }
+  }
 }
 
 pub const MAX_DECIMALS: u8 = 15;
@@ -127,6 +176,7 @@ impl Format {
       align: self.align.or(lower.align),
       decimals: self.decimals.or(lower.decimals),
       thousands: self.thousands.or(lower.thousands),
+      number: self.number.or(lower.number),
     }
   }
 
@@ -150,6 +200,7 @@ impl Format {
       align: pick(self.align, initial.align, edited.align),
       decimals: pick(self.decimals, initial.decimals, edited.decimals),
       thousands: pick(self.thousands, initial.thousands, edited.thousands),
+      number: pick(self.number, initial.number, edited.number),
     }
   }
 
@@ -173,6 +224,10 @@ impl Format {
       align: o(self.align, inherited.align),
       decimals: o(self.decimals, inherited.decimals),
       thousands: b(self.thousands, inherited.thousands),
+      number: match self.number {
+        Some(NumberKind::General) if inherited.number.is_none() => None,
+        n => o(n, inherited.number),
+      },
     }
   }
 }
@@ -317,12 +372,31 @@ impl NumberSettings {
   }
 }
 
-/// A value as displayed in a cell: numbers with the format's decimals, grouping and the
-/// configured separators; everything else as is.
+/// A value as displayed in a cell: numbers by the format's number kind (percent with
+/// decimals, ISO date/time) or with decimals, grouping and the configured separators;
+/// everything else as is. A date out of range shows `#####`.
 pub fn display_value(v: &Value, f: &Format, numbers: &NumberSettings) -> String {
-  match v {
-    Value::Number(n) => numbers.format_number(*n, f.decimals, f.thousands.unwrap_or(false)),
-    v => v.display(),
+  let Value::Number(n) = v else {
+    return v.display();
+  };
+  let thousands = f.thousands.unwrap_or(false);
+  let dt = || date::to_datetime(*n);
+  let shown = match f.number.unwrap_or(NumberKind::General) {
+    NumberKind::General => None,
+    NumberKind::Percent => {
+      return format!(
+        "{}%",
+        numbers.format_number(n * 100.0, f.decimals, thousands)
+      );
+    }
+    NumberKind::Date => dt().map(|d| d.format("%Y-%m-%d").to_string()),
+    NumberKind::Time => dt().map(|d| d.format("%H:%M:%S").to_string()),
+    NumberKind::DateTime => dt().map(|d| d.format("%Y-%m-%d %H:%M").to_string()),
+  };
+  match (f.number, shown) {
+    (_, Some(s)) => s,
+    (Some(NumberKind::General) | None, None) => numbers.format_number(*n, f.decimals, thousands),
+    (_, None) => "#####".into(),
   }
 }
 
@@ -475,6 +549,28 @@ mod tests {
       (r.bold, r.italic, r.decimals),
       (Some(true), Some(true), Some(3))
     );
+  }
+
+  #[test]
+  fn number_kinds() {
+    let us = NumberSettings::default();
+    let f = |k| Format {
+      number: Some(k),
+      ..Default::default()
+    };
+    let show = |n: f64, f: &Format| display_value(&Value::Number(n), f, &us);
+    assert_eq!(show(46365.75, &f(NumberKind::Date)), "2026-12-09");
+    assert_eq!(show(46365.75, &f(NumberKind::Time)), "18:00:00");
+    assert_eq!(show(46365.75, &f(NumberKind::DateTime)), "2026-12-09 18:00");
+    assert_eq!(show(1e12, &f(NumberKind::Date)), "#####");
+    assert_eq!(show(0.125, &f(NumberKind::Percent)), "12.5%");
+    let pct2 = Format {
+      decimals: Some(2),
+      ..f(NumberKind::Percent)
+    };
+    assert_eq!(show(0.5, &pct2), "50.00%");
+    assert_eq!(show(2.5, &f(NumberKind::General)), "2.5");
+    assert_eq!(NumberKind::parse("DateTime"), Some(NumberKind::DateTime));
   }
 
   #[test]
