@@ -1274,9 +1274,14 @@ impl App {
     };
     let key = |app: &App, row: u32| app.book.value(sheet, CellAddr::new(key_col, row)).clone();
     let header = !explicit && hi.row > lo.row && {
-      let first = key(self, lo.row);
-      let text_head = matches!(first, Value::Text(_))
-        && (lo.row + 1..=hi.row).all(|r| !matches!(key(self, r), Value::Text(_)));
+      // Some column has text in the first row and only non-text (numbers, ...) below it.
+      let text = |c, r| matches!(self.book.value(sheet, CellAddr::new(c, r)), Value::Text(_));
+      let filled = |c, r| !self.book.raw(sheet, CellAddr::new(c, r)).is_empty();
+      let text_head = (lo.col..=hi.col).any(|c| {
+        text(c, lo.row)
+          && (lo.row + 1..=hi.row).any(|r| filled(c, r))
+          && (lo.row + 1..=hi.row).all(|r| !text(c, r))
+      });
       let bold = |r| {
         self
           .book
@@ -1939,6 +1944,15 @@ mod tests {
       ["Item", "pear", "Apple", "fig"],
       "undo"
     );
+  }
+
+  #[test]
+  fn header_detected_from_another_column() {
+    let mut app = app();
+    fill(&mut app, "A", &["Name", "cherry", "apple"]);
+    fill(&mut app, "B", &["Qty", "3", "10"]);
+    press(&mut app, "ctrl+space d a");
+    assert_eq!(column(&app, "A", 1..=3), ["Name", "apple", "cherry"]);
   }
 
   #[test]
