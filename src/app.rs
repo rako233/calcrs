@@ -25,6 +25,18 @@ use crate::workbook::{MAX_COL_WIDTH, MIN_COL_WIDTH, Sheet, SheetId, Workbook};
 
 pub const FILE_EXT: &str = ".sheet.yaml";
 
+/// Commands matching a typed name: the exact name alone, otherwise every name it is a prefix
+/// of (`-` counts as `_`, case is ignored).
+pub fn command_matches(word: &str) -> Vec<(&'static str, Action)> {
+  let w = word.to_lowercase().replace('-', "_");
+  if let Some(exact) = Action::commands().find(|(n, _)| *n == w) {
+    return vec![exact];
+  }
+  Action::commands()
+    .filter(|(n, _)| n.starts_with(&w))
+    .collect()
+}
+
 /// A row being sorted: original row, key values, and (raw, cell format) of each cell.
 type SortRow = (u32, Vec<Value>, Vec<(String, Format)>);
 
@@ -78,6 +90,8 @@ pub enum PromptKind {
   RenameSheet,
   GoTo,
   Find,
+  /// Command line: an action name, optionally with an argument.
+  Command,
 }
 
 impl PromptKind {
@@ -88,6 +102,7 @@ impl PromptKind {
       PromptKind::RenameSheet => "Rename sheet: ",
       PromptKind::GoTo => "Go to: ",
       PromptKind::Find => "Find: ",
+      PromptKind::Command => ":",
     }
   }
 }
@@ -474,6 +489,7 @@ impl App {
       },
       Mode::Prompt(kind) => match a {
         Action::Cancel => self.mode = Mode::Navigate,
+        Action::CommitRight if kind == PromptKind::Command => self.complete_command(),
         Action::CommitDown | Action::CommitRight => self.accept_prompt(kind),
         _ => {
           self.prompt.apply(a);
@@ -811,6 +827,7 @@ impl App {
         self.cursor.col = 0;
       }
       Action::GoTo => self.start_prompt(PromptKind::GoTo, ""),
+      Action::Command => self.start_prompt(PromptKind::Command, ""),
       Action::Find => {
         let q = self.find_query.clone();
         self.start_prompt(PromptKind::Find, &q);
@@ -895,6 +912,7 @@ impl App {
         self.find_query = text;
         return self.find(true, true);
       }
+      PromptKind::Command => return self.run_command(text.trim()),
       _ => {}
     }
     let path = expand_path(text.trim());
@@ -903,7 +921,7 @@ impl App {
         self.path = Some(path);
         self.save();
       }
-      PromptKind::RenameSheet | PromptKind::GoTo | PromptKind::Find => {}
+      PromptKind::RenameSheet | PromptKind::GoTo | PromptKind::Find | PromptKind::Command => {}
       PromptKind::Open => match file::load(&path) {
         Ok(book) => {
           self.message = Some(format!("Opened {}", path.display()));
@@ -1540,6 +1558,89 @@ impl App {
     } else {
       format!("Frozen {}", parts.join(" and "))
     });
+  }
+
+  /// Run a command line: `name [argument]`. The name is a navigate action (`-` for `_`, any
+  /// case, a unique prefix is enough). Actions that ask for input take it as argument
+  /// (`go_to B7`, `find x`, `save_as f`, `open f`, `rename_sheet n`). A trailing `!` on the
+  /// name skips the unsaved-changes confirmation (`quit!`, `open! f`).
+  fn run_command(&mut self, line: &str) {
+    let (word, arg) = match line.split_once(char::is_whitespace) {
+      Some((w, a)) => (w, a.trim()),
+      None => (line, ""),
+    };
+    let (word, force) = match word.strip_suffix('!') {
+      Some(w) => (w, true),
+      None => (word, false),
+    };
+    let a = match command_matches(word).as_slice() {
+      [] => return self.message = Some(format!("Unknown command: {word}")),
+      [(_, a)] => *a,
+      many => {
+        let names: Vec<&str> = many.iter().map(|(n, _)| *n).collect();
+        return self.message = Some(format!("Ambiguous: {}", names.join(" ")));
+      }
+    };
+    let discards = matches!(a, Action::Quit | Action::NewFile | Action::Open);
+    if discards && self.is_modified() && !force {
+      self.message = Some(format!(
+        "Unsaved changes: use {}! to discard them",
+        a.name()
+      ));
+      return;
+    }
+    let prompt = match a {
+      Action::GoTo => Some(PromptKind::GoTo),
+      Action::Find => Some(PromptKind::Find),
+      Action::SaveAs => Some(PromptKind::SaveAs),
+      Action::Open => Some(PromptKind::Open),
+      Action::RenameSheet => Some(PromptKind::RenameSheet),
+      _ => None,
+    };
+    match (prompt, arg.is_empty()) {
+      (Some(kind), false) => {
+        self.prompt.start(arg);
+        self.accept_prompt(kind);
+      }
+      (None, false) => self.message = Some(format!("{} takes no argument", a.name())),
+      (_, true) => {
+        // Confirmation was handled above.
+        let confirm = match a {
+          Action::Quit => Some(Confirm::Quit),
+          Action::NewFile => Some(Confirm::New),
+          Action::Open => Some(Confirm::Open),
+          _ => None,
+        };
+        self.run_navigate(a, confirm);
+      }
+    }
+  }
+
+  /// Tab in the command line: complete the command name to the longest common prefix of the
+  /// matching names (with a space after a unique one).
+  fn complete_command(&mut self) {
+    let text = self.prompt.as_string();
+    if text.contains(char::is_whitespace) {
+      return;
+    }
+    let names: Vec<&str> = command_matches(&text).iter().map(|(n, _)| *n).collect();
+    let Some(first) = names.first() else { return };
+    let common = names.iter().fold(first.to_string(), |acc, n| {
+      acc
+        .chars()
+        .zip(n.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a)
+        .collect()
+    });
+    let done = if names.len() == 1 {
+      format!("{common} ")
+    } else {
+      common
+    };
+    if done.len() >= text.len() {
+      self.prompt.start(&done);
+    }
   }
 
   /// Go to a cell or select a range, also on another sheet: `B7`, `A1:C5`, `Data!B2`,
@@ -2326,6 +2427,81 @@ mod tests {
     assert_eq!(column(&app, "A", 1..=3), ["Name", "apple", "cherry"]);
   }
 
+  fn command(app: &mut App, line: &str) {
+    press(app, "ctrl+space :");
+    assert_eq!(app.mode, Mode::Prompt(PromptKind::Command));
+    chars(app, line);
+    press(app, "enter");
+  }
+
+  #[test]
+  fn command_line_runs_actions() {
+    let mut app = app();
+    command(&mut app, "go_to C3");
+    assert_eq!(app.cursor, addr("C3"));
+    command(&mut app, "Freeze-Top");
+    assert_eq!(
+      app.book.sheets[0].freeze,
+      addr("A2"),
+      "unique prefix, '-' and case"
+    );
+    command(&mut app, "freeze");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Ambiguous: freeze_panes")
+    );
+    command(&mut app, "nonsense");
+    assert_eq!(app.message.as_deref(), Some("Unknown command: nonsense"));
+    command(&mut app, "undo now");
+    assert_eq!(app.message.as_deref(), Some("undo takes no argument"));
+    command(&mut app, "rename_sheet Data");
+    assert_eq!(app.book.sheets[0].name, "Data");
+    command(&mut app, "find nothing-here");
+    assert_eq!(app.message.as_deref(), Some("\"nothing-here\" not found"));
+    // Unsaved changes need `!`.
+    command(&mut app, "quit");
+    assert!(!app.quit);
+    assert_eq!(
+      app.message.as_deref(),
+      Some("Unsaved changes: use quit! to discard them")
+    );
+    command(&mut app, "quit!");
+    assert!(app.quit);
+  }
+
+  #[test]
+  fn command_line_tab_completion() {
+    let mut app = app();
+    press(&mut app, "ctrl+space :");
+    chars(&mut app, "freeze_f");
+    press(&mut app, "tab");
+    assert_eq!(app.prompt.as_string(), "freeze_first_column ");
+    press(&mut app, "esc ctrl+space :");
+    chars(&mut app, "fi");
+    press(&mut app, "tab");
+    assert_eq!(
+      app.prompt.as_string(),
+      "fi",
+      "fill_*, find*, fit_column: no longer prefix"
+    );
+    press(&mut app, "esc ctrl+space :");
+    chars(&mut app, "paste_");
+    press(&mut app, "tab");
+    assert_eq!(
+      app.prompt.as_string(),
+      "paste_",
+      "paste_content / paste_format"
+    );
+    chars(&mut app, "c");
+    press(&mut app, "tab");
+    assert_eq!(app.prompt.as_string(), "paste_content ");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate);
+  }
+
   #[test]
   fn go_to_cells_ranges_and_sheets() {
     let mut app = app();
@@ -3095,7 +3271,11 @@ mod tests {
     assert_eq!(app.book.col_width(0, 0), 11, "widened for the date");
     assert_eq!(shown(&app, 1), "12.5%");
     assert_eq!(shown(&app, 2), "06:30:00");
-    assert_eq!(shown(&app, 3), "2026-12-10", "formula inherits the date format");
+    assert_eq!(
+      shown(&app, 3),
+      "2026-12-10",
+      "formula inherits the date format"
+    );
     // One undo step removes content and format together.
     press(&mut app, "ctrl+z ctrl+z ctrl+z ctrl+z");
     assert_eq!(app.book.format(0, at(0)), Format::default());

@@ -10,7 +10,7 @@ use ratatui::{
 
 use crate::{
   address::{CellAddr, col_to_letters},
-  app::{App, Mode},
+  app::{App, Mode, PromptKind, command_matches},
   dialog::{CUSTOM, Field, Level},
   file::style_name,
   format::{
@@ -833,8 +833,19 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
   let style = app.styles.status;
   if let Mode::Prompt(kind) = app.mode {
     let label = kind.label();
-    let text = format!(" {label}{}", app.prompt.as_string());
-    f.render_widget(Paragraph::new(text).style(style), area);
+    let input = app.prompt.as_string();
+    let mut spans = vec![Span::styled(format!(" {label}{input}"), style)];
+    // Command line: the names matching the typed word.
+    if kind == PromptKind::Command && !input.contains(char::is_whitespace) {
+      let names: Vec<&str> = command_matches(&input).iter().map(|(n, _)| *n).collect();
+      if !names.is_empty() && !(names.len() == 1 && names[0] == input) {
+        spans.push(Span::styled(
+          format!("   {}", names.join("  ")),
+          style.add_modifier(Modifier::DIM),
+        ));
+      }
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)).style(style), area);
     let x = area.x + 1 + label.chars().count() as u16 + app.prompt.cursor as u16;
     f.set_cursor_position(Position::new(x, area.y));
     return;

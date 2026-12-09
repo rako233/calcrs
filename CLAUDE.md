@@ -310,7 +310,7 @@ No vim-style text editing. There are distinct modes, shown in the status line:
 - **Dialog** (status `FORMAT` / `RANGES` / `SORT`): the Format dialog, the range manager (see
   "Formatting") and the Sort dialog (see "Sorting").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
-  Rename, Go to target, Find text). `Enter` accepts,
+  Rename, Go to target, Find text, command line). `Enter` accepts,
   `Esc` cancels.
 
 Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`, `dialog`; prompts use the
@@ -361,7 +361,7 @@ layer. Current actions:
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`, `freeze_panes`,
   `freeze_top_row`, `freeze_first_column`, `go_to`, `find`, `find_next`, `find_previous`,
-  `fill_down`, `fill_right`,
+  `fill_down`, `fill_right`, `command`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
@@ -383,7 +383,7 @@ format, `f` Format dialog, `r` range manager, `c l` / `c h` / `c f` column wider
 rows / columns, `d a` / `d d` / `d s` sort ascending / descending / Sort dialog, `v v` / `v c` / `v f` paste / content only /
 format only, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
-freeze panes / top row / first column. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
+freeze panes / top row / first column, `:` command line. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
 `backtab`/`up` previous, `left`/`right` change, `delete`/`backspace` inherit (or remove),
 `shift+up/down` move, `enter` OK, `esc` cancel.
@@ -442,6 +442,19 @@ freeze panes / top row / first column. Edit: `enter` / `tab` commit down/right, 
   format, except on a highlighted neighbour (cursor, selection), which keeps its highlight.
   Numbers never spill (`###`). Only cells in view spill (text from a cell scrolled out to
   the left is not shown). Layout: `ui::layout_row`.
+
+### Command line
+
+- `<leader> :` or File › Command… opens a prompt (`:`) that runs any navigate action by name
+  (the names of the keymap): `freeze_top_row`, `sort-descending`, `UNDO`. `-` counts as `_`,
+  case is ignored, a unique prefix is enough; an ambiguous prefix lists the candidates.
+- Actions that ask for input take it as argument: `go_to B7`, `find text`, `save_as file`,
+  `open file`, `rename_sheet name`; without an argument they open their prompt as usual.
+  Other actions with an argument are an error.
+- `quit`, `new_file`, `open` with unsaved changes refuse with a hint; a `!` after the name
+  (`quit!`, `open! file`) discards the changes.
+- While typing the name, the matching names are shown dimmed after the input; `tab`
+  completes to their longest common prefix (plus a space when unique).
 
 ### Go to, Find, Fill
 
@@ -691,7 +704,7 @@ Concept (2026-12-09), implemented.
 
 ### Menu
 
-- Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Cut, Copy,
+- Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Command…, Quit), **Edit** (Undo, Redo, Cut, Copy,
   Paste, Paste content only, Paste format only, Insert rows, Insert columns, Delete rows,
   Delete columns, Edit cell, Clear contents, Fill down, Fill right, Find…, Find next, Find
   previous, Go to…, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
