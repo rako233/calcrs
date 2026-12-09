@@ -41,6 +41,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Menu { menu: m, item } => draw_dropdown(f, app, menu, m, item),
     Mode::Dialog => draw_format_dialog(f, app),
     Mode::Ranges { item } => draw_range_manager(f, app, item),
+    Mode::Sort => draw_sort_dialog(f, app),
     _ => {}
   }
 }
@@ -239,6 +240,88 @@ fn draw_format_dialog(f: &mut Frame, app: &App) {
     ),
     format!(
       " {}/{} change  {}/{} field  letter: jump to field",
+      key(Action::DialogLeft),
+      key(Action::DialogRight),
+      key(Action::DialogPrev),
+      key(Action::DialogNext),
+    ),
+  ];
+  for h in help {
+    lines.push(Line::from(Span::styled(h, st.menu_disabled)));
+  }
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_sort_dialog(f: &mut Frame, app: &App) {
+  let Some(d) = &app.sort_dialog else { return };
+  let st = &app.styles;
+  let range = format!("{}:{}", d.lo, d.hi);
+  let inner = popup(f, &format!("Sort {range}"), 64, 10, st.menu);
+  // Column name: letter, plus the header text if the first row is a header.
+  let col_name = |col: u32| {
+    let letters = col_to_letters(col);
+    if d.header {
+      let head = app
+        .book
+        .value(app.active_sheet, CellAddr::new(col, d.lo.row))
+        .display();
+      if !head.is_empty() {
+        return format!("{letters} ({})", head.chars().take(10).collect::<String>());
+      }
+    }
+    letters
+  };
+  let label = |text: &str, focused: bool| {
+    let style = if focused { st.menu_selected } else { st.menu };
+    Span::styled(format!(" {text:<12}"), style)
+  };
+  let mut lines = Vec::new();
+  let mut header = vec![label("Header row", d.field == 0)];
+  let yes_no = ["yes".to_string(), "no".to_string()];
+  header.extend(choice_spans(
+    &yes_no,
+    (!d.header) as usize,
+    d.field == 0,
+    st,
+  ));
+  lines.push(Line::from(header));
+  lines.push(Line::from(""));
+  for (k, key) in d.keys.iter().enumerate() {
+    let col_field = 1 + 2 * k;
+    let focused_row = d.field == col_field || d.field == col_field + 1;
+    let mut spans = vec![label(
+      if k == 0 { "Sort by" } else { "Then by" },
+      focused_row,
+    )];
+    let name = key.map_or("none".to_string(), |key| col_name(key.col));
+    spans.extend(choice_spans(
+      &[format!("‹ {name:<14} ›")],
+      0,
+      d.field == col_field,
+      st,
+    ));
+    if let Some(key) = key {
+      let orders = ["ascending".to_string(), "descending".to_string()];
+      spans.extend(choice_spans(
+        &orders,
+        key.descending as usize,
+        d.field == col_field + 1,
+        st,
+      ));
+    }
+    lines.push(Line::from(spans));
+  }
+  lines.push(Line::from(""));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  let help = [
+    format!(
+      " {} sort  {} cancel  {} remove key  Space next value",
+      key(Action::DialogOk),
+      key(Action::DialogCancel),
+      key(Action::DialogDelete),
+    ),
+    format!(
+      " {}/{} change  {}/{} field",
       key(Action::DialogLeft),
       key(Action::DialogRight),
       key(Action::DialogPrev),

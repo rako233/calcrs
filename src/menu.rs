@@ -112,6 +112,7 @@ pub static MENUS: &[Menu] = &[
     items: &[
       item("Sort &ascending", Action::SortAscending),
       item("Sort &descending", Action::SortDescending),
+      item("&Sort…", Action::SortDialog),
     ],
   },
 ];

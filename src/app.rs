@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::address::{CellAddr, col_to_letters};
 use crate::clipboard;
 use crate::config::Settings;
-use crate::dialog::{FormatDialog, Level, Outcome};
+use crate::dialog::{FormatDialog, Level, Outcome, SortDialog, SortKey};
 use crate::file;
 use crate::format::{Format, NumberSettings, RangeFormat, display_value};
 use crate::formula::{
@@ -24,8 +24,8 @@ use crate::workbook::{MAX_COL_WIDTH, MIN_COL_WIDTH, Sheet, SheetId, Workbook};
 
 pub const FILE_EXT: &str = ".sheet.yaml";
 
-/// A row being sorted: original row, key value, and (raw, cell format) of each cell.
-type SortRow = (u32, Value, Vec<(String, Format)>);
+/// A row being sorted: original row, key values, and (raw, cell format) of each cell.
+type SortRow = (u32, Vec<Value>, Vec<(String, Format)>);
 
 /// Sort order like common spreadsheets: numbers < text (case-insensitive) < booleans < errors; empty cells
 /// last in both directions.
@@ -66,6 +66,8 @@ pub enum Mode {
   Ranges {
     item: usize,
   },
+  /// The Sort dialog (`App::sort_dialog`).
+  Sort,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +96,7 @@ impl Mode {
       Mode::Menu { .. } => "MENU",
       Mode::Dialog => "FORMAT",
       Mode::Ranges { .. } => "RANGES",
+      Mode::Sort => "SORT",
     }
   }
 
@@ -102,7 +105,7 @@ impl Mode {
       Mode::Navigate => KeyMode::Navigate,
       Mode::Edit | Mode::Prompt(_) => KeyMode::Edit,
       Mode::Menu { .. } => KeyMode::Menu,
-      Mode::Dialog | Mode::Ranges { .. } => KeyMode::Dialog,
+      Mode::Dialog | Mode::Ranges { .. } | Mode::Sort => KeyMode::Dialog,
     }
   }
 }
@@ -235,6 +238,8 @@ pub struct App {
   pub outbox: Vec<String>,
   /// State of the Format dialog while it is open.
   pub dialog: Option<FormatDialog>,
+  /// State of the Sort dialog while it is open.
+  pub sort_dialog: Option<SortDialog>,
   pub path: Option<PathBuf>,
   /// One-shot message for the status line, cleared on the next key.
   pub message: Option<String>,
@@ -266,6 +271,7 @@ impl App {
       edit: EditLine::default(),
       prompt: EditLine::default(),
       dialog: None,
+      sort_dialog: None,
       clipboard: None,
       system_clipboard: settings.system_clipboard,
       outbox: Vec::new(),
@@ -305,6 +311,7 @@ impl App {
     self.views.clear();
     self.mode = Mode::Navigate;
     self.dialog = None;
+    self.sort_dialog = None;
   }
 
   pub fn is_modified(&self) -> bool {
@@ -426,6 +433,13 @@ impl App {
         }
       }
       Mode::Ranges { .. } => {}
+      Mode::Sort => {
+        if c == ' '
+          && let Some(d) = self.sort_dialog.as_mut()
+        {
+          d.change(1);
+        }
+      }
     }
   }
 
@@ -473,6 +487,7 @@ impl App {
       }
       Mode::Dialog => self.run_dialog(a),
       Mode::Ranges { item } => self.run_ranges(a, item),
+      Mode::Sort => self.run_sort_dialog(a),
     }
   }
 
@@ -818,6 +833,7 @@ impl App {
       Action::FormatDialog => self.open_format_dialog(),
       Action::SortAscending => self.sort(false),
       Action::SortDescending => self.sort(true),
+      Action::SortDialog => self.open_sort_dialog(),
       Action::InsertRows => self.insert_delete(Axis::Row, true),
       Action::InsertCols => self.insert_delete(Axis::Col, true),
       Action::DeleteRows => self.insert_delete(Axis::Row, false),
@@ -1328,20 +1344,16 @@ impl App {
     }
   }
 
-  /// Sort the rows of the selection (or of the current region when nothing is selected) by
-  /// the cursor's column, as one undo step. Whole rows move (content and cell formats);
-  /// formulas are shifted like copies. In a detected region a header row stays on top.
-  fn sort(&mut self, descending: bool) {
+  /// What to sort: the selection (no header), or the current region around the cursor with a
+  /// guess whether its first row is a header. Returns (top-left, bottom-right, header).
+  fn sort_target(&self) -> (CellAddr, CellAddr, bool) {
     let sheet = self.active_sheet;
-    let key_col = self.cursor.col;
-    let explicit = self.has_range();
-    let (lo, hi) = if explicit {
-      self.selection()
-    } else {
-      self.current_region(self.cursor)
-    };
-    let key = |app: &App, row: u32| app.book.value(sheet, CellAddr::new(key_col, row)).clone();
-    let header = !explicit && hi.row > lo.row && {
+    if self.has_range() {
+      let (lo, hi) = self.selection();
+      return (lo, hi, false);
+    }
+    let (lo, hi) = self.current_region(self.cursor);
+    let header = hi.row > lo.row && {
       // Some column has text in the first row and only non-text (numbers, ...) below it.
       let text = |c, r| matches!(self.book.value(sheet, CellAddr::new(c, r)), Value::Text(_));
       let filled = |c, r| !self.book.raw(sheet, CellAddr::new(c, r)).is_empty();
@@ -1353,12 +1365,30 @@ impl App {
       let bold = |r| {
         self
           .book
-          .effective_format(sheet, CellAddr::new(key_col, r))
+          .effective_format(sheet, CellAddr::new(self.cursor.col, r))
           .bold
           == Some(true)
       };
       text_head || (bold(lo.row) && !bold(lo.row + 1))
     };
+    (lo, hi, header)
+  }
+
+  /// Quick sort by the cursor's column (see `sort_rows`).
+  fn sort(&mut self, descending: bool) {
+    let (lo, hi, header) = self.sort_target();
+    let key = SortKey {
+      col: self.cursor.col,
+      descending,
+    };
+    self.sort_rows(lo, hi, header, &[key]);
+  }
+
+  /// Sort the rows `lo..=hi` (first row kept if `header`) by `keys` (later keys break ties),
+  /// as one undo step. Whole rows move (content and cell formats); formulas are shifted like
+  /// copies.
+  fn sort_rows(&mut self, lo: CellAddr, hi: CellAddr, header: bool, keys: &[SortKey]) {
+    let sheet = self.active_sheet;
     let top = lo.row + header as u32;
     if top >= hi.row {
       self.message = Some("Nothing to sort".into());
@@ -1376,11 +1406,22 @@ impl App {
             )
           })
           .collect();
-        (r, key(self, r), cells)
+        let values = keys
+          .iter()
+          .map(|k| self.book.value(sheet, CellAddr::new(k.col, r)).clone())
+          .collect();
+        (r, values, cells)
       })
       .collect();
     let mut order: Vec<usize> = (0..rows.len()).collect();
-    order.sort_by(|&a, &b| sort_order(&rows[a].1, &rows[b].1, descending));
+    order.sort_by(|&a, &b| {
+      keys
+        .iter()
+        .enumerate()
+        .map(|(k, key)| sort_order(&rows[a].1[k], &rows[b].1[k], key.descending))
+        .find(|o| o.is_ne())
+        .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     let loc = self.location();
     let mut ops = Vec::new();
@@ -1400,11 +1441,42 @@ impl App {
     }
     self.history.record(ops, loc);
     let range = format!("{}:{}", CellAddr::new(lo.col, top), hi);
-    let mut msg = format!("Sorted {range} by column {}", col_to_letters(key_col));
+    let by: Vec<String> = keys.iter().map(|k| col_to_letters(k.col)).collect();
+    let mut msg = format!("Sorted {range} by column {}", by.join(", "));
     if header {
       msg.push_str(&format!(" (row {} kept as header)", lo.row + 1));
     }
     self.message = Some(msg);
+  }
+
+  fn open_sort_dialog(&mut self) {
+    let (lo, hi, header) = self.sort_target();
+    self.sort_dialog = Some(SortDialog::new(lo, hi, header, self.cursor.col));
+    self.mode = Mode::Sort;
+  }
+
+  fn run_sort_dialog(&mut self, a: Action) {
+    let Some(d) = self.sort_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => d.delete(),
+      Action::DialogOk => {
+        let d = self.sort_dialog.take().expect("open");
+        self.mode = Mode::Navigate;
+        self.sort_rows(d.lo, d.hi, d.header, &d.keys());
+      }
+      Action::DialogCancel => {
+        self.sort_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      _ => {}
+    }
   }
 
   /// Insert rows/columns before the selection (as many as are selected) or delete the
@@ -2021,6 +2093,31 @@ mod tests {
     fill(&mut app, "B", &["Qty", "3", "10"]);
     press(&mut app, "ctrl+space d a");
     assert_eq!(column(&app, "A", 1..=3), ["Name", "apple", "cherry"]);
+  }
+
+  #[test]
+  fn sort_dialog_with_two_keys() {
+    let mut app = app();
+    fill(&mut app, "A", &["Team", "red", "blue", "red", "blue"]);
+    fill(&mut app, "B", &["Points", "3", "5", "9", "1"]);
+    press(&mut app, "ctrl+space d s");
+    assert_eq!(app.mode, Mode::Sort);
+    assert!(app.sort_dialog.as_ref().unwrap().header, "header guessed");
+    // Key 1: column A ascending; key 2: column B descending.
+    press(&mut app, "down down right right down right");
+    let keys = app.sort_dialog.as_ref().unwrap().keys();
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(
+      column(&app, "A", 1..=5),
+      ["Team", "blue", "blue", "red", "red"]
+    );
+    assert_eq!(column(&app, "B", 2..=5), ["5", "1", "9", "3"]);
+    // Esc changes nothing.
+    press(&mut app, "ctrl+space d s esc");
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(column(&app, "B", 2..=5), ["5", "1", "9", "3"]);
   }
 
   #[test]
