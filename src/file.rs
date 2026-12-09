@@ -10,7 +10,8 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::address::CellAddr;
-use crate::workbook::{self, CellFormat, Workbook};
+use crate::format::{Align, Color, Format, MAX_DECIMALS, RangeFormat};
+use crate::workbook::{self, Workbook};
 
 pub const FORMAT_VERSION: u32 = 1;
 
@@ -23,59 +24,129 @@ struct FileData {
   sheets: Vec<SheetData>,
 }
 
-#[derive(Serialize, Deserialize, Default, Clone, Copy)]
+/// A named style: any subset of format attributes. Unset attributes are not written; an explicit
+/// `false` is (it overrides inherited values).
+#[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 struct StyleData {
-  #[serde(skip_serializing_if = "is_false")]
-  bold: bool,
-  #[serde(skip_serializing_if = "is_false")]
-  italic: bool,
-  #[serde(skip_serializing_if = "is_false")]
-  underline: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  fg: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  bg: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  bold: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  italic: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  underline: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  strikethrough: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  align: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  decimals: Option<u8>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  thousands: Option<bool>,
 }
 
-fn is_false(b: &bool) -> bool {
-  !b
-}
-
-impl From<CellFormat> for StyleData {
-  fn from(f: CellFormat) -> Self {
+impl From<&Format> for StyleData {
+  fn from(f: &Format) -> Self {
     Self {
+      fg: f.fg.map(|c| c.name()),
+      bg: f.bg.map(|c| c.name()),
       bold: f.bold,
       italic: f.italic,
       underline: f.underline,
+      strikethrough: f.strikethrough,
+      align: f.align.map(|a| a.name().to_string()),
+      decimals: f.decimals,
+      thousands: f.thousands,
     }
   }
 }
 
-impl From<StyleData> for CellFormat {
-  fn from(s: StyleData) -> Self {
-    Self {
-      bold: s.bold,
-      italic: s.italic,
-      underline: s.underline,
+impl StyleData {
+  fn to_format(&self, name: &str) -> anyhow::Result<Format> {
+    let color = |c: &Option<String>| -> anyhow::Result<Option<Color>> {
+      c.as_deref()
+        .map(|c| Color::parse(c).with_context(|| format!("style '{name}': invalid color '{c}'")))
+        .transpose()
+    };
+    let align = self
+      .align
+      .as_deref()
+      .map(|a| Align::parse(a).with_context(|| format!("style '{name}': invalid align '{a}'")))
+      .transpose()?;
+    if self.decimals.is_some_and(|d| d > MAX_DECIMALS) {
+      bail!("style '{name}': decimals must be 0..={MAX_DECIMALS}");
     }
+    Ok(Format {
+      fg: color(&self.fg)?,
+      bg: color(&self.bg)?,
+      bold: self.bold,
+      italic: self.italic,
+      underline: self.underline,
+      strikethrough: self.strikethrough,
+      align,
+      decimals: self.decimals,
+      thousands: self.thousands,
+    })
   }
 }
 
-/// Style names are generated from the attributes on save (`bold`, `bold_italic`, ...), so files
-/// stay readable; hand-written files may use any name.
-fn style_name(f: CellFormat) -> String {
-  [
-    (f.bold, "bold"),
-    (f.italic, "italic"),
-    (f.underline, "underline"),
+/// Style names are generated from the attributes on save (`bold`, `bold_fg-red_dec2`, ...), so
+/// files stay readable; hand-written files may use any name.
+fn style_name(f: &Format) -> String {
+  let flag =
+    |v: Option<bool>, n: &str| v.map(|on| if on { n.to_string() } else { format!("no-{n}") });
+  let color =
+    |c: Option<Color>, n: &str| c.map(|c| format!("{n}-{}", c.name().trim_start_matches('#')));
+  let parts: Vec<String> = [
+    flag(f.bold, "bold"),
+    flag(f.italic, "italic"),
+    flag(f.underline, "underline"),
+    flag(f.strikethrough, "strike"),
+    color(f.fg, "fg"),
+    color(f.bg, "bg"),
+    f.align.map(|a| a.name().to_string()),
+    f.decimals.map(|d| format!("dec{d}")),
+    flag(f.thousands, "thousands"),
   ]
-  .iter()
-  .filter(|(on, _)| *on)
-  .map(|(_, n)| *n)
-  .collect::<Vec<_>>()
-  .join("_")
+  .into_iter()
+  .flatten()
+  .collect();
+  if parts.is_empty() {
+    "plain".into()
+  } else {
+    parts.join("_")
+  }
+}
+
+/// Register a format in the style table and return its name.
+fn style_ref(styles: &mut BTreeMap<String, StyleData>, f: &Format) -> String {
+  let name = style_name(f);
+  styles
+    .entry(name.clone())
+    .or_insert_with(|| StyleData::from(f));
+  name
+}
+
+#[derive(Serialize, Deserialize)]
+struct RangeData {
+  /// `A1:C10` (or a single cell `B2`).
+  range: String,
+  style: String,
 }
 
 #[derive(Serialize, Deserialize)]
 struct SheetData {
   name: String,
+  /// Sheet-level format.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  style: Option<String>,
+  /// Range formats in priority order (later wins).
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  ranges: Vec<RangeData>,
   #[serde(default)]
   cells: Cells,
 }
@@ -156,8 +227,7 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
         })
         .collect();
       for (a, f) in &s.formats {
-        let name = style_name(*f);
-        styles.insert(name.clone(), StyleData::from(*f));
+        let name = style_ref(&mut styles, f);
         cells
           .entry(*a)
           .or_insert(CellData {
@@ -166,8 +236,19 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
           })
           .style = Some(name);
       }
+      let style = (!s.format.is_empty()).then(|| style_ref(&mut styles, &s.format));
+      let ranges = s
+        .ranges
+        .iter()
+        .map(|r| RangeData {
+          range: format!("{}:{}", r.lo, r.hi),
+          style: style_ref(&mut styles, &r.format),
+        })
+        .collect();
       SheetData {
         name: s.name.clone(),
+        style,
+        ranges,
         cells: Cells(cells.into_iter().collect()),
       }
     })
@@ -204,19 +285,40 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
     }
     seen.push(s.name.clone());
   }
+  let mut styles = HashMap::new();
+  for (name, st) in &data.styles {
+    styles.insert(name.clone(), st.to_format(name)?);
+  }
+  let lookup = |name: &str, what: &dyn Fn() -> String| -> anyhow::Result<Format> {
+    styles
+      .get(name)
+      .copied()
+      .with_context(|| format!("{} uses unknown style '{name}'", what()))
+  };
   let mut sheets = Vec::with_capacity(data.sheets.len());
   for s in data.sheets {
+    let sheet_name = s.name.clone();
+    let format = match &s.style {
+      Some(n) => lookup(n, &|| format!("sheet '{sheet_name}'"))?,
+      None => Format::default(),
+    };
+    let mut ranges = Vec::new();
+    for r in &s.ranges {
+      let (a, b) = parse_range(&r.range)
+        .with_context(|| format!("sheet '{sheet_name}': invalid range '{}'", r.range))?;
+      let f = lookup(&r.style, &|| {
+        format!("range {} in sheet '{sheet_name}'", r.range)
+      })?;
+      ranges.push(RangeFormat::new(a, b, f));
+    }
     let mut cells = Vec::new();
     let mut formats = Vec::new();
     for (addr, c) in s.cells.0 {
       if let Some(name) = c.style {
-        let Some(style) = data.styles.get(&name) else {
-          bail!(
-            "cell {addr} in sheet '{}' uses unknown style '{name}'",
-            s.name
-          );
-        };
-        formats.push((addr, CellFormat::from(*style)));
+        formats.push((
+          addr,
+          lookup(&name, &|| format!("cell {addr} in sheet '{sheet_name}'"))?,
+        ));
       }
       cells.push((addr, c.value));
     }
@@ -224,9 +326,22 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       name: s.name,
       cells,
       formats,
+      ranges,
+      format,
     });
   }
   Ok(Workbook::from_sheets(sheets))
+}
+
+/// `A1:C10` or a single cell `B2`.
+fn parse_range(s: &str) -> Option<(CellAddr, CellAddr)> {
+  match s.split_once(':') {
+    Some((a, b)) => Some((CellAddr::parse(a.trim())?, CellAddr::parse(b.trim())?)),
+    None => {
+      let a = CellAddr::parse(s.trim())?;
+      Some((a, a))
+    }
+  }
 }
 
 pub fn load(path: &Path) -> anyhow::Result<Workbook> {
@@ -299,14 +414,15 @@ mod tests {
   #[test]
   fn styles_roundtrip() {
     let mut wb = Workbook::new();
-    let bold = CellFormat {
-      bold: true,
+    let bold = Format {
+      bold: Some(true),
       ..Default::default()
     };
-    let all = CellFormat {
-      bold: true,
-      italic: true,
-      underline: true,
+    let all = Format {
+      bold: Some(true),
+      italic: Some(true),
+      underline: Some(true),
+      ..Default::default()
     };
     wb.set_cell(0, a("A1"), "Title");
     wb.set_format(0, a("A1"), bold);
@@ -320,7 +436,7 @@ mod tests {
     assert!(yaml.contains("bold_italic_underline:"), "{yaml}");
     assert!(
       !yaml.contains("italic: false"),
-      "false attributes are omitted:\n{yaml}"
+      "unset attributes are omitted:\n{yaml}"
     );
     let wb2 = from_yaml(&yaml).unwrap();
     assert_eq!(wb2.format(0, a("A1")), bold);
@@ -331,6 +447,68 @@ mod tests {
       "style-only cell has no content"
     );
     assert_eq!(to_yaml(&wb2).unwrap(), yaml);
+  }
+
+  #[test]
+  fn full_formats_roundtrip() {
+    let mut wb = Workbook::new();
+    let cell = Format {
+      fg: Some(Color::Ansi(9)),
+      bg: Some(Color::Rgb(0x10, 0x20, 0x30)),
+      bold: Some(false),
+      strikethrough: Some(true),
+      align: Some(Align::Center),
+      decimals: Some(2),
+      thousands: Some(true),
+      ..Default::default()
+    };
+    wb.set_cell(0, a("B2"), "1234.5");
+    wb.set_format(0, a("B2"), cell);
+    let header = Format {
+      bold: Some(true),
+      ..Default::default()
+    };
+    wb.sheets[0]
+      .ranges
+      .push(RangeFormat::new(a("C3"), a("A1"), header));
+    wb.sheets[0].format = Format {
+      fg: Some(Color::Ansi(4)),
+      ..Default::default()
+    };
+    let yaml = to_yaml(&wb).unwrap();
+    assert!(
+      yaml.contains("bold: false"),
+      "explicit false is written:\n{yaml}"
+    );
+    assert!(yaml.contains("range: A1:C3"), "{yaml}");
+    assert!(yaml.contains("style: fg-blue"), "{yaml}");
+    assert!(
+      yaml.contains("no-bold_strike_fg-bright_red_bg-102030_center_dec2_thousands:"),
+      "{yaml}"
+    );
+    let wb2 = from_yaml(&yaml).unwrap();
+    assert_eq!(wb2.format(0, a("B2")), cell);
+    assert_eq!(wb2.sheets[0].ranges, wb.sheets[0].ranges);
+    assert_eq!(wb2.sheets[0].format, wb.sheets[0].format);
+    assert_eq!(to_yaml(&wb2).unwrap(), yaml);
+  }
+
+  #[test]
+  fn invalid_style_attributes() {
+    for (style, msg) in [
+      ("{ fg: purple }", "invalid color"),
+      ("{ align: middle }", "invalid align"),
+      ("{ decimals: 16 }", "decimals"),
+    ] {
+      let text =
+        format!("format_version: 1\nstyles:\n  s: {style}\nsheets:\n  - name: S\n    style: s\n");
+      let err = format!("{:#}", from_yaml(&text).err().expect(style));
+      assert!(err.contains(msg), "{style}: {err}");
+    }
+    let text =
+      "format_version: 1\nsheets:\n  - name: S\n    ranges: [{ range: 'A1:B', style: x }]\n";
+    let err = format!("{:#}", from_yaml(text).err().unwrap());
+    assert!(err.contains("invalid range"), "{err}");
   }
 
   #[test]
@@ -346,7 +524,7 @@ sheets:
 "#;
     let wb = from_yaml(text).unwrap();
     let f = wb.format(0, a("A1"));
-    assert!(f.bold && f.underline && !f.italic);
+    assert_eq!((f.bold, f.underline, f.italic), (Some(true), Some(true), None));
     let bad = text.replace("style: header", "style: nope");
     let err = format!("{:#}", from_yaml(&bad).err().unwrap());
     assert!(err.contains("unknown style 'nope'"), "{err}");

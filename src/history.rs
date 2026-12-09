@@ -2,7 +2,8 @@
 //! together form one `Step` (one undo).
 
 use crate::address::CellAddr;
-use crate::workbook::{CellFormat, SheetId, Workbook};
+use crate::format::Format;
+use crate::workbook::{SheetId, Workbook};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
@@ -15,8 +16,8 @@ pub enum Op {
   SetFormat {
     sheet: SheetId,
     addr: CellAddr,
-    old: CellFormat,
-    new: CellFormat,
+    old: Format,
+    new: Format,
   },
   AddSheet {
     id: SheetId,
@@ -59,7 +60,7 @@ fn set(wb: &mut Workbook, id: SheetId, addr: CellAddr, raw: &str) {
   }
 }
 
-fn set_format(wb: &mut Workbook, id: SheetId, addr: CellAddr, f: CellFormat) {
+fn set_format(wb: &mut Workbook, id: SheetId, addr: CellAddr, f: Format) {
   if let Some(i) = wb.index_of(id) {
     wb.set_format(i, addr, f);
   }
@@ -199,8 +200,8 @@ mod tests {
   fn undo_redo_format() {
     let (mut wb, mut h) = (Workbook::new(), History::new(100));
     let sheet = wb.sheets[0].id;
-    let bold = CellFormat {
-      bold: true,
+    let bold = Format {
+      bold: Some(true),
       ..Default::default()
     };
     let old = wb.set_format(0, a("B2"), bold);
@@ -219,13 +220,13 @@ mod tests {
       },
     );
     h.undo(&mut wb);
-    assert!(wb.format(0, a("B2")).is_default());
+    assert!(wb.format(0, a("B2")).is_empty());
     assert!(
       wb.sheets[0].formats.is_empty(),
       "default format is not stored"
     );
     h.redo(&mut wb);
-    assert!(wb.format(0, a("B2")).bold);
+    assert_eq!(wb.format(0, a("B2")).bold, Some(true));
   }
 
   #[test]

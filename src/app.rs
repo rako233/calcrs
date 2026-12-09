@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 use crate::address::CellAddr;
 use crate::config::Settings;
 use crate::file;
+use crate::format::{Format, NumberSettings};
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
 use crate::theme::Styles;
-use crate::workbook::{CellFormat, SheetId, Workbook};
+use crate::workbook::{SheetId, Workbook};
 
 pub const FILE_EXT: &str = ".sheet.yaml";
 
@@ -166,6 +167,7 @@ pub struct App {
   pending_since: Option<Instant>,
   pub keymap: Keymap,
   pub styles: Styles,
+  pub numbers: NumberSettings,
   undo_limit: usize,
   key_timeout: Duration,
   pub quit: bool,
@@ -193,6 +195,7 @@ impl App {
       pending_since: None,
       keymap: settings.keymap,
       styles: settings.styles,
+      numbers: settings.numbers,
       undo_limit: settings.undo_limit,
       key_timeout: settings.key_timeout,
       quit: false,
@@ -228,6 +231,12 @@ impl App {
 
   pub fn current_raw(&self) -> &str {
     self.book.raw(self.active_sheet, self.cursor)
+  }
+
+  /// The cursor cell's content as shown in the edit line (numbers with the configured decimal
+  /// separator).
+  pub fn current_display_raw(&self) -> String {
+    self.numbers.localize(self.current_raw())
   }
 
   /// Keys typed so far of an unfinished sequence and what can follow, for the status line:
@@ -474,26 +483,27 @@ impl App {
       }
       Action::EditCell => {
         self.anchor = None;
-        let raw = self.current_raw().to_string();
+        let raw = self.current_display_raw();
         self.edit.start(&raw);
         self.mode = Mode::Edit;
       }
       Action::ClearCell => self.clear_selection_contents(),
       // Toggles follow the cursor cell, like Excel: if it is bold, the selection becomes
       // not bold, otherwise all of it becomes bold.
-      Action::ToggleBold => self.change_format(|cur, f| CellFormat {
-        bold: !cur.bold,
+      Action::ToggleBold => self.change_format(|cur, f| Format {
+        bold: Some(!cur.bold.unwrap_or(false)),
         ..f
       }),
-      Action::ToggleItalic => self.change_format(|cur, f| CellFormat {
-        italic: !cur.italic,
+      Action::ToggleItalic => self.change_format(|cur, f| Format {
+        italic: Some(!cur.italic.unwrap_or(false)),
         ..f
       }),
-      Action::ToggleUnderline => self.change_format(|cur, f| CellFormat {
-        underline: !cur.underline,
+      Action::ToggleUnderline => self.change_format(|cur, f| Format {
+        underline: Some(!cur.underline.unwrap_or(false)),
         ..f
       }),
-      Action::ClearFormat => self.change_format(|_, _| CellFormat::default()),
+      // Removes cell-level formats only; range and sheet formats stay.
+      Action::ClearFormat => self.change_format(|_, _| Format::default()),
       // Actions of other modes cannot be bound in navigate mode (rejected by the keymap).
       _ => {}
     }
@@ -527,7 +537,13 @@ impl App {
   }
 
   fn commit_edit(&mut self) {
-    let text = self.edit.as_string();
+    let mut text = self.edit.as_string();
+    // Typed numbers are stored canonically ('.' decimal point, no grouping).
+    if !text.starts_with(['=', '\''])
+      && let Some(canonical) = self.numbers.canonicalize(&text)
+    {
+      text = canonical;
+    }
     self.set_current(&text);
     self.mode = Mode::Navigate;
   }
@@ -598,15 +614,18 @@ impl App {
     self.history.record(ops, loc);
   }
 
-  /// Change the format of all selected cells as one undo step. `change` gets the cursor cell's
-  /// format and the cell's own format.
-  fn change_format(&mut self, change: impl Fn(CellFormat, CellFormat) -> CellFormat) {
+  /// Change the cell-level format of all selected cells as one undo step. `change` gets the
+  /// cursor cell's effective format and the cell's own format. Values equal to what the cell
+  /// inherits are dropped, so toggling back leaves no explicit value.
+  fn change_format(&mut self, change: impl Fn(Format, Format) -> Format) {
     let loc = self.location();
-    let cur = self.book.format(self.active_sheet, self.cursor);
+    let sheet = self.active_sheet;
+    let cur = self.book.effective_format(sheet, self.cursor);
     let mut ops = Vec::new();
     for addr in self.selected_cells() {
-      let old = self.book.format(self.active_sheet, addr);
-      let new = change(cur, old);
+      let old = self.book.format(sheet, addr);
+      let inherited = self.book.inherited_format(sheet, addr);
+      let new = change(cur, old).without_inherited(&inherited);
       if new != old {
         self.book.set_format(self.active_sheet, addr, new);
         ops.push(Op::SetFormat {
@@ -914,24 +933,28 @@ mod tests {
     type_str(&mut app, "x");
     press(&mut app, "up ctrl+b ctrl+space i");
     let f = app.book.format(0, app.cursor);
-    assert!(f.bold && f.italic && !f.underline);
+    assert_eq!(
+      (f.bold, f.italic, f.underline),
+      (Some(true), Some(true), None)
+    );
     press(&mut app, "ctrl+b");
-    assert!(!app.book.format(0, app.cursor).bold, "toggles off");
+    assert_eq!(app.book.format(0, app.cursor).bold, None, "toggles off");
     press(&mut app, "ctrl+z");
-    assert!(app.book.format(0, app.cursor).bold, "undo");
+    assert_eq!(app.book.format(0, app.cursor).bold, Some(true), "undo");
     press(&mut app, "delete");
     assert_eq!(app.current_raw(), "");
-    assert!(
+    assert_eq!(
       app.book.format(0, app.cursor).bold,
+      Some(true),
       "clearing content keeps format"
     );
     // Format menu: Underline via accelerator, then Clear formatting.
     press(&mut app, "alt+o");
     app.handle_key(Chord::parse("u").unwrap());
-    assert!(app.book.format(0, app.cursor).underline);
+    assert_eq!(app.book.format(0, app.cursor).underline, Some(true));
     press(&mut app, "alt+o");
     app.handle_key(Chord::parse("c").unwrap());
-    assert!(app.book.format(0, app.cursor).is_default());
+    assert!(app.book.format(0, app.cursor).is_empty());
   }
 
   #[test]
@@ -963,7 +986,11 @@ mod tests {
     press(&mut app, "ctrl+b");
     for r in 0..3 {
       for c in 0..2 {
-        assert!(app.book.format(0, CellAddr::new(c, r)).bold, "{c},{r}");
+        assert_eq!(
+          app.book.format(0, CellAddr::new(c, r)).bold,
+          Some(true),
+          "{c},{r}"
+        );
       }
     }
     press(&mut app, "ctrl+b");
@@ -987,6 +1014,50 @@ mod tests {
     assert!(!app.has_range());
     press(&mut app, "shift+right right");
     assert!(!app.has_range(), "plain move clears the selection");
+  }
+
+  #[test]
+  fn toggle_overrides_inherited_format() {
+    use crate::format::RangeFormat;
+    let mut app = app();
+    let bold = Format {
+      bold: Some(true),
+      ..Default::default()
+    };
+    let range = RangeFormat::new(CellAddr::new(0, 0), CellAddr::new(2, 2), bold);
+    app.book.sheets[0].ranges.push(range);
+    press(&mut app, "ctrl+b");
+    assert_eq!(
+      app.book.format(0, app.cursor).bold,
+      Some(false),
+      "switches inherited bold off"
+    );
+    press(&mut app, "ctrl+b");
+    assert!(
+      app.book.format(0, app.cursor).is_empty(),
+      "back to inherited"
+    );
+  }
+
+  #[test]
+  fn typed_numbers_use_configured_separators() {
+    let numbers = NumberSettings::new(",", ".").unwrap();
+    let mut app = App::new(Settings {
+      numbers,
+      ..Settings::default()
+    });
+    type_str(&mut app, "1.234,5");
+    assert_eq!(app.book.raw(0, CellAddr::new(0, 0)), "1234.5");
+    press(&mut app, "up");
+    assert_eq!(app.current_display_raw(), "1234,5");
+    press(&mut app, "f2 enter");
+    assert_eq!(
+      app.book.raw(0, CellAddr::new(0, 0)),
+      "1234.5",
+      "edit round trip"
+    );
+    type_str(&mut app, "=A1*1.5");
+    assert_eq!(app.book.value(0, CellAddr::new(0, 1)).display(), "1851.75");
   }
 
   #[test]

@@ -46,7 +46,9 @@ From top to bottom:
   - `workbook`: sheets, cells, dependency graph, recalculation
   - `history`: undo/redo operations
   - `file`: YAML load/save
-  - `config`: `config.yaml` -> `Settings` (keymap, styles, undo limit, key timeout, warnings)
+  - `config`: `config.yaml` -> `Settings` (keymap, styles, number separators, undo limit, key
+    timeout, warnings)
+  - `format`: format attributes, levels, number display with separators
   - `keymap`: key parsing (`Chord`), named `Action`s, default bindings, sequence lookup
   - `theme`: theme files -> ratatui styles, truecolor fallback
   - `menu`: menu bar content (titles, items -> actions, accelerators)
@@ -225,6 +227,8 @@ Opening and saving:
 - Colors in themes: `"#rrggbb"`, a 256-color index, or a named ANSI color (`red`, `light_blue`,
   `darkgray`, `default`, ...).
 - Text attributes: `bold`, `italic`, `underline`, `reverse`.
+- Optional `palette:` maps the 16 ANSI color names to `"#rrggbb"`; used for cell format colors on
+  24 bit terminals only. Invalid entries make the theme fail to load (reported, default used).
 - `"#rrggbb"` is converted to the nearest xterm-256 color (6x6x6 cube or gray ramp) unless
   `COLORTERM` is `truecolor` or `24bit`.
 - Theme elements: `menu`, `menu_key`, `menu_active`, `menu_selected`, `menu_disabled`,
@@ -234,7 +238,8 @@ Opening and saving:
 - The built-in default theme uses only reverse video, bold, underline and basic ANSI colors
   (red for errors, white on blue for the selection), so it works on any terminal.
 - `config.yaml` keys: `theme` (default `default`), `undo_limit` (1000), `key_timeout_ms` (1000),
-  `leader` (`ctrl+space`), `keymap`. All optional.
+  `leader` (`ctrl+space`), `number` (`decimal_separator` `.`, `thousands_separator` `,`), `keymap`.
+  All optional.
 - Loading config never stops the app: an invalid `config.yaml`, a missing or invalid theme, or bad
   key bindings are reported in the status line at startup, and defaults are used for the broken
   part. Theme names must not contain `/`, `\` or start with `.`.
@@ -330,8 +335,9 @@ sheet. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 
 ### Formatting
 
-Concept agreed on 2026-12-09. Status: only cell-level bold/italic/underline exist so far (see
-"Implemented so far" at the end of this section); the rest is the plan.
+Concept agreed on 2026-12-09. Status: the model, all three levels, rendering, number separators,
+theme palette and file format are implemented; the Format dialog and the range manager are not
+yet (range and sheet formats can so far only be written by hand in the file).
 
 **Levels and precedence.** Formatting exists on three levels: **cell**, **range** and **sheet**.
 Every attribute is optional ("inherit"), and each attribute is resolved separately: the effective
@@ -423,17 +429,23 @@ Text is then number-formatted, aligned, and truncated or replaced by `###`.
 
 **Later:** inserting/deleting rows and columns moves range rectangles like formula references.
 
-**Implemented so far** (first version, before this concept):
+**Implementation notes:**
 
-- Cell level only, with `bold`, `italic`, `underline` as plain booleans (`CellFormat`), stored
-  in `Sheet.formats`; default formats are not stored.
-- Toggles follow the cursor cell like Excel and apply to the whole selection as one undo step
-  (`Op::SetFormat`). Clear formatting resets the selection.
-- Rendering adds the attributes on top of the theme's `cell` style, below error/cursor
-  highlighting.
+- `format.rs`: `Color` (`Default`, `Ansi(0..16)`, `Rgb`), `Align`, `Format` (all `Option`) with
+  `or` (per-attribute resolution) and `without_inherited`, `RangeFormat`, `NumberSettings`
+  (separators, `format_number`, `canonicalize` for typed input, `localize` for the edit line).
+- `Sheet` has `formats` (cell), `ranges`, `format` (sheet). `Workbook::effective_format` and
+  `inherited_format` resolve the levels.
+- Toggles store a value only where it differs from what the cell inherits (an unset boolean
+  counts as `false`), so toggling back leaves the cell without an explicit value.
+- Fixed-decimals display and `ROUND` with non-negative digits round on 15 significant decimal
+  digits (`format::fixed`), so `2.675` shows `2.68` like Excel despite binary floating point.
 - Italic is `<leader> i` (no direct default: `Ctrl+I` is the same byte as `Tab` in most
   terminals, and `alt+` combos collide with window managers). `Ctrl+B` is free here: the user's
   tmux prefix is `Ctrl+A`, so default bindings and config examples must not use `Ctrl+A`.
+- Generated style names: `bold`, `no-bold` (explicit false), `strike`, `fg-red`, `bg-102030`
+  (rgb without `#`), alignment name, `dec2`, `thousands`, joined by `_` in that order; an empty
+  format is `plain`.
 
 **Decisions** (2026-12-09):
 
