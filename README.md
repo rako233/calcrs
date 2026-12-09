@@ -54,8 +54,8 @@ a menu line, an edit line and the table. It stores workbooks as plain YAML text 
 You need a Rust toolchain that supports edition 2024 (Rust 1.85 or newer).
 
 ```sh
-git clone <this repository> sheet
-cd sheet
+git clone https://github.com/rako233/calcrs.git
+cd calcrs
 cargo install --path .
 ```
 
