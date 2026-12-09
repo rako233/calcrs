@@ -31,6 +31,8 @@ const fn sep() -> MenuItem {
   }
 }
 
+/// An item that is not available yet (shown disabled).
+#[cfg(test)]
 const fn todo(label: &'static str) -> MenuItem {
   MenuItem {
     label,
@@ -107,7 +109,10 @@ pub static MENUS: &[Menu] = &[
   },
   Menu {
     title: "&Data",
-    items: &[todo("Sort &ascending"), todo("Sort &descending")],
+    items: &[
+      item("Sort &ascending", Action::SortAscending),
+      item("Sort &descending", Action::SortDescending),
+    ],
   },
 ];
 
@@ -233,8 +238,12 @@ mod tests {
     assert_eq!(file.next_item(1, 1), 3, "skips separator");
     assert_eq!(file.next_item(0, -1), 6, "wraps to Quit");
     assert_eq!(file.item_for_key('Q'), Some(6));
-    let data = &MENUS[4];
-    assert_eq!(data.next_item(0, 1), 0, "nothing selectable");
-    assert_eq!(data.item_for_key('a'), None);
+    static ITEMS: [MenuItem; 3] = [todo("&Later"), sep(), todo("&Never")];
+    let disabled = Menu {
+      title: "&Test",
+      items: &ITEMS,
+    };
+    assert_eq!(disabled.next_item(0, 1), 0, "nothing selectable");
+    assert_eq!(disabled.item_for_key('l'), None);
   }
 }
