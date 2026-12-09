@@ -92,6 +92,10 @@ pub enum PromptKind {
   Find,
   /// Command line: an action name, optionally with an argument.
   Command,
+  /// CSV file name; `overwrite` once the user was told the file exists.
+  ExportCsv {
+    overwrite: bool,
+  },
 }
 
 impl PromptKind {
@@ -103,6 +107,8 @@ impl PromptKind {
       PromptKind::GoTo => "Go to: ",
       PromptKind::Find => "Find: ",
       PromptKind::Command => ":",
+      PromptKind::ExportCsv { overwrite: false } => "Export CSV: ",
+      PromptKind::ExportCsv { overwrite: true } => "File exists, Enter overwrites: ",
     }
   }
 }
@@ -828,6 +834,10 @@ impl App {
       }
       Action::GoTo => self.start_prompt(PromptKind::GoTo, ""),
       Action::Command => self.start_prompt(PromptKind::Command, ""),
+      Action::ExportCsv => {
+        let name = self.csv_suggestion();
+        self.start_prompt(PromptKind::ExportCsv { overwrite: false }, &name);
+      }
       Action::Find => {
         let q = self.find_query.clone();
         self.start_prompt(PromptKind::Find, &q);
@@ -913,6 +923,7 @@ impl App {
         return self.find(true, true);
       }
       PromptKind::Command => return self.run_command(text.trim()),
+      PromptKind::ExportCsv { overwrite } => return self.export_csv(text.trim(), overwrite),
       _ => {}
     }
     let path = expand_path(text.trim());
@@ -921,7 +932,11 @@ impl App {
         self.path = Some(path);
         self.save();
       }
-      PromptKind::RenameSheet | PromptKind::GoTo | PromptKind::Find | PromptKind::Command => {}
+      PromptKind::RenameSheet
+      | PromptKind::GoTo
+      | PromptKind::Find
+      | PromptKind::Command
+      | PromptKind::ExportCsv { .. } => {}
       PromptKind::Open => match file::load(&path) {
         Ok(book) => {
           self.message = Some(format!("Opened {}", path.display()));
@@ -1595,6 +1610,7 @@ impl App {
       Action::SaveAs => Some(PromptKind::SaveAs),
       Action::Open => Some(PromptKind::Open),
       Action::RenameSheet => Some(PromptKind::RenameSheet),
+      Action::ExportCsv => Some(PromptKind::ExportCsv { overwrite: force }),
       _ => None,
     };
     match (prompt, arg.is_empty()) {
@@ -1614,6 +1630,46 @@ impl App {
         self.run_navigate(a, confirm);
       }
     }
+  }
+
+  /// Suggested CSV file: `<file stem>-<sheet>.csv` next to the workbook, or `<sheet>.csv`.
+  fn csv_suggestion(&self) -> String {
+    let sheet = self.book.sheets[self.active_sheet]
+      .name
+      .replace(['/', '\\'], "_");
+    match &self.path {
+      Some(p) => {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        let stem = name
+          .strip_suffix(FILE_EXT)
+          .or_else(|| name.rsplit_once('.').map(|(s, _)| s))
+          .unwrap_or(&name);
+        p.with_file_name(format!("{stem}-{sheet}.csv"))
+          .display()
+          .to_string()
+      }
+      None => format!("{sheet}.csv"),
+    }
+  }
+
+  /// Export the active sheet's data as CSV. An existing file is only overwritten after the
+  /// prompt asked again (`overwrite`).
+  fn export_csv(&mut self, name: &str, overwrite: bool) {
+    let path = expand_path_ext(name, ".csv");
+    if path.exists() && !overwrite {
+      self.start_prompt(PromptKind::ExportCsv { overwrite: true }, name);
+      return;
+    }
+    self.message = Some(
+      match file::export_csv(&self.book, self.active_sheet, &path) {
+        Ok(()) => format!(
+          "Exported sheet '{}' to {}",
+          self.book.sheets[self.active_sheet].name,
+          path.display()
+        ),
+        Err(e) => format!("{e:#}"),
+      },
+    );
   }
 
   /// Tab in the command line: complete the command name to the longest common prefix of the
@@ -2048,6 +2104,11 @@ impl App {
 
 /// Expand a leading `~/` and add the default extension if the name has none.
 fn expand_path(s: &str) -> PathBuf {
+  expand_path_ext(s, FILE_EXT)
+}
+
+/// `~/` expanded; `ext` appended when the name has no extension.
+fn expand_path_ext(s: &str, ext: &str) -> PathBuf {
   let mut p = match s.strip_prefix("~/") {
     Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
     None => PathBuf::from(s),
@@ -2058,7 +2119,7 @@ fn expand_path(s: &str) -> PathBuf {
       .unwrap_or_default()
       .to_string_lossy()
       .to_string();
-    p.set_file_name(format!("{name}{FILE_EXT}"));
+    p.set_file_name(format!("{name}{ext}"));
   }
   p
 }
@@ -2500,6 +2561,55 @@ mod tests {
     assert_eq!(app.prompt.as_string(), "paste_content ");
     press(&mut app, "enter");
     assert_eq!(app.mode, Mode::Navigate);
+  }
+
+  #[test]
+  fn export_csv_asks_before_overwriting() {
+    let dir = std::env::temp_dir().join(format!("sheet-csv-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = app();
+    fill(&mut app, "A", &["a", "1"]);
+    app.path = Some(dir.join("book.sheet.yaml"));
+    press(&mut app, "ctrl+space e");
+    assert_eq!(
+      app.mode,
+      Mode::Prompt(PromptKind::ExportCsv { overwrite: false })
+    );
+    let csv = dir.join("book-Sheet1.csv");
+    assert_eq!(app.prompt.as_string(), csv.display().to_string());
+    press(&mut app, "enter");
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), "a\n1\n");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Exported sheet 'Sheet1' to")
+    );
+    // Exists: asks again, Enter overwrites, Esc keeps the file.
+    fill(&mut app, "A", &["b"]);
+    press(&mut app, "ctrl+space e enter");
+    assert_eq!(
+      app.mode,
+      Mode::Prompt(PromptKind::ExportCsv { overwrite: true })
+    );
+    press(&mut app, "esc");
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), "a\n1\n");
+    press(&mut app, "ctrl+space e enter enter");
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), "b\n1\n");
+    // Command line: a name without extension gets .csv; `!` overwrites without asking.
+    let other = dir.join("out");
+    command(&mut app, &format!("export_csv {}", other.display()));
+    assert!(dir.join("out.csv").exists());
+    command(&mut app, &format!("export_csv {}", other.display()));
+    assert_eq!(
+      app.mode,
+      Mode::Prompt(PromptKind::ExportCsv { overwrite: true })
+    );
+    press(&mut app, "esc");
+    command(&mut app, &format!("export_csv! {}", other.display()));
+    assert_eq!(app.mode, Mode::Navigate);
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]

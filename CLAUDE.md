@@ -251,6 +251,23 @@ Opening and saving:
   same key again directly afterwards discards the changes.
 - The status line shows the file name and `[+]` when there are unsaved changes.
 
+### CSV export
+
+- File › Export CSV… (`<leader> e`, command `export_csv [file]`) writes the **data only** of
+  the active sheet (decided 2026-12-09): computed values, no formulas, no formats. Rectangle
+  from A1 to the last row/column with content (format-only cells do not count; an empty
+  sheet gives an empty file).
+- Values: numbers in general form with `.` as decimal point and no grouping, independent of
+  the configured separators and of `decimals`/`thousands`/percent formats (`12.5%` is
+  `0.125`); cells shown as date/time (explicit or inferred format) are ISO text
+  (`2026-12-09`, `14:30:00`, `2026-12-09 14:30`); booleans `TRUE`/`FALSE`; errors as text.
+- `,` separates fields; fields with `,`, `"`, line ends or leading/trailing spaces are quoted,
+  `""` escapes a quote; rows end with `\n`; UTF-8 without BOM. Written atomically.
+- The prompt suggests `<workbook stem>-<sheet>.csv` next to the workbook (`<sheet>.csv`
+  without a file); `~/` is expanded, `.csv` added when there is no extension. An existing
+  file is overwritten only after the prompt asked again ("File exists, Enter overwrites");
+  on the command line `export_csv! file` overwrites directly.
+
 ### Configuration and themes
 
 - Config directory, in order:
@@ -310,7 +327,7 @@ No vim-style text editing. There are distinct modes, shown in the status line:
 - **Dialog** (status `FORMAT` / `RANGES` / `SORT`): the Format dialog, the range manager (see
   "Formatting") and the Sort dialog (see "Sorting").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
-  Rename, Go to target, Find text, command line). `Enter` accepts,
+  Rename, Go to target, Find text, command line, CSV export file). `Enter` accepts,
   `Esc` cancels.
 
 Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`, `dialog`; prompts use the
@@ -361,7 +378,7 @@ layer. Current actions:
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`, `freeze_panes`,
   `freeze_top_row`, `freeze_first_column`, `go_to`, `find`, `find_next`, `find_previous`,
-  `fill_down`, `fill_right`, `command`,
+  `fill_down`, `fill_right`, `command`, `export_csv`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
@@ -381,7 +398,7 @@ Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f1
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
 format, `f` Format dialog, `r` range manager, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
 rows / columns, `d a` / `d d` / `d s` sort ascending / descending / Sort dialog, `v v` / `v c` / `v f` paste / content only /
-format only, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+format only, `w` save, `e` export CSV, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `:` command line. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
@@ -449,7 +466,7 @@ freeze panes / top row / first column, `:` command line. Edit: `enter` / `tab` c
   (the names of the keymap): `freeze_top_row`, `sort-descending`, `UNDO`. `-` counts as `_`,
   case is ignored, a unique prefix is enough; an ambiguous prefix lists the candidates.
 - Actions that ask for input take it as argument: `go_to B7`, `find text`, `save_as file`,
-  `open file`, `rename_sheet name`; without an argument they open their prompt as usual.
+  `open file`, `rename_sheet name`, `export_csv file`; without an argument they open their prompt as usual.
   Other actions with an argument are an error.
 - `quit`, `new_file`, `open` with unsaved changes refuse with a hint; a `!` after the name
   (`quit!`, `open! file`) discards the changes.
@@ -704,7 +721,7 @@ Concept (2026-12-09), implemented.
 
 ### Menu
 
-- Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Command…, Quit), **Edit** (Undo, Redo, Cut, Copy,
+- Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Export CSV…, Command…, Quit), **Edit** (Undo, Redo, Cut, Copy,
   Paste, Paste content only, Paste format only, Insert rows, Insert columns, Delete rows,
   Delete columns, Edit cell, Clear contents, Fill down, Fill right, Find…, Find next, Find
   previous, Go to…, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
