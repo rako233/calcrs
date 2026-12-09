@@ -93,6 +93,73 @@ static FUNCTIONS: &[Def] = &[
   def("SECOND",  1, Some(1), second),
 ];
 
+/// Argument lists shown while typing a formula (`[x]` optional, `...` repeats).
+#[rustfmt::skip]
+static SIGNATURES: &[(&str, &str)] = &[
+  ("SUM", "number1, [number2], ..."),
+  ("AVERAGE", "number1, [number2], ..."),
+  ("MIN", "number1, [number2], ..."),
+  ("MAX", "number1, [number2], ..."),
+  ("COUNT", "value1, [value2], ..."),
+  ("ABS", "number"),
+  ("ROUND", "number, [digits]"),
+  ("INT", "number"),
+  ("MOD", "number, divisor"),
+  ("SQRT", "number"),
+  ("POWER", "number, power"),
+  ("IF", "condition, if_true, [if_false]"),
+  ("AND", "logical1, [logical2], ..."),
+  ("OR", "logical1, [logical2], ..."),
+  ("NOT", "logical"),
+  ("CONCAT", "text1, [text2], ..."),
+  ("LEN", "text"),
+  ("UPPER", "text"),
+  ("LOWER", "text"),
+  ("TRIM", "text"),
+  ("LEFT", "text, [count]"),
+  ("RIGHT", "text, [count]"),
+  ("MID", "text, start, count"),
+  ("SUMIF", "range, criteria, [sum_range]"),
+  ("COUNTIF", "range, criteria"),
+  ("AVERAGEIF", "range, criteria, [average_range]"),
+  ("COUNTA", "value1, [value2], ..."),
+  ("VLOOKUP", "value, table, column, [approximate]"),
+  ("HLOOKUP", "value, table, row, [approximate]"),
+  ("XLOOKUP", "value, lookup_range, return_range, [if_not_found]"),
+  ("MATCH", "value, range, [match_type]"),
+  ("INDEX", "range, row, [column]"),
+  ("IFERROR", "value, value_if_error"),
+  ("NA", ""),
+  ("ROW", "[reference]"),
+  ("COLUMN", "[reference]"),
+  ("ISEVEN", "number"),
+  ("ISODD", "number"),
+  ("ISBLANK", "value"),
+  ("ISERROR", "value"),
+  ("ISNUMBER", "value"),
+  ("ISTEXT", "value"),
+  ("DATE", "year, month, day"),
+  ("TODAY", ""),
+  ("NOW", ""),
+  ("YEAR", "date"),
+  ("MONTH", "date"),
+  ("DAY", "date"),
+  ("WEEKDAY", "date, [type]"),
+  ("HOUR", "time"),
+  ("MINUTE", "time"),
+  ("SECOND", "time"),
+];
+
+/// Names of all functions, in table order.
+pub fn names() -> impl Iterator<Item = &'static str> {
+  FUNCTIONS.iter().map(|d| d.name)
+}
+
+/// The argument list of a function (`number, [digits]`), by its upper case name.
+pub fn signature(name: &str) -> Option<&'static str> {
+  SIGNATURES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+}
+
 /// Functions whose result changes without any input changing; their cells are recalculated
 /// on every change.
 pub const VOLATILE: &[&str] = &["TODAY", "NOW"];
@@ -844,4 +911,15 @@ fn isnumber(ctx: &Ctx, args: &[Expr]) -> R {
 
 fn istext(ctx: &Ctx, args: &[Expr]) -> R {
   Ok(Value::Bool(matches!(ctx.eval(&args[0]), Value::Text(_))))
+}
+
+#[cfg(test)]
+mod tests {
+  #[test]
+  fn every_function_has_a_signature() {
+    for n in super::names() {
+      assert!(super::signature(n).is_some(), "{n}");
+    }
+    assert_eq!(super::SIGNATURES.len(), super::FUNCTIONS.len());
+  }
 }

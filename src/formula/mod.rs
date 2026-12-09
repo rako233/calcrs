@@ -3,6 +3,7 @@
 
 mod eval;
 mod functions;
+pub mod help;
 mod lexer;
 mod parser;
 mod refs;
