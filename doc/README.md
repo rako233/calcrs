@@ -1,6 +1,6 @@
-# sheet – user documentation
+# calcrs – user documentation
 
-`sheet` is a spreadsheet for the Linux terminal: formulas, formatting, conditional
+`calcrs` is a spreadsheet for the Linux terminal: formulas, formatting, conditional
 formatting, several sheets per workbook, undo/redo, themes and configurable keys. Files are
 plain YAML (`.sheet.yaml`), so they are readable and work well with git.
 
@@ -24,8 +24,8 @@ plain YAML (`.sheet.yaml`), so they are readable and work well with git.
 ## Quick start
 
 ```sh
-cargo install --path .        # from the source folder; installs `sheet` into ~/.cargo/bin
-sheet budget.sheet.yaml       # open (or create) a workbook
+cargo install --path .        # from the source folder; installs `calcrs` into ~/.cargo/bin
+calcrs budget.sheet.yaml      # open (or create) a workbook
 ```
 
 - Arrow keys move, typing writes into the cell, `Enter` confirms.

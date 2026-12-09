@@ -27,13 +27,15 @@ key bindings stay.
 
 | Build | Folder |
 |---|---|
-| installed / release | `~/.config/sheet/` (or `$XDG_CONFIG_HOME/sheet/`) |
+| installed / release | `~/.config/calcrs/` (or `$XDG_CONFIG_HOME/calcrs/`) |
 | debug (`cargo run` during development) | `dev-config/` in the source folder |
-| any, when set | `$SHEET_CONFIG_DIR` |
+| any, when set | `$CALCRS_CONFIG_DIR` |
 
-It contains `config.yaml` and the folder `themes/`. On the first start a fully commented
-`config.yaml` is created that also lists all default key bindings. A broken setting never
-stops the app: the problem is shown in the status line and the default is used.
+It contains `config.yaml` and the folder `themes/`. A config folder from the app's former
+name (`~/.config/sheet/`) is copied to `~/.config/calcrs/` on the first start.
+
+On the first start a fully commented `config.yaml` is created that also lists all default
+key bindings. A broken setting never stops the app: the problem is shown in the status line and the default is used.
 
 ## Themes
 

@@ -1,8 +1,8 @@
 //! `config.yaml` and theme loading. Loading never fails: problems become messages and defaults are
 //! used, so a broken config cannot keep the app from starting.
 //!
-//! Config directory: `$SHEET_CONFIG_DIR` if set; otherwise `<project>/dev-config` in debug builds
-//! (development) and `$XDG_CONFIG_HOME/sheet` in release builds. A standard config is generated
+//! Config directory: `$CALCRS_CONFIG_DIR` if set; otherwise `<project>/dev-config` in debug builds
+//! (development) and `$XDG_CONFIG_HOME/calcrs` in release builds. A standard config is generated
 //! there if `config.yaml` does not exist.
 
 use std::collections::BTreeMap;
@@ -102,7 +102,7 @@ impl Default for Settings {
 
 /// The config directory for this build (see module docs).
 pub fn config_dir() -> Option<PathBuf> {
-  if let Some(d) = std::env::var_os("SHEET_CONFIG_DIR") {
+  if let Some(d) = std::env::var_os("CALCRS_CONFIG_DIR") {
     return Some(PathBuf::from(d));
   }
   if cfg!(debug_assertions) {
@@ -111,8 +111,40 @@ pub fn config_dir() -> Option<PathBuf> {
       "/dev-config"
     )))
   } else {
-    dirs::config_dir().map(|d| d.join("sheet"))
+    dirs::config_dir().map(|d| d.join("calcrs"))
   }
+}
+
+/// Copy the config folder of the app's former name (`sheet`) to `dir` when `dir` does not
+/// exist yet (release builds with the XDG folder only). Returns a note for the status line.
+fn migrate_old_config(dir: &Path) -> Option<String> {
+  if cfg!(debug_assertions) || std::env::var_os("CALCRS_CONFIG_DIR").is_some() || dir.exists() {
+    return None;
+  }
+  let old = dir.parent()?.join("sheet");
+  if !old.join("config.yaml").exists() {
+    return None;
+  }
+  copy_dir(&old, dir).ok()?;
+  Some(format!(
+    "copied config from {} to {}",
+    old.display(),
+    dir.display()
+  ))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+  fs::create_dir_all(to)?;
+  for e in fs::read_dir(from)? {
+    let e = e?;
+    let target = to.join(e.file_name());
+    if e.file_type()?.is_dir() {
+      copy_dir(&e.path(), &target)?;
+    } else {
+      fs::copy(e.path(), target)?;
+    }
+  }
+  Ok(())
 }
 
 impl Settings {
@@ -124,7 +156,7 @@ impl Settings {
         .push("no config directory found, using defaults".into());
       return s;
     };
-    let mut messages = Vec::new();
+    let mut messages: Vec<String> = migrate_old_config(&dir).into_iter().collect();
     match ensure_default_files(&dir) {
       Ok(ConfigFile::Created) => {
         messages.push(format!("created default config in {}", dir.display()))
@@ -193,7 +225,9 @@ impl Settings {
 }
 
 /// First line of every generated config; marks a file as written by the app.
-const GENERATED_MARKER: &str = "# sheet configuration.";
+const GENERATED_MARKER: &str = "# calcrs configuration.";
+/// Marker of configs generated under the app's former name.
+const OLD_GENERATED_MARKER: &str = "# sheet configuration.";
 
 #[derive(Debug, PartialEq)]
 pub enum ConfigFile {
@@ -223,7 +257,7 @@ pub fn ensure_default_files(dir: &Path) -> std::io::Result<ConfigFile> {
   let template = default_config_text();
   let result = if config.exists() {
     let text = fs::read_to_string(&config)?;
-    let pristine = text.starts_with(GENERATED_MARKER)
+    let pristine = (text.starts_with(GENERATED_MARKER) || text.starts_with(OLD_GENERATED_MARKER))
       && serde_norway::from_str::<Config>(&text).is_ok_and(|c| c == Config::default());
     if text == template || !pristine {
       return Ok(ConfigFile::Unchanged);
@@ -516,7 +550,7 @@ mod tests {
   use ratatui::style::Color;
 
   fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("sheet-cfg-{name}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("calcrs-cfg-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     d
   }
@@ -547,6 +581,11 @@ mod tests {
       fs::read_to_string(d.join("config.yaml")).unwrap(),
       default_config_text()
     );
+
+    // Generated under the former name: replaced too.
+    let former = old.replace(GENERATED_MARKER, OLD_GENERATED_MARKER);
+    fs::write(d.join("config.yaml"), &former).unwrap();
+    assert_eq!(ensure_default_files(&d).unwrap(), ConfigFile::Updated);
 
     // A changed setting, or a file not written by the app: kept.
     let edited = old.replace("undo_limit: 1000", "undo_limit: 5");

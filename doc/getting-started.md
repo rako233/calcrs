@@ -2,10 +2,10 @@
 
 ## Installing
 
-`sheet` is written in Rust. In the source folder:
+`calcrs` is written in Rust. In the source folder:
 
 ```sh
-cargo install --path .     # puts the binary `sheet` into ~/.cargo/bin
+cargo install --path .     # puts the binary `calcrs` into ~/.cargo/bin
 ```
 
 `~/.cargo/bin` must be in your `PATH`. Without installing, `cargo run --release -- [file]`
@@ -14,11 +14,11 @@ runs it from the source folder.
 ## Starting
 
 ```sh
-sheet                      # empty workbook
-sheet plan.sheet.yaml      # open a file; if it does not exist, it is created on the first save
+calcrs                     # empty workbook
+calcrs plan.sheet.yaml     # open a file; if it does not exist, it is created on the first save
 ```
 
-On the first start a configuration folder `~/.config/sheet/` is created with a documented
+On the first start a configuration folder `~/.config/calcrs/` is created with a documented
 `config.yaml` and the themes (see [Settings and themes](settings.md)). Messages from
 loading the configuration appear in the status line.
 

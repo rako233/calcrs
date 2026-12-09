@@ -936,7 +936,7 @@ sheets:
 
   #[test]
   fn save_and_load_file() {
-    let dir = std::env::temp_dir().join(format!("sheet-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("calcrs-test-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("t.sheet.yaml");
     let mut wb = Workbook::new();
