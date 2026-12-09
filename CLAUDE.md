@@ -312,7 +312,8 @@ All actions are named, and menus, key bindings and any later command line call t
 layer. Current actions:
 
 - Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `format_dialog`, `range_manager`, `widen_column`, `narrow_column`, `fit_column`,
-  `insert_rows`, `insert_columns`, `delete_rows`, `delete_columns`, `copy`, `cut`, `paste`,
+  `insert_rows`, `insert_columns`, `delete_rows`, `delete_columns`, `sort_ascending`,
+  `sort_descending`, `copy`, `cut`, `paste`,
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
@@ -332,7 +333,7 @@ Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f1
 `shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+c/x/v` copy/cut/paste, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
 format, `f` Format dialog, `r` range manager, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
-rows / columns, `v v` / `v c` / `v f` paste / content only /
+rows / columns, `d a` / `d d` sort ascending / descending, `v v` / `v c` / `v f` paste / content only /
 format only, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
@@ -355,6 +356,22 @@ sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right. Edit: 
   `SheetData`) plus `Op::SetCell` for changed formulas on other sheets. Simple and exact
   (deleted data comes back); memory is proportional to the sheet's content.
 - A pending cut is dropped (cell positions changed).
+
+### Sorting
+
+- Data › Sort ascending / Sort descending (`<leader> d a` / `<leader> d d`) sort rows by the
+  cursor's column, as one undo step.
+- With a selection exactly its rows are sorted (no header detection). Without one, the current
+  region around the cursor is used (filled cells connected to it, diagonals included, like
+  Excel's Ctrl+A), and its first row stays on top as a header if it looks like one: its key
+  cell is text while no other key cell is, or it is bold and the next row is not. The status
+  line says what was sorted and whether a header was kept.
+- Order like Excel: numbers < text (case-insensitive) < booleans < errors; descending reverses
+  that; empty key cells always go last. Stable (equal keys keep their order).
+- Whole rows of the range move with content and cell formats; formulas are shifted like
+  copies (`=B5*C5` follows its row). References from outside to the sorted cells are not
+  changed (Excel does the same); range formats stay where they are.
+- Later: a Sort dialog with several keys and an explicit "has header" choice.
 
 ### Column widths
 
@@ -575,7 +592,7 @@ Concept (2026-12-09), implemented.
   Next sheet, Previous sheet),
   **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
   Column wider, Column narrower, Fit column width), **Data** (Sort ascending, Sort
-  descending). Data items are shown disabled until implemented.
+  descending). Items without an action are shown disabled (none at the moment).
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
   confirmation like `Open`/`Quit` when there are unsaved changes.
 - `&` in a label marks the accelerator letter (underlined). Accelerators are unique per menu and

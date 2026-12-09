@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::address::CellAddr;
+use crate::address::{CellAddr, col_to_letters};
 use crate::config::Settings;
 use crate::dialog::{FormatDialog, Level, Outcome};
 use crate::file;
@@ -18,9 +18,36 @@ use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
 use crate::theme::Styles;
+use crate::value::{Value, compare};
 use crate::workbook::{MAX_COL_WIDTH, MIN_COL_WIDTH, Sheet, SheetId, Workbook};
 
 pub const FILE_EXT: &str = ".sheet.yaml";
+
+/// A row being sorted: original row, key value, and (raw, cell format) of each cell.
+type SortRow = (u32, Value, Vec<(String, Format)>);
+
+/// Sort order like Excel: numbers < text (case-insensitive) < booleans < errors; empty cells
+/// last in both directions.
+fn sort_order(a: &Value, b: &Value, descending: bool) -> std::cmp::Ordering {
+  use std::cmp::Ordering;
+  let rank = |v: &Value| match v {
+    Value::Empty => 4,
+    Value::Error(_) => 3,
+    Value::Bool(_) => 2,
+    Value::Text(_) => 1,
+    Value::Number(_) => 0,
+  };
+  let (ra, rb) = (rank(a), rank(b));
+  if ra == 4 || rb == 4 {
+    return ra.cmp(&rb);
+  }
+  let ord = if ra != rb || ra == 3 {
+    ra.cmp(&rb)
+  } else {
+    compare(a, b).unwrap_or(Ordering::Equal)
+  };
+  if descending { ord.reverse() } else { ord }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -783,6 +810,8 @@ impl App {
       // Removes cell-level formats only; range and sheet formats stay.
       Action::ClearFormat => self.change_format(|_, _| Format::default()),
       Action::FormatDialog => self.open_format_dialog(),
+      Action::SortAscending => self.sort(false),
+      Action::SortDescending => self.sort(true),
       Action::InsertRows => self.insert_delete(Axis::Row, true),
       Action::InsertCols => self.insert_delete(Axis::Col, true),
       Action::DeleteRows => self.insert_delete(Axis::Row, false),
@@ -1193,6 +1222,116 @@ impl App {
     self.switch_sheet(index);
     let op = Op::AddSheet { id, index, name };
     self.history.record(vec![op], self.location());
+  }
+
+  // ---- sorting
+
+  /// The block of filled cells around `start` (like Excel's current region): grows while a
+  /// neighbouring row or column (diagonals included) has content.
+  fn current_region(&self, start: CellAddr) -> (CellAddr, CellAddr) {
+    let sheet = self.active_sheet;
+    let filled = |c0: u32, c1: u32, r0: u32, r1: u32| {
+      (r0..=r1).any(|r| (c0..=c1).any(|c| !self.book.raw(sheet, CellAddr::new(c, r)).is_empty()))
+    };
+    let (mut lo, mut hi) = (start, start);
+    loop {
+      let (c0, c1) = (lo.col.saturating_sub(1), hi.col + 1);
+      let (r0, r1) = (lo.row.saturating_sub(1), hi.row + 1);
+      let mut grown = false;
+      if lo.row > 0 && filled(c0, c1, r0, r0) {
+        lo.row -= 1;
+        grown = true;
+      }
+      if filled(c0, c1, r1, r1) {
+        hi.row += 1;
+        grown = true;
+      }
+      if lo.col > 0 && filled(c0, c0, r0, r1) {
+        lo.col -= 1;
+        grown = true;
+      }
+      if filled(c1, c1, r0, r1) {
+        hi.col += 1;
+        grown = true;
+      }
+      if !grown {
+        return (lo, hi);
+      }
+    }
+  }
+
+  /// Sort the rows of the selection (or of the current region when nothing is selected) by
+  /// the cursor's column, as one undo step. Whole rows move (content and cell formats);
+  /// formulas are shifted like copies. In a detected region a header row stays on top.
+  fn sort(&mut self, descending: bool) {
+    let sheet = self.active_sheet;
+    let key_col = self.cursor.col;
+    let explicit = self.has_range();
+    let (lo, hi) = if explicit {
+      self.selection()
+    } else {
+      self.current_region(self.cursor)
+    };
+    let key = |app: &App, row: u32| app.book.value(sheet, CellAddr::new(key_col, row)).clone();
+    let header = !explicit && hi.row > lo.row && {
+      let first = key(self, lo.row);
+      let text_head = matches!(first, Value::Text(_))
+        && (lo.row + 1..=hi.row).all(|r| !matches!(key(self, r), Value::Text(_)));
+      let bold = |r| {
+        self
+          .book
+          .effective_format(sheet, CellAddr::new(key_col, r))
+          .bold
+          == Some(true)
+      };
+      text_head || (bold(lo.row) && !bold(lo.row + 1))
+    };
+    let top = lo.row + header as u32;
+    if top >= hi.row {
+      self.message = Some("Nothing to sort".into());
+      return;
+    }
+    // Rows with their content and cell formats, read before anything changes.
+    let rows: Vec<SortRow> = (top..=hi.row)
+      .map(|r| {
+        let cells = (lo.col..=hi.col)
+          .map(|c| {
+            let a = CellAddr::new(c, r);
+            (
+              self.book.raw(sheet, a).to_string(),
+              self.book.format(sheet, a),
+            )
+          })
+          .collect();
+        (r, key(self, r), cells)
+      })
+      .collect();
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| sort_order(&rows[a].1, &rows[b].1, descending));
+
+    let loc = self.location();
+    let mut ops = Vec::new();
+    for (i, &from) in order.iter().enumerate() {
+      let row = top + i as u32;
+      let (src_row, _, cells) = &rows[from];
+      let dr = row as i64 - *src_row as i64;
+      for (k, (raw, format)) in cells.iter().enumerate() {
+        let addr = CellAddr::new(lo.col + k as u32, row);
+        let new = match raw.strip_prefix('=') {
+          Some(f) if dr != 0 => format!("={}", shift_references(f, 0, dr)),
+          _ => raw.clone(),
+        };
+        self.set_cell_op(&mut ops, sheet, addr, &new);
+        self.set_format_op(&mut ops, sheet, addr, *format);
+      }
+    }
+    self.history.record(ops, loc);
+    let range = format!("{}:{}", CellAddr::new(lo.col, top), hi);
+    let mut msg = format!("Sorted {range} by column {}", col_to_letters(key_col));
+    if header {
+      msg.push_str(&format!(" (row {} kept as header)", lo.row + 1));
+    }
+    self.message = Some(msg);
   }
 
   /// Insert rows/columns before the selection (as many as are selected) or delete the
@@ -1748,6 +1887,93 @@ mod tests {
     assert_eq!(app.book.value(0, addr("C1")).display(), "3");
   }
 
+  fn column(app: &App, col: &str, rows: std::ops::RangeInclusive<u32>) -> Vec<String> {
+    rows
+      .map(|r| app.book.raw(0, addr(&format!("{col}{r}"))).to_string())
+      .collect()
+  }
+
+  /// Fill a column from row 1 ("" leaves a cell empty).
+  fn fill(app: &mut App, col: &str, values: &[&str]) {
+    for (i, v) in values.iter().enumerate() {
+      app.book.set_cell(0, addr(&format!("{col}{}", i + 1)), v);
+    }
+  }
+
+  #[test]
+  fn sort_region_with_header() {
+    let mut app = app();
+    fill(
+      &mut app,
+      "A",
+      &["Item", "pear", "Apple", "fig", "", "banana"],
+    );
+    fill(&mut app, "B", &["Price", "3", "1", "=2", "", "5"]);
+    fill(
+      &mut app,
+      "C",
+      &["Total", "=B2*2", "=B3*2", "=B4*2", "", "=B6*2"],
+    );
+    // Rows 1..4 form the region (row 5 is empty); the cursor is in column B.
+    press(&mut app, "ctrl+home right down ctrl+space d a");
+    assert_eq!(column(&app, "A", 1..=4), ["Item", "Apple", "fig", "pear"]);
+    assert_eq!(
+      column(&app, "C", 2..=4),
+      ["=B2*2", "=B3*2", "=B4*2"],
+      "formulas follow rows"
+    );
+    assert_eq!(app.book.value(0, addr("C4")).display(), "6");
+    assert_eq!(app.book.raw(0, addr("A6")), "banana", "outside the region");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("row 1 kept as header")
+    );
+    press(&mut app, "ctrl+space d d");
+    assert_eq!(column(&app, "A", 2..=4), ["pear", "fig", "Apple"]);
+    press(&mut app, "ctrl+z ctrl+z");
+    assert_eq!(
+      column(&app, "A", 1..=4),
+      ["Item", "pear", "Apple", "fig"],
+      "undo"
+    );
+  }
+
+  #[test]
+  fn sort_selection_by_type_and_empty_last() {
+    let mut app = app();
+    fill(&mut app, "A", &["b", "10", "", "TRUE", "=1/0", "A", "2"]);
+    app.book.set_format(
+      0,
+      addr("A2"),
+      Format {
+        bold: Some(true),
+        ..Default::default()
+      },
+    );
+    press(&mut app, "ctrl+home");
+    for _ in 0..6 {
+      press(&mut app, "shift+down");
+    }
+    press(&mut app, "ctrl+space d a");
+    assert_eq!(
+      column(&app, "A", 1..=7),
+      ["2", "10", "A", "b", "TRUE", "=1/0", ""]
+    );
+    assert_eq!(
+      app.book.format(0, addr("A2")).bold,
+      Some(true),
+      "format moves with 10"
+    );
+    press(&mut app, "ctrl+space d d");
+    assert_eq!(
+      column(&app, "A", 1..=7),
+      ["=1/0", "TRUE", "b", "A", "10", "2", ""]
+    );
+  }
+
   #[test]
   fn cut_onto_overlapping_target() {
     let mut app = app();
@@ -2126,12 +2352,6 @@ mod tests {
     press(&mut app, "f10 right right");
     app.handle_key(Chord::parse("x").unwrap());
     assert_eq!(app.active_sheet, 0, "Sheet > Next sheet wraps");
-
-    // Disabled items do nothing and keep the menu open.
-    press(&mut app, "alt+d enter");
-    assert_eq!(app.mode, Mode::Menu { menu: 4, item: 0 });
-    app.handle_key(Chord::parse("a").unwrap());
-    assert!(matches!(app.mode, Mode::Menu { .. }));
   }
 
   #[test]
