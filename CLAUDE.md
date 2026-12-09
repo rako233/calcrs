@@ -50,6 +50,7 @@ From top to bottom:
     timeout, warnings)
   - `format`: format attributes, levels, number display with separators
   - `dialog`: Format dialog state (fields, choices, custom color input)
+  - `clipboard`: OSC 52 and tab-separated text for the system clipboard
   - `keymap`: key parsing (`Chord`), named `Action`s, default bindings, sequence lookup
   - `theme`: theme files -> ratatui styles, truecolor fallback
   - `menu`: menu bar content (titles, items -> actions, accelerators)
@@ -243,7 +244,8 @@ Opening and saving:
 - The built-in default theme uses only reverse video, bold, underline and basic ANSI colors
   (red for errors, white on blue for the selection), so it works on any terminal.
 - `config.yaml` keys: `theme` (default `default`), `undo_limit` (1000), `key_timeout_ms` (1000),
-  `leader` (`ctrl+space`), `number` (`decimal_separator` `.`, `thousands_separator` `,`), `keymap`.
+  `leader` (`ctrl+space`), `number` (`decimal_separator` `.`, `thousands_separator` `,`),
+  `system_clipboard` (`true`), `keymap`.
   All optional.
 - Loading config never stops the app: an invalid `config.yaml`, a missing or invalid theme, or bad
   key bindings are reported in the status line at startup, and defaults are used for the broken
@@ -589,7 +591,19 @@ Concept (2026-12-09), implemented.
   case stay; shifted references are written upper case, a range as `A1:B2`). A reference or
   range moved off the sheet becomes `#REF!`, together with its sheet prefix. `#REF!` is a
   literal in formulas (lexer token, `Expr::RefError`) that evaluates to the `#REF!` error.
-- Later: system clipboard (text as tab-separated values, e.g. via OSC 52).
+- **System clipboard** (`clipboard.rs`), as tab-separated values like Excel (fields with tab,
+  line end or `"` are quoted, `""` escapes):
+  - Copy/cut also send the selection's displayed (formatted) values to the system clipboard
+    with the OSC 52 terminal sequence (app `outbox`, written by the main loop). Setting
+    `system_clipboard: true` in `config.yaml` (default); tmux needs `set -g set-clipboard on`.
+    Terminals without OSC 52 ignore it.
+  - Terminal paste (`Ctrl+Shift+V`, middle click) arrives as bracketed paste (enabled at
+    startup). In Navigate mode the text fills cells from the selection's top-left on (one
+    undo step, pasted area selected), each field read like typed input (numbers with the
+    configured separators, `=` formulas, `'` text). In Edit mode and prompts it is typed;
+    tabs and inner line ends become spaces, a trailing line end is dropped. `\r\n`, `\n` and a
+    lone `\r` (what terminals send) all end a row.
+  - `Ctrl+V` keeps using the internal clipboard (formats, formula shifting, moves).
 
 ### Menu
 
