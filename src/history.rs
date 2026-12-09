@@ -2,7 +2,7 @@
 //! together form one `Step` (one undo).
 
 use crate::address::CellAddr;
-use crate::format::Format;
+use crate::format::{Format, RangeFormat};
 use crate::workbook::{SheetId, Workbook};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +16,17 @@ pub enum Op {
   SetFormat {
     sheet: SheetId,
     addr: CellAddr,
+    old: Format,
+    new: Format,
+  },
+  /// Whole list of a sheet's range formats (add, edit, remove, reorder).
+  SetRanges {
+    sheet: SheetId,
+    old: Vec<RangeFormat>,
+    new: Vec<RangeFormat>,
+  },
+  SetSheetFormat {
+    sheet: SheetId,
     old: Format,
     new: Format,
   },
@@ -35,6 +46,8 @@ impl Op {
       Op::SetFormat {
         sheet, addr, new, ..
       } => set_format(wb, *sheet, *addr, *new),
+      Op::SetRanges { sheet, new, .. } => set_ranges(wb, *sheet, new),
+      Op::SetSheetFormat { sheet, new, .. } => set_sheet_format(wb, *sheet, *new),
       Op::AddSheet { id, index, name } => wb.insert_sheet(*index, *id, name),
     }
   }
@@ -47,6 +60,8 @@ impl Op {
       Op::SetFormat {
         sheet, addr, old, ..
       } => set_format(wb, *sheet, *addr, *old),
+      Op::SetRanges { sheet, old, .. } => set_ranges(wb, *sheet, old),
+      Op::SetSheetFormat { sheet, old, .. } => set_sheet_format(wb, *sheet, *old),
       Op::AddSheet { id, .. } => {
         wb.remove_sheet(*id);
       }
@@ -63,6 +78,18 @@ fn set(wb: &mut Workbook, id: SheetId, addr: CellAddr, raw: &str) {
 fn set_format(wb: &mut Workbook, id: SheetId, addr: CellAddr, f: Format) {
   if let Some(i) = wb.index_of(id) {
     wb.set_format(i, addr, f);
+  }
+}
+
+fn set_ranges(wb: &mut Workbook, id: SheetId, ranges: &[RangeFormat]) {
+  if let Some(i) = wb.index_of(id) {
+    wb.set_ranges(i, ranges.to_vec());
+  }
+}
+
+fn set_sheet_format(wb: &mut Workbook, id: SheetId, f: Format) {
+  if let Some(i) = wb.index_of(id) {
+    wb.set_sheet_format(i, f);
   }
 }
 

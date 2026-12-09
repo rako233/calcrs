@@ -96,7 +96,7 @@ impl StyleData {
 
 /// Style names are generated from the attributes on save (`bold`, `bold_fg-red_dec2`, ...), so
 /// files stay readable; hand-written files may use any name.
-fn style_name(f: &Format) -> String {
+pub fn style_name(f: &Format) -> String {
   let flag =
     |v: Option<bool>, n: &str| v.map(|on| if on { n.to_string() } else { format!("no-{n}") });
   let color =
@@ -524,7 +524,10 @@ sheets:
 "#;
     let wb = from_yaml(text).unwrap();
     let f = wb.format(0, a("A1"));
-    assert_eq!((f.bold, f.underline, f.italic), (Some(true), Some(true), None));
+    assert_eq!(
+      (f.bold, f.underline, f.italic),
+      (Some(true), Some(true), None)
+    );
     let bad = text.replace("style: header", "style: nope");
     let err = format!("{:#}", from_yaml(&bad).err().unwrap());
     assert!(err.contains("unknown style 'nope'"), "{err}");

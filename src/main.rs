@@ -1,6 +1,7 @@
 mod address;
 mod app;
 mod config;
+mod dialog;
 mod file;
 mod format;
 mod formula;

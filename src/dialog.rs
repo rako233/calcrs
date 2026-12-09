@@ -1,0 +1,373 @@
+//! Format dialog state (see CLAUDE.md "Formatting"). The dialog edits one `Format` for one level
+//! (cells, a range or the sheet); the app loads the level's format and applies the result.
+
+use crate::address::CellAddr;
+use crate::format::{Align, Color, Format, MAX_DECIMALS};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+  Cells,
+  Range,
+  Sheet,
+}
+
+impl Level {
+  pub const ALL: [Level; 3] = [Level::Cells, Level::Range, Level::Sheet];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+  ApplyTo,
+  Fg,
+  Bg,
+  Bold,
+  Italic,
+  Underline,
+  Strike,
+  Align,
+  Decimals,
+  Thousands,
+}
+
+impl Field {
+  pub const ALL: [Field; 10] = [
+    Field::ApplyTo,
+    Field::Fg,
+    Field::Bg,
+    Field::Bold,
+    Field::Italic,
+    Field::Underline,
+    Field::Strike,
+    Field::Align,
+    Field::Decimals,
+    Field::Thousands,
+  ];
+
+  /// Label; `&` marks the accelerator letter (unique, checked by a test).
+  pub fn label(self) -> &'static str {
+    match self {
+      Field::ApplyTo => "&Apply to",
+      Field::Fg => "&Text color",
+      Field::Bg => "Back&ground",
+      Field::Bold => "&Bold",
+      Field::Italic => "&Italic",
+      Field::Underline => "&Underline",
+      Field::Strike => "&Strikethrough",
+      Field::Align => "A&lignment",
+      Field::Decimals => "&Decimals",
+      Field::Thousands => "T&housands",
+    }
+  }
+}
+
+/// Choices of a color field: inherit, default, the 16 ANSI colors, custom.
+pub const COLOR_CHOICES: usize = 19;
+pub const CUSTOM: usize = 18;
+
+/// A color field: chosen index into the color choices and the custom hex digits.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ColorEdit {
+  pub choice: usize,
+  pub hex: String,
+}
+
+impl ColorEdit {
+  fn load(c: Option<Color>) -> Self {
+    match c {
+      None => Self::default(),
+      Some(Color::Default) => Self {
+        choice: 1,
+        hex: String::new(),
+      },
+      Some(Color::Ansi(i)) => Self {
+        choice: 2 + (i as usize % 16),
+        hex: String::new(),
+      },
+      Some(Color::Rgb(r, g, b)) => Self {
+        choice: CUSTOM,
+        hex: format!("{r:02x}{g:02x}{b:02x}"),
+      },
+    }
+  }
+
+  /// The chosen color; a custom color needs all six hex digits.
+  pub fn value(&self) -> Result<Option<Color>, ()> {
+    Ok(match self.choice {
+      0 => None,
+      1 => Some(Color::Default),
+      CUSTOM => Some(Color::parse(&format!("#{}", self.hex)).ok_or(())?),
+      i => Some(Color::Ansi((i - 2) as u8)),
+    })
+  }
+}
+
+/// What the app has to do after a dialog key.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+  None,
+  /// "Apply to" changed: load the format of the new level.
+  LevelChanged,
+}
+
+#[derive(Debug, Clone)]
+pub struct FormatDialog {
+  pub level: Level,
+  /// Focused field (index into `Field::ALL`).
+  pub field: usize,
+  /// Edited attributes (colors are in `fg`/`bg` while editing).
+  pub format: Format,
+  pub fg: ColorEdit,
+  pub bg: ColorEdit,
+  /// The level's format when it was loaded; for cells only changed attributes are applied.
+  pub initial: Format,
+  /// Rectangle for "Apply to: Range" (the selection, or the range being edited).
+  pub range: (CellAddr, CellAddr),
+  /// Index of the range format being edited, if one exists for this rectangle.
+  pub range_index: Option<usize>,
+  /// Opened from the range manager: return there when closed.
+  pub from_manager: bool,
+  /// Custom colors are offered on 24 bit terminals (and kept if a format already has one).
+  pub truecolor: bool,
+}
+
+impl FormatDialog {
+  pub fn new(level: Level, range: (CellAddr, CellAddr), truecolor: bool) -> Self {
+    Self {
+      level,
+      field: 0,
+      format: Format::default(),
+      fg: ColorEdit::default(),
+      bg: ColorEdit::default(),
+      initial: Format::default(),
+      range,
+      range_index: None,
+      from_manager: false,
+      truecolor,
+    }
+  }
+
+  pub fn focused(&self) -> Field {
+    Field::ALL[self.field]
+  }
+
+  /// Load the format of the current level.
+  pub fn load(&mut self, f: Format) {
+    self.format = f;
+    self.initial = f;
+    self.fg = ColorEdit::load(f.fg);
+    self.bg = ColorEdit::load(f.bg);
+  }
+
+  /// The edited format, or an error message (incomplete custom color).
+  pub fn result(&self) -> Result<Format, String> {
+    let fg = self
+      .fg
+      .value()
+      .map_err(|_| "Text color: custom color needs 6 hex digits".to_string())?;
+    let bg = self
+      .bg
+      .value()
+      .map_err(|_| "Background: custom color needs 6 hex digits".to_string())?;
+    Ok(Format {
+      fg,
+      bg,
+      ..self.format
+    })
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    let n = Field::ALL.len() as isize;
+    self.field = (self.field as isize + step).rem_euclid(n) as usize;
+  }
+
+  /// Change the focused field's value by `step` choices (wrapping).
+  pub fn change(&mut self, step: isize) -> Outcome {
+    let field = self.focused();
+    let f = &mut self.format;
+    match field {
+      Field::ApplyTo => {
+        self.level = cycle(&Level::ALL, self.level, step);
+        return Outcome::LevelChanged;
+      }
+      Field::Fg => cycle_color(&mut self.fg, step, self.truecolor),
+      Field::Bg => cycle_color(&mut self.bg, step, self.truecolor),
+      Field::Bold => f.bold = cycle(&TRI, f.bold, step),
+      Field::Italic => f.italic = cycle(&TRI, f.italic, step),
+      Field::Underline => f.underline = cycle(&TRI, f.underline, step),
+      Field::Strike => f.strikethrough = cycle(&TRI, f.strikethrough, step),
+      Field::Thousands => f.thousands = cycle(&TRI, f.thousands, step),
+      Field::Align => {
+        let opts: Vec<Option<Align>> = std::iter::once(None)
+          .chain(Align::ALL.into_iter().map(Some))
+          .collect();
+        f.align = cycle(&opts, f.align, step);
+      }
+      Field::Decimals => {
+        let opts: Vec<Option<u8>> = std::iter::once(None)
+          .chain((0..=MAX_DECIMALS).map(Some))
+          .collect();
+        f.decimals = cycle(&opts, f.decimals, step);
+      }
+    }
+    Outcome::None
+  }
+
+  /// Delete/Backspace: remove the last custom hex digit, otherwise reset the field to inherit.
+  pub fn delete(&mut self) {
+    let field = self.focused();
+    let f = &mut self.format;
+    match field {
+      Field::ApplyTo => {}
+      Field::Fg | Field::Bg => {
+        let c = if field == Field::Fg {
+          &mut self.fg
+        } else {
+          &mut self.bg
+        };
+        if c.choice == CUSTOM && c.hex.pop().is_some() {
+          return;
+        }
+        *c = ColorEdit::default();
+      }
+      Field::Bold => f.bold = None,
+      Field::Italic => f.italic = None,
+      Field::Underline => f.underline = None,
+      Field::Strike => f.strikethrough = None,
+      Field::Align => f.align = None,
+      Field::Decimals => f.decimals = None,
+      Field::Thousands => f.thousands = None,
+    }
+  }
+
+  /// A typed character: space changes the field, hex digits go into a custom color being
+  /// edited, other letters jump to the field with that accelerator.
+  pub fn type_char(&mut self, c: char) -> Outcome {
+    if c == ' ' {
+      return self.change(1);
+    }
+    let color = match self.focused() {
+      Field::Fg => Some(&mut self.fg),
+      Field::Bg => Some(&mut self.bg),
+      _ => None,
+    };
+    if let Some(color) = color
+      && color.choice == CUSTOM
+      && c.is_ascii_hexdigit()
+    {
+      if color.hex.len() < 6 {
+        color.hex.push(c.to_ascii_lowercase());
+      }
+      return Outcome::None;
+    }
+    let lower = c.to_ascii_lowercase();
+    if let Some(i) = Field::ALL
+      .iter()
+      .position(|f| crate::menu::accelerator(f.label()) == Some(lower))
+    {
+      self.field = i;
+    }
+    Outcome::None
+  }
+}
+
+const TRI: [Option<bool>; 3] = [None, Some(true), Some(false)];
+
+fn cycle<T: PartialEq + Copy>(opts: &[T], cur: T, step: isize) -> T {
+  let i = opts.iter().position(|o| *o == cur).unwrap_or(0) as isize;
+  opts[(i + step).rem_euclid(opts.len() as isize) as usize]
+}
+
+fn cycle_color(c: &mut ColorEdit, step: isize, truecolor: bool) {
+  // Custom is offered on 24 bit terminals, or when the format already has a custom color.
+  let n = if truecolor || c.choice == CUSTOM {
+    COLOR_CHOICES
+  } else {
+    COLOR_CHOICES - 1
+  };
+  c.choice = (c.choice as isize + step).rem_euclid(n as isize) as usize;
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn dialog() -> FormatDialog {
+    let a = CellAddr::new(0, 0);
+    FormatDialog::new(Level::Cells, (a, a), false)
+  }
+
+  #[test]
+  fn accelerators_unique() {
+    let mut keys: Vec<char> = Field::ALL
+      .iter()
+      .map(|f| crate::menu::accelerator(f.label()).expect("has accelerator"))
+      .collect();
+    keys.sort();
+    keys.dedup();
+    assert_eq!(keys.len(), Field::ALL.len());
+  }
+
+  #[test]
+  fn tri_state_and_cycling() {
+    let mut d = dialog();
+    d.type_char('b');
+    assert_eq!(d.focused(), Field::Bold);
+    d.change(1);
+    assert_eq!(d.format.bold, Some(true));
+    d.change(1);
+    assert_eq!(d.format.bold, Some(false));
+    d.change(1);
+    assert_eq!(d.format.bold, None);
+    d.change(-1);
+    assert_eq!(d.format.bold, Some(false), "wraps backwards");
+    d.delete();
+    assert_eq!(d.format.bold, None);
+    d.type_char('d');
+    d.change(3);
+    assert_eq!(d.format.decimals, Some(2));
+    assert_eq!(d.change(0), Outcome::None);
+    d.type_char('a');
+    assert_eq!(d.change(1), Outcome::LevelChanged);
+    assert_eq!(d.level, Level::Range);
+  }
+
+  #[test]
+  fn colors() {
+    let mut d = dialog();
+    d.type_char('t');
+    d.change(3); // inherit -> default -> black -> red
+    assert_eq!(d.result().unwrap().fg, Some(Color::Ansi(1)));
+    d.change(-4);
+    assert_eq!(
+      d.fg.choice, 17,
+      "no custom without truecolor: wraps to bright_white"
+    );
+    d.truecolor = true;
+    d.change(1);
+    assert_eq!(d.fg.choice, CUSTOM);
+    for c in "ff80zz0".chars() {
+      d.type_char(c);
+    }
+    assert!(d.result().is_err(), "incomplete");
+    assert_eq!(d.focused(), Field::Fg, "z is not an accelerator, stays");
+    d.type_char('0');
+    d.type_char('0');
+    assert_eq!(d.fg.hex, "ff8000");
+    assert_eq!(d.result().unwrap().fg, Some(Color::Rgb(255, 128, 0)));
+    d.delete();
+    assert_eq!(d.fg.hex, "ff800");
+  }
+
+  #[test]
+  fn load_roundtrip() {
+    let mut d = dialog();
+    let f = Format {
+      fg: Some(Color::Rgb(1, 2, 3)),
+      bg: Some(Color::Ansi(12)),
+      align: Some(Align::Center),
+      ..Default::default()
+    };
+    d.load(f);
+    assert_eq!(d.result().unwrap(), f);
+  }
+}
