@@ -30,6 +30,8 @@ pub struct Config {
   /// Key that `<leader>` stands for in key bindings.
   pub leader: String,
   pub number: NumberConfig,
+  /// Copy to the system clipboard with the OSC 52 terminal sequence.
+  pub system_clipboard: bool,
   pub keymap: KeymapConfig,
 }
 
@@ -58,6 +60,7 @@ impl Default for Config {
       key_timeout_ms: 1000,
       leader: DEFAULT_LEADER.into(),
       number: NumberConfig::default(),
+      system_clipboard: true,
       keymap: KeymapConfig::default(),
     }
   }
@@ -70,6 +73,7 @@ pub struct Settings {
   pub keymap: Keymap,
   pub styles: Styles,
   pub numbers: NumberSettings,
+  pub system_clipboard: bool,
   /// Notes and problems from loading, shown in the status line at startup.
   pub messages: Vec<String>,
 }
@@ -162,6 +166,7 @@ impl Settings {
       keymap,
       styles: theme.resolve(truecolor),
       numbers,
+      system_clipboard: config.system_clipboard,
       messages,
     }
   }
@@ -230,6 +235,10 @@ key_timeout_ms: {timeout}
 # pressing it, the status line shows which keys can follow. Must be ctrl/alt or a special key.
 leader: "{leader}"
 
+# Copy cells also to the system clipboard (as tab-separated text) with the OSC 52 terminal
+# sequence. Works in most modern terminals; in tmux it needs "set -g set-clipboard on".
+system_clipboard: {clip}
+
 # Separators for displaying and typing numbers. decimal_separator: "." or ",";
 # thousands_separator: ",", ".", " ", "'" or "" (none). Formulas and saved files always use "."
 # as decimal point, so files are the same on every machine.
@@ -258,6 +267,7 @@ number:
     undo = d.undo_limit,
     timeout = d.key_timeout_ms,
     leader = d.leader,
+    clip = d.system_clipboard,
     dec = d.number.decimal_separator,
     thou = d.number.thousands_separator,
   );

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::address::{CellAddr, col_to_letters};
+use crate::clipboard;
 use crate::config::Settings;
 use crate::dialog::{FormatDialog, Level, Outcome};
 use crate::file;
@@ -229,6 +230,9 @@ pub struct App {
   pub edit: EditLine,
   pub prompt: EditLine,
   clipboard: Option<Clipboard>,
+  system_clipboard: bool,
+  /// Escape sequences for the terminal (OSC 52), written by the main loop.
+  pub outbox: Vec<String>,
   /// State of the Format dialog while it is open.
   pub dialog: Option<FormatDialog>,
   pub path: Option<PathBuf>,
@@ -263,6 +267,8 @@ impl App {
       prompt: EditLine::default(),
       dialog: None,
       clipboard: None,
+      system_clipboard: settings.system_clipboard,
+      outbox: Vec::new(),
       path: None,
       message,
       confirm: None,
@@ -956,6 +962,23 @@ impl App {
       cells,
       cut: cut.then(|| self.active_id()),
     });
+    if self.system_clipboard {
+      // As displayed (formatted values), like common spreadsheets.
+      let rows: Vec<Vec<String>> = (lo.row..=hi.row)
+        .map(|r| {
+          (lo.col..=hi.col)
+            .map(|c| {
+              let a = CellAddr::new(c, r);
+              let f = self.book.effective_format(sheet, a);
+              display_value(self.book.value(sheet, a), &f, &self.numbers)
+            })
+            .collect()
+        })
+        .collect();
+      self
+        .outbox
+        .push(clipboard::osc52(&clipboard::to_tsv(&rows)));
+    }
     let what = if cut { "Cut" } else { "Copied" };
     let range = if lo == hi {
       lo.to_string()
@@ -1016,6 +1039,51 @@ impl App {
     }
     self.history.record(ops, loc);
     self.select_pasted(lo, w, h);
+  }
+
+  /// Text pasted by the terminal (bracketed paste, e.g. `Ctrl+Shift+V`): typed into the edit
+  /// line or a prompt; in Navigate mode tab-separated text fills cells from the cursor on, as
+  /// one undo step, read like typed input (numbers with the configured separators).
+  pub fn paste_text(&mut self, text: &str) {
+    self.message = None;
+    match self.mode {
+      Mode::Edit | Mode::Prompt(_) => {
+        let line = if self.mode == Mode::Edit {
+          &mut self.edit
+        } else {
+          &mut self.prompt
+        };
+        // A copied cell ends with a line end; inner line ends and tabs become spaces.
+        let text = text.trim_end_matches(['\r', '\n']);
+        for c in text.chars().map(|c| if c.is_control() { ' ' } else { c }) {
+          line.insert(c);
+        }
+      }
+      Mode::Navigate => {
+        let rows = clipboard::parse_tsv(text);
+        if rows.is_empty() {
+          return;
+        }
+        let loc = self.location();
+        let sheet = self.active_sheet;
+        let lo = self.selection().0;
+        let mut ops = Vec::new();
+        let width = rows.iter().map(Vec::len).max().unwrap_or(1) as u32;
+        for (r, row) in rows.iter().enumerate() {
+          for (c, field) in row.iter().enumerate() {
+            let addr = CellAddr::new(lo.col + c as u32, lo.row + r as u32);
+            let raw = match self.numbers.canonicalize(field) {
+              Some(n) if !field.starts_with('\'') => n,
+              _ => field.clone(),
+            };
+            self.set_cell_op(&mut ops, sheet, addr, &raw);
+          }
+        }
+        self.history.record(ops, loc);
+        self.select_pasted(lo, width, rows.len() as u32);
+      }
+      _ => {}
+    }
   }
 
   /// Select a pasted block.
@@ -1986,6 +2054,60 @@ mod tests {
       column(&app, "A", 1..=7),
       ["=1/0", "TRUE", "b", "A", "10", "2", ""]
     );
+  }
+
+  #[test]
+  fn copy_writes_system_clipboard() {
+    let mut app = app();
+    type_str(&mut app, "1234.5");
+    app.book.set_format(
+      0,
+      addr("A1"),
+      Format {
+        decimals: Some(2),
+        thousands: Some(true),
+        ..Default::default()
+      },
+    );
+    type_str(&mut app, "=A1*2");
+    press(&mut app, "up up shift+down ctrl+c");
+    assert_eq!(
+      app.outbox,
+      [clipboard::osc52("1,234.50\n2469\n")],
+      "displayed values"
+    );
+    let mut off = App::new(Settings {
+      system_clipboard: false,
+      ..Settings::default()
+    });
+    press(&mut off, "ctrl+c");
+    assert!(off.outbox.is_empty());
+  }
+
+  #[test]
+  fn terminal_paste() {
+    let numbers = NumberSettings::new(",", ".").unwrap();
+    let mut app = App::new(Settings {
+      numbers,
+      ..Settings::default()
+    });
+    press(&mut app, "right");
+    app.paste_text("Name\tPrice\r\nTea\t1.234,5\n'7\t=B2*2\n");
+    assert_eq!(app.book.raw(0, addr("B1")), "Name");
+    assert_eq!(
+      app.book.raw(0, addr("C2")),
+      "1234.5",
+      "number with configured separators"
+    );
+    assert_eq!(app.book.raw(0, addr("B3")), "'7");
+    assert_eq!(app.book.raw(0, addr("C3")), "=B2*2");
+    assert_eq!(app.selection(), (addr("B1"), addr("C3")));
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.raw(0, addr("B1")), "", "one undo step");
+    // While editing, the text is typed.
+    press(&mut app, "f2");
+    app.paste_text("a\tb\n");
+    assert_eq!(app.edit.as_string(), "a b");
   }
 
   #[test]
