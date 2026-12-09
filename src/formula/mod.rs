@@ -5,8 +5,8 @@ mod eval;
 mod functions;
 mod lexer;
 mod parser;
-mod shift;
+mod refs;
 
 pub use eval::{Ctx, Lookup};
 pub use parser::{Expr, ParseError, parse};
-pub use shift::shift_references;
+pub use refs::{remove_sheet_references, rename_sheet_references, shift_references};

@@ -73,6 +73,12 @@ pub static MENUS: &[Menu] = &[
     title: "&Sheet",
     items: &[
       item("&New sheet", Action::NewSheet),
+      item("&Rename sheet…", Action::RenameSheet),
+      item("&Delete sheet", Action::DeleteSheet),
+      sep(),
+      item("Move &left", Action::MoveSheetLeft),
+      item("Move r&ight", Action::MoveSheetRight),
+      sep(),
       item("Ne&xt sheet", Action::NextSheet),
       item("&Previous sheet", Action::PrevSheet),
     ],

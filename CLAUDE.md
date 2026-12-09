@@ -261,7 +261,8 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   with that underlined accelerator, `Esc`/`F10` close. See "Menu".
 - **Dialog** (status `FORMAT` / `RANGES`): the Format dialog and the range manager, see
   "Formatting".
-- **Prompt**: one-line input in the status line (file name for Save as / Open). `Enter` accepts,
+- **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
+  Rename). `Enter` accepts,
   `Esc` cancels.
 
 Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`, `dialog`; prompts use the
@@ -308,6 +309,7 @@ layer. Current actions:
 
 - Navigate: `toggle_bold`, `toggle_italic`, `toggle_underline`, `clear_format`, `format_dialog`, `range_manager`, `copy`, `cut`, `paste`,
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
+  `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
@@ -319,13 +321,14 @@ layer. Current actions:
   `cursor_line_start/end`, `delete_back`, `delete_forward`.
 
 Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f12` save as, `ctrl+o` open, `ctrl+z` /
-`ctrl+y` undo/redo, `shift+f11` new sheet, `ctrl+pageup/pagedown` switch sheet, arrows, `tab` /
+`ctrl+y` undo/redo, `shift+f11` new sheet, `ctrl+pageup/pagedown` switch sheet,
+`ctrl+shift+pageup/pagedown` move sheet, arrows, `tab` /
 `backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell,
 `shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+c/x/v` copy/cut/paste, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
 format, `f` Format dialog, `r` range manager, `v v` / `v c` / `v f` paste / content only /
 format only, `w` save, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
-sheet. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
+sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
 `backtab`/`up` previous, `left`/`right` change, `delete`/`backspace` inherit (or remove),
 `shift+up/down` move, `enter` OK, `esc` cancel.
@@ -522,7 +525,8 @@ Concept (2026-12-09), implemented.
 ### Menu
 
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Quit), **Edit** (Undo, Redo, Cut, Copy,
-  Paste, Paste content only, Paste format only, Edit cell, Clear contents, Go to first cell), **Sheet** (New sheet, Next sheet, Previous sheet),
+  Paste, Paste content only, Paste format only, Edit cell, Clear contents, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
+  Next sheet, Previous sheet),
   **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…), **Data** (Sort ascending, Sort
   descending). Data items are shown disabled until implemented.
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
@@ -559,11 +563,21 @@ Concept (2026-12-09), implemented.
 - A workbook contains one or more sheets, each with a unique name.
 - Sheet tabs are shown in the tab line below the table.
 - Actions: add, rename, delete, move, switch (`Ctrl+PageUp`/`Ctrl+PageDown` by default).
-  Implemented so far: add (`Shift+F11`, named `SheetN`, undoable) and switch.
+  All implemented and undoable, each as one step:
+  - add (`Shift+F11`, named `SheetN`);
+  - rename (`<leader> s r`, prompt in the status line). Names are unique case-insensitively;
+    formulas in all sheets that refer to the old name are rewritten (`'My Data'!A1`, quoted
+    when needed);
+  - delete (`<leader> s d`, no confirmation because it can be undone; the message names the
+    undo key). Undo restores content, formats, ranges and the sheet's id;
+  - move left/right (`ctrl+shift+pageup/pagedown`, `<leader> s H/L`), not past the ends;
+  - switch.
 - Each sheet remembers its own cursor and scroll position.
 - The last sheet cannot be deleted.
 - Formulas can reference other sheets (`Sheet2!A1`). Renaming a sheet updates references;
-  deleting a referenced sheet turns those references into `#REF!`.
+  deleting a referenced sheet turns those references into `#REF!` (rewritten in the formula
+  text, so a later sheet with the same name does not revive them). Formula text rewriting
+  lives in `formula/refs.rs` (`rewrite_references` and its users).
 
 ## Rules for the LLM
 

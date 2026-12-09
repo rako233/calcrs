@@ -10,7 +10,7 @@ use crate::config::Settings;
 use crate::dialog::{FormatDialog, Level, Outcome};
 use crate::file;
 use crate::format::{Format, NumberSettings, RangeFormat};
-use crate::formula::shift_references;
+use crate::formula::{remove_sheet_references, rename_sheet_references, shift_references};
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
@@ -41,6 +41,7 @@ pub enum Mode {
 pub enum PromptKind {
   SaveAs,
   Open,
+  RenameSheet,
 }
 
 impl PromptKind {
@@ -48,6 +49,7 @@ impl PromptKind {
     match self {
       PromptKind::SaveAs => "Save as: ",
       PromptKind::Open => "Open: ",
+      PromptKind::RenameSheet => "Rename sheet: ",
     }
   }
 }
@@ -712,6 +714,13 @@ impl App {
       Action::Undo => self.undo(),
       Action::Redo => self.redo(),
       Action::NewSheet => self.add_sheet(),
+      Action::RenameSheet => {
+        let name = self.book.sheets[self.active_sheet].name.clone();
+        self.start_prompt(PromptKind::RenameSheet, &name);
+      }
+      Action::DeleteSheet => self.delete_sheet(),
+      Action::MoveSheetLeft => self.move_sheet(-1),
+      Action::MoveSheetRight => self.move_sheet(1),
       Action::NextSheet => self.switch_sheet((self.active_sheet + 1) % self.book.sheets.len()),
       Action::PrevSheet => {
         let n = self.book.sheets.len();
@@ -783,12 +792,17 @@ impl App {
     if text.trim().is_empty() {
       return;
     }
+    if kind == PromptKind::RenameSheet {
+      self.rename_sheet(text.trim());
+      return;
+    }
     let path = expand_path(text.trim());
     match kind {
       PromptKind::SaveAs => {
         self.path = Some(path);
         self.save();
       }
+      PromptKind::RenameSheet => {}
       PromptKind::Open => match file::load(&path) {
         Ok(book) => {
           self.message = Some(format!("Opened {}", path.display()));
@@ -1076,6 +1090,104 @@ impl App {
     self.history.record(vec![op], self.location());
   }
 
+  /// Rewrite every formula of the workbook with `f` (formula source without `=`); returns the
+  /// ops of the changed cells, already applied.
+  fn rewrite_formulas(&mut self, f: impl Fn(&str) -> String) -> Vec<Op> {
+    let mut changes = Vec::new();
+    for (i, s) in self.book.sheets.iter().enumerate() {
+      let mut cells: Vec<_> = s
+        .cells
+        .iter()
+        .filter_map(|(a, c)| Some((*a, c.raw.strip_prefix('=')?)))
+        .filter_map(|(a, src)| {
+          let new = format!("={}", f(src));
+          (new[1..] != *src).then_some((a, new))
+        })
+        .collect();
+      cells.sort_by_key(|(a, _)| (a.row, a.col));
+      changes.extend(cells.into_iter().map(|(a, new)| (i, s.id, a, new)));
+    }
+    changes
+      .into_iter()
+      .map(|(i, id, addr, new)| {
+        let old = self.book.set_cell(i, addr, &new);
+        Op::SetCell {
+          sheet: id,
+          addr,
+          old,
+          new,
+        }
+      })
+      .collect()
+  }
+
+  /// Rename the active sheet and update all formulas that refer to it, as one undo step.
+  fn rename_sheet(&mut self, name: &str) {
+    let index = self.active_sheet;
+    let old = self.book.sheets[index].name.clone();
+    if name == old {
+      return;
+    }
+    if !self.book.sheet_name_free(name, Some(index)) {
+      self.message = Some(format!("A sheet named '{name}' already exists"));
+      return;
+    }
+    let loc = self.location();
+    self.book.rename_sheet(index, name);
+    let mut ops = vec![Op::RenameSheet {
+      id: loc.sheet,
+      old: old.clone(),
+      new: name.to_string(),
+    }];
+    ops.extend(self.rewrite_formulas(|src| rename_sheet_references(src, &old, name)));
+    self.history.record(ops, loc);
+  }
+
+  /// Delete the active sheet; references to it become `#REF!`. One undo step.
+  fn delete_sheet(&mut self) {
+    if self.book.sheets.len() <= 1 {
+      self.message = Some("The last sheet cannot be deleted".into());
+      return;
+    }
+    let loc = self.location();
+    let index = self.active_sheet;
+    let name = self.book.sheets[index].name.clone();
+    let mut ops = self.rewrite_formulas(|src| remove_sheet_references(src, &name));
+    let data = self.book.sheet_data(index);
+    self.book.remove_sheet(loc.sheet);
+    ops.push(Op::RemoveSheet {
+      id: loc.sheet,
+      index,
+      data,
+    });
+    self.history.record(ops, loc);
+    self.views.remove(&loc.sheet);
+    self.enter_sheet(index.min(self.book.sheets.len() - 1));
+    let undo = self.hint(Action::Undo).unwrap_or_else(|| "undo".into());
+    self.message = Some(format!("Deleted sheet '{name}' ({undo} restores it)"));
+  }
+
+  /// Move the active sheet `delta` positions (not past the ends).
+  fn move_sheet(&mut self, delta: isize) {
+    let from = self.active_sheet;
+    let to = from as isize + delta;
+    if to < 0 || to as usize >= self.book.sheets.len() {
+      return;
+    }
+    let to = to as usize;
+    let loc = self.location();
+    self.book.move_sheet(from, to);
+    self.active_sheet = to;
+    self.history.record(
+      vec![Op::MoveSheet {
+        id: loc.sheet,
+        from,
+        to,
+      }],
+      loc,
+    );
+  }
+
   /// Switch to sheet `index` (ignored if out of range), remembering the view per sheet.
   fn switch_sheet(&mut self, index: usize) {
     if index >= self.book.sheets.len() {
@@ -1085,6 +1197,11 @@ impl App {
     if let Some(s) = self.book.sheets.get(self.active_sheet) {
       self.views.insert(s.id, (self.cursor, self.scroll));
     }
+    self.enter_sheet(index);
+  }
+
+  /// Make sheet `index` active with its remembered view (without saving the current one).
+  fn enter_sheet(&mut self, index: usize) {
     self.active_sheet = index;
     self.anchor = None;
     let (cursor, scroll) = self
@@ -1378,6 +1495,76 @@ mod tests {
     assert_eq!(app.book.raw(0, addr("A3")), "b");
   }
 
+  fn rename_to(app: &mut App, name: &str) {
+    press(app, "ctrl+space s r");
+    assert_eq!(app.mode, Mode::Prompt(PromptKind::RenameSheet));
+    for _ in 0..20 {
+      press(app, "backspace");
+    }
+    type_str(app, name);
+  }
+
+  #[test]
+  fn rename_sheet_updates_references() {
+    let mut app = app();
+    press(&mut app, "shift+f11"); // Sheet2
+    type_str(&mut app, "42");
+    press(&mut app, "ctrl+pageup");
+    type_str(&mut app, "=Sheet2!A1+sheet2!A1");
+    press(&mut app, "ctrl+pagedown");
+    rename_to(&mut app, "My Data");
+    assert_eq!(app.book.sheets[1].name, "My Data");
+    assert_eq!(app.book.raw(0, addr("A1")), "='My Data'!A1+'My Data'!A1");
+    assert_eq!(app.book.value(0, addr("A1")).display(), "84");
+    rename_to(&mut app, "sheet1");
+    assert!(app.message.as_deref().unwrap().contains("already exists"));
+    assert_eq!(app.book.sheets[1].name, "My Data");
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[1].name, "Sheet2", "one undo step");
+    assert_eq!(app.book.raw(0, addr("A1")), "=Sheet2!A1+sheet2!A1");
+    assert_eq!(app.book.value(0, addr("A1")).display(), "84");
+  }
+
+  #[test]
+  fn delete_and_move_sheets() {
+    let mut app = app();
+    press(&mut app, "ctrl+space s d");
+    assert!(app.message.as_deref().unwrap().contains("last sheet"));
+    press(&mut app, "shift+f11");
+    type_str(&mut app, "7");
+    press(&mut app, "ctrl+space s b ctrl+pageup"); // "s b" is not bound; then go to Sheet1
+    type_str(&mut app, "=Sheet2!A1*2");
+    press(&mut app, "ctrl+pagedown ctrl+space s d");
+    assert_eq!(app.book.sheets.len(), 1);
+    assert_eq!(app.active_sheet, 0);
+    assert_eq!(app.book.raw(0, addr("A1")), "=#REF!*2");
+    assert_eq!(app.book.value(0, addr("A1")).display(), "#REF!");
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets.len(), 2);
+    assert_eq!(app.book.sheets[1].name, "Sheet2");
+    assert_eq!(app.active_sheet, 1, "undo returns to the restored sheet");
+    assert_eq!(app.book.raw(0, addr("A1")), "=Sheet2!A1*2");
+    assert_eq!(app.book.value(0, addr("A1")).display(), "14");
+    press(&mut app, "ctrl+y");
+    assert_eq!(app.book.sheets.len(), 1, "redo");
+    press(&mut app, "ctrl+z");
+
+    // Move: Sheet2 to the front and back.
+    press(&mut app, "ctrl+shift+pageup");
+    assert_eq!(app.book.sheets[0].name, "Sheet2");
+    assert_eq!(app.active_sheet, 0);
+    press(&mut app, "ctrl+shift+pageup");
+    assert_eq!(app.book.sheets[0].name, "Sheet2", "not past the start");
+    assert_eq!(
+      app.book.value(1, addr("A1")).display(),
+      "14",
+      "references by id/name"
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[1].name, "Sheet2");
+    assert_eq!(app.active_sheet, 1);
+  }
+
   #[test]
   fn range_manager() {
     let mut app = app();
@@ -1561,7 +1748,8 @@ mod tests {
       (app.mode, app.book.sheets.len(), app.active_sheet),
       (Mode::Navigate, 2, 1)
     );
-    press(&mut app, "f10 right right down enter");
+    press(&mut app, "f10 right right");
+    app.handle_key(Chord::parse("x").unwrap());
     assert_eq!(app.active_sheet, 0, "Sheet > Next sheet wraps");
 
     // Disabled items do nothing and keep the menu open.

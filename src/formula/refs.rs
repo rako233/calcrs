@@ -1,4 +1,5 @@
-//! Moving relative references when a formula is copied (see CLAUDE.md "Copy and paste").
+//! Rewriting references in formula source text: shifting on paste, renaming and deleting
+//! sheets (see CLAUDE.md "Copy and paste", "Multiple sheets").
 //!
 //! Works on the source text, so spacing, function name case and everything else the user typed
 //! stays as it is; only the references change.
@@ -6,10 +7,21 @@
 use super::parser::CellRef;
 use crate::address::{CellAddr, col_to_letters};
 
-/// Shift the relative parts of all cell references in a formula (source without `=`) by
-/// `dc` columns and `dr` rows. `$` parts stay. A reference that would leave the sheet becomes
-/// `#REF!` (a whole range if one of its ends leaves; a sheet prefix goes with it).
-pub fn shift_references(src: &str, dc: i64, dr: i64) -> String {
+/// A reference found in a formula: optional sheet prefix plus a cell or a range.
+pub struct RefSite {
+  /// Sheet name (unquoted), if the reference has a prefix.
+  pub sheet: Option<String>,
+  /// Original text of the prefix including `!` (empty without prefix).
+  pub prefix: String,
+  /// Original text of the cell or range.
+  pub refs: String,
+  pub first: CellRef,
+  pub second: Option<CellRef>,
+}
+
+/// Call `f` for every reference in a formula (source without `=`); `Some(text)` replaces the
+/// whole reference including its sheet prefix.
+pub fn rewrite_references(src: &str, mut f: impl FnMut(&RefSite) -> Option<String>) -> String {
   let chars: Vec<char> = src.chars().collect();
   let n = chars.len();
   let skip_ws = |mut j: usize| {
@@ -27,8 +39,8 @@ pub fn shift_references(src: &str, dc: i64, dr: i64) -> String {
   let text = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
 
   let mut out = String::with_capacity(src.len());
-  // Where the sheet prefix (`Sheet2!`, `'My Sheet'!`) of the next reference starts in `out`.
-  let mut prefix: Option<usize> = None;
+  // Sheet prefix (`Sheet2!`, `'My Sheet'!`) of the next reference: start in `out` and name.
+  let mut prefix: Option<(usize, String)> = None;
   let mut i = 0;
   while i < n {
     let c = chars[i];
@@ -51,9 +63,10 @@ pub fn shift_references(src: &str, dc: i64, dr: i64) -> String {
       out.push_str(&text(start, i));
       let j = skip_ws(i);
       if c == '\'' && chars.get(j) == Some(&'!') {
+        let inner = text(start + 1, i.saturating_sub(1).max(start + 1));
         out.push_str(&text(i, j + 1));
         i = j + 1;
-        prefix = Some(pos);
+        prefix = Some((pos, inner.replace("''", "'")));
       } else {
         prefix = None;
       }
@@ -89,7 +102,7 @@ pub fn shift_references(src: &str, dc: i64, dr: i64) -> String {
       match chars.get(j) {
         // Sheet name.
         Some('!') => {
-          prefix = Some(out.len());
+          prefix = Some((out.len(), ident));
           out.push_str(&text(start, j + 1));
           i = j + 1;
           continue;
@@ -117,17 +130,23 @@ pub fn shift_references(src: &str, dc: i64, dr: i64) -> String {
           i = end;
         }
       }
-      let a = shift_ref(&first, dc, dr);
-      let b = second.as_ref().map(|r| shift_ref(r, dc, dr));
-      match (a, b) {
-        (Some(a), None) => out.push_str(&a),
-        (Some(a), Some(Some(b))) => out.push_str(&format!("{a}:{b}")),
-        _ => {
-          out.truncate(prefix.unwrap_or(out.len()));
-          out.push_str("#REF!");
-        }
+      let (pos, sheet) = match prefix.take() {
+        Some((pos, name)) => (pos, Some(name)),
+        None => (out.len(), None),
+      };
+      let site = RefSite {
+        sheet,
+        prefix: out[pos..].to_string(),
+        refs: text(start, i),
+        first,
+        second,
+      };
+      if let Some(replacement) = f(&site) {
+        out.truncate(pos);
+        out.push_str(&replacement);
+      } else {
+        out.push_str(&site.refs);
       }
-      prefix = None;
       continue;
     }
     out.push(c);
@@ -137,6 +156,59 @@ pub fn shift_references(src: &str, dc: i64, dr: i64) -> String {
     i += 1;
   }
   out
+}
+
+/// Shift the relative parts of all cell references by `dc` columns and `dr` rows. `$` parts
+/// stay. A reference that would leave the sheet becomes `#REF!` (a whole range if one of its
+/// ends leaves; a sheet prefix goes with it).
+pub fn shift_references(src: &str, dc: i64, dr: i64) -> String {
+  rewrite_references(src, |s| {
+    let a = shift_ref(&s.first, dc, dr);
+    let b = s.second.as_ref().map(|r| shift_ref(r, dc, dr));
+    Some(match (a, b) {
+      (Some(a), None) => format!("{}{a}", s.prefix),
+      (Some(a), Some(Some(b))) => format!("{}{a}:{b}", s.prefix),
+      _ => "#REF!".to_string(),
+    })
+  })
+}
+
+/// Point references to sheet `old` (case-insensitive) to `new`.
+pub fn rename_sheet_references(src: &str, old: &str, new: &str) -> String {
+  rewrite_references(src, |s| {
+    let hit = s
+      .sheet
+      .as_deref()
+      .is_some_and(|n| n.eq_ignore_ascii_case(old));
+    hit.then(|| format!("{}!{}", quote_sheet_name(new), s.refs))
+  })
+}
+
+/// Replace references to sheet `name` (case-insensitive) with `#REF!`.
+pub fn remove_sheet_references(src: &str, name: &str) -> String {
+  rewrite_references(src, |s| {
+    let hit = s
+      .sheet
+      .as_deref()
+      .is_some_and(|n| n.eq_ignore_ascii_case(name));
+    hit.then(|| "#REF!".to_string())
+  })
+}
+
+/// A sheet name as written in formulas: bare if it is a plain identifier that cannot be read as
+/// something else, otherwise in single quotes (`'My Sheet'`, `'A1'`, `'It''s'`).
+pub fn quote_sheet_name(name: &str) -> String {
+  let mut chars = name.chars();
+  let plain = chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+    && name
+      .chars()
+      .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+    && CellRef::parse(name).is_none();
+  if plain {
+    name.to_string()
+  } else {
+    format!("'{}'", name.replace('\'', "''"))
+  }
 }
 
 /// Largest column/row index a shifted reference may have.
@@ -199,6 +271,27 @@ mod tests {
       "'My Sheet'!A2:A3"
     );
     assert_eq!(shift_references("'It''s'!B2", -1, -1), "'It''s'!A1");
+  }
+
+  #[test]
+  fn rename_and_remove_sheets() {
+    let f = "Sheet2!A1+sheet2!B1:B3+'Other'!A1+A1";
+    assert_eq!(
+      rename_sheet_references(f, "Sheet2", "My Data"),
+      "'My Data'!A1+'My Data'!B1:B3+'Other'!A1+A1"
+    );
+    assert_eq!(
+      rename_sheet_references("'My Data'!A1", "my data", "X"),
+      "X!A1"
+    );
+    assert_eq!(
+      remove_sheet_references(f, "SHEET2"),
+      "#REF!+#REF!+'Other'!A1+A1"
+    );
+    assert_eq!(quote_sheet_name("Data_2"), "Data_2");
+    assert_eq!(quote_sheet_name("A1"), "'A1'", "would be read as a cell");
+    assert_eq!(quote_sheet_name("It's"), "'It''s'");
+    assert_eq!(quote_sheet_name("2024"), "'2024'");
   }
 
   #[test]
