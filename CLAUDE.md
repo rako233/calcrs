@@ -328,20 +328,153 @@ sheet. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
   still shows the cursor cell's content. Selected cells use `cell_selected`, the cursor cell
   keeps `cell_cursor`; column and row headers of the whole range use `header_active`.
 
-### Cell formatting
+### Formatting
 
-- A cell's format (`CellFormat`: `bold`, `italic`, `underline`) is stored per sheet separately
-  from its content (`Sheet.formats`), like Excel: a cell can be formatted before it has content,
-  and clearing the content (`Delete`) keeps the format. Default formats are not stored.
-- Bold/italic/underline toggle on the selection (or the cursor cell); `clear_format` resets it.
-  Toggles follow the cursor cell like Excel: if it has the attribute, the whole selection loses
-  it, otherwise the whole selection gets it. Every change is an undoable `Op::SetFormat`; a
-  range change is one undo step.
-- Rendering: the format's attributes are added on top of the theme's `cell` style (and below
-  error/cursor highlighting).
+Concept agreed on 2026-12-09. Status: only cell-level bold/italic/underline exist so far (see
+"Implemented so far" at the end of this section); the rest is the plan.
+
+**Levels and precedence.** Formatting exists on three levels: **cell**, **range** and **sheet**.
+Every attribute is optional ("inherit"), and each attribute is resolved separately: the effective
+value comes from the first level that sets it, in the order
+
+    cell  ->  range  ->  sheet  ->  theme (`cell` element) / built-in default
+
+Example: the sheet sets the text color, a range sets bold, a cell inside that range sets only
+`decimals: 2` and `bold: false`. That cell gets the sheet's color, is not bold, and shows 2
+decimals.
+
+- Sheet format: one per sheet.
+- Range formats: an ordered list per sheet of (rectangle, format). Where ranges overlap, the one
+  added later wins (per attribute). Ranges are objects of their own: they are listed, edited,
+  reordered and removed in the range manager, not implicitly created by selecting.
+- Cell format: one per cell, stored separately from content (a formatted cell may be empty;
+  clearing content keeps the format), as implemented today.
+
+**Attributes** (`Format`, every field `Option`, `None` = inherit):
+
+| Attribute | Values |
+|---|---|
+| `fg`, `bg` | color: `default`, one of the 16 ANSI colors (`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white` and `bright_*`), or custom `#rrggbb` |
+| `bold`, `italic`, `underline`, `strikethrough` | `true` / `false` |
+| `align` | `general` (text left, numbers and booleans right; the current behaviour), `left`, `center`, `right` |
+| `decimals` | digits after the decimal separator, `0`..`15`; unset = general display (up to 10 decimals, trailing zeros removed) |
+| `thousands` | digit grouping on/off |
+
+- The 16 ANSI colors are drawn with the terminal's own palette, so they follow the terminal's
+  color scheme and work everywhere.
+- Custom `#rrggbb` is offered in the color chooser only when the terminal supports 24 bit color
+  (`COLORTERM`). A file with custom colors still opens anywhere; there they are shown with the
+  nearest 256 color (existing fallback).
+- `decimals`/`thousands` change only the display. The cell keeps its full value and formulas
+  calculate with it (like Excel). Display rounding is half away from zero. A number that does not
+  fit the column shows `###`.
+- Extension point: `decimals`/`thousands` are the first part of a number format; percent,
+  currency, scientific and date/time formats are added later as further options.
+
+**Applying formats.**
+
+- Quick commands (`ctrl+b`, `ctrl+u`, `<leader> b/i/u/x`, Format menu items) work on **cell
+  level**, on every cell of the selection, as today. A toggle sets an explicit value based on the
+  cursor cell's *effective* value, so it can also switch off bold that a cell inherits from a
+  range or the sheet.
+- **Format dialog** (Format > Format…, `<leader> f`) edits all attributes. "Apply to" chooses the
+  level: *Cells* (each selected cell), *Range* (adds a range format for the selection's rectangle),
+  *Sheet*. Every field has an "inherit" state. One OK is one undo step.
+- **Range manager** (Format > Ranges…): list of the sheet's range formats (rectangle + preview);
+  edit (opens the dialog), delete, move up/down (priority).
+- Clear formatting removes the cell-level formats of the selection only; range and sheet formats
+  are removed in the range manager and the dialog.
+- All changes are undoable: `Op::SetFormat` (cell), `Op::SetRangeFormats` (old/new list of a
+  sheet), `Op::SetSheetFormat`.
+
+**Format dialog** (modal popup, new mode `dialog` with its own keymap; `Tab`/`Shift+Tab` move
+between fields, arrows/space change a field, `Enter` OK, `Esc` cancel; field letters are
+accelerators):
+
+    ┌ Format ─────────────────────────────────────────────┐
+    │ Apply to:  (•) Cells   ( ) Range A1:C5   ( ) Sheet   │
+    │                                                      │
+    │ Text color:   [inherit] [default] ■ ■ ■ ■ ■ ■ ■ ■    │
+    │                                   ■ ■ ■ ■ ■ ■ ■ ■    │
+    │               Custom: [#______]  (24 bit only)       │
+    │ Background:   (same as text color)                   │
+    │                                                      │
+    │ Bold [inherit]  Italic [on]  Underline [off]  Strike │
+    │ Alignment:  (•) inherit ( ) general ( ) left ...     │
+    │ Decimals:   [inherit]  < 2 >    Thousands [inherit]  │
+    │                                                      │
+    │ Preview:  1,234.50                                   │
+    │                                  [ OK ]  [ Cancel ]  │
+    └──────────────────────────────────────────────────────┘
+
+**Rendering order** of a table cell: theme `cell` → effective format (sheet, ranges, cell) →
+`cell_error` → selection/cursor highlight. The highlight wins, so the cursor is always visible.
+Text is then number-formatted, aligned, and truncated or replaced by `###`.
+
+**File format** (stays `format_version: 1`, all additions optional):
+
+- Styles gain `fg`, `bg`, `strikethrough`, `align`, `decimals`, `thousands`. Only attributes that
+  are set are written; an explicit `false` is written too (`bold: false`), because it overrides
+  inherited values. Old files never contain `false` attributes, so their meaning is unchanged.
+- A sheet gets `style: <name>` (sheet format) and `ranges:` in priority order:
+  `ranges: [{ range: "A1:C10", style: header }]`.
+- Generated style names list the set attributes in a fixed order, e.g. `bold`,
+  `bold_fg-red_dec2_center`; hand-written files may use any name.
+
+**Later:** inserting/deleting rows and columns moves range rectangles like formula references.
+
+**Implemented so far** (first version, before this concept):
+
+- Cell level only, with `bold`, `italic`, `underline` as plain booleans (`CellFormat`), stored
+  in `Sheet.formats`; default formats are not stored.
+- Toggles follow the cursor cell like Excel and apply to the whole selection as one undo step
+  (`Op::SetFormat`). Clear formatting resets the selection.
+- Rendering adds the attributes on top of the theme's `cell` style, below error/cursor
+  highlighting.
 - Italic is `<leader> i` (no direct default: `Ctrl+I` is the same byte as `Tab` in most
   terminals, and `alt+` combos collide with window managers). `Ctrl+B` is free here: the user's
   tmux prefix is `Ctrl+A`, so default bindings and config examples must not use `Ctrl+A`.
+
+**Decisions** (2026-12-09):
+
+1. **Separators are a global setting** in `config.yaml`:
+   `number: { decimal_separator: ".", thousands_separator: "," }`. Decimal separator `.` or `,`;
+   thousands separator `,`, `.`, `' '`, `"'"` or `""` (none); both must differ. Invalid values are
+   reported at startup and the defaults are used. They apply to number display and to typing
+   numbers. Formulas and the file always use `.` as decimal point (and `,` between function
+   arguments), so files are the same on every machine:
+   - A typed literal number is stored in canonical form (`1.234,5` with `,` as decimal separator
+     is stored as `1234.5`). Thousands separators are accepted only in correct groups of three
+     (`1,234` ok, `1,5` stays text when `,` is the thousands separator). This is the one exception
+     to "content is stored exactly as typed".
+   - The edit line shows literal numbers with the configured decimal separator.
+2. **The 16 colors** come from the terminal's palette. A theme may optionally define them as
+   `palette: { red: "#cc241d", bright_red: "#fb4934", ... }`; on 24 bit terminals those values are
+   used for cell formats instead of the terminal palette.
+3. **Range formats are created only on purpose** (Format dialog "Apply to: Range"); quick commands
+   always work on cell level.
+4. **Paste in three variants:** content and format (normal paste), content only, format only.
+   See "Copy and paste".
+
+### Copy and paste
+
+Concept (2026-12-09), not implemented yet.
+
+- `ctrl+c` copy, `ctrl+x` cut, `ctrl+v` paste (content and format). Paste special:
+  `<leader> v c` content only, `<leader> v f` format only, `<leader> v v` both. Edit menu: Copy,
+  Cut, Paste, Paste content only, Paste format only.
+- The clipboard is internal and holds a rectangle of cells: raw content plus the **effective**
+  format of each cell (cell, range and sheet levels resolved, theme excluded), so what you see is
+  what you paste. Pasting a format writes it as cell-level format.
+- Paste target: the cursor (top-left of the selection) is the top-left corner of the pasted
+  block. A single copied cell pasted into a multi-cell selection fills the whole selection.
+- Formulas are adjusted on paste like Excel: relative parts of references move by the offset
+  between source and target, `$` parts stay. A reference moved outside the sheet becomes `#REF!`.
+- Cut + paste moves: content and format are pasted unchanged (formulas not shifted) and the
+  source is cleared. Updating other formulas that point to the moved cells comes later.
+- Content only: formats at the target stay. Format only: contents at the target stay.
+- A paste (including the clearing of a cut source) is one undo step.
+- Later: system clipboard (text as tab-separated values, e.g. via OSC 52).
 
 ### Menu
 
