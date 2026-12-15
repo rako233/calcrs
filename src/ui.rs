@@ -1821,12 +1821,15 @@ fn chart_hints(app: &App, item: usize) -> String {
     "shift",
   );
   format!(
-    "{which}{} x {} at {}  {moves} move  {sizes} size  {} edit  {} delete  {} next  {} done",
+    "{which}{} x {} at {}  {moves} move  {sizes} size  {} edit  {} delete  {} copy  {} duplicate  {} export  {} next  {} done",
     c.width,
     c.height,
     c.anchor,
     key(Action::ChartEdit),
     key(Action::ChartDelete),
+    key(Action::ChartCopy),
+    key(Action::ChartDuplicate),
+    key(Action::ChartExport),
     key(Action::ChartNext),
     key(Action::ChartDone),
   )

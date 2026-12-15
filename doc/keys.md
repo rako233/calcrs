@@ -66,6 +66,9 @@ key bindings and on the command line.
 | `<leader> p s` | select chart (chart mode) | `select_chart` |
 | `<leader> p e` | edit chart | `edit_chart` |
 | `<leader> p d` | delete chart at the cursor | `delete_chart` |
+| `<leader> p c` / `p v` | copy chart / paste chart at the cursor | `copy_chart` / `paste_chart` |
+| `<leader> p u` | duplicate chart | `duplicate_chart` |
+| `<leader> p p` | export chart as PNG | `export_chart` |
 | `Ctrl+S`, `<leader> w` | save | `save` |
 | `F12` | save as | `save_as` |
 | `Ctrl+O` | open | `open` |
@@ -89,6 +92,8 @@ A selected chart (see [Charts](charts.md)).
 | `Tab` / `Shift+Tab` | next / previous chart | `chart_next` / `chart_previous` |
 | `Enter` | edit (Chart dialog) | `chart_edit` |
 | `Delete` | delete | `chart_delete` |
+| `Ctrl+C` / `Ctrl+D` | copy / duplicate | `chart_copy` / `chart_duplicate` |
+| `Ctrl+E` | export as PNG | `chart_export` |
 | `Esc` | done | `chart_done` |
 
 ## Edit mode (also prompts)
@@ -122,7 +127,7 @@ Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column
 **Format**: Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
 rule…, Conditional formats…, Column wider, Column narrower, Fit column width
 **Data**: Sort ascending, Sort descending, Sort…, New chart…, Select chart, Edit chart…,
-Delete chart
+Delete chart, Copy chart, Paste chart, Duplicate chart, Export chart as PNG…
 
 ## Dialogs
 
