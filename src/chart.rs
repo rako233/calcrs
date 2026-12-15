@@ -61,6 +61,234 @@ impl ChartKind {
   }
 }
 
+/// Trendline of scatter charts: a least-squares fit per series, like Excel's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Trend {
+  #[default]
+  None,
+  /// y = a·x + b
+  Linear,
+  /// y = b·e^(a·x) (all y > 0)
+  Exponential,
+  /// y = a·ln(x) + b (all x > 0)
+  Logarithmic,
+  /// y = b·x^a (all x, y > 0)
+  Power,
+  /// y = a·x² + b·x + c
+  Polynomial,
+}
+
+impl Trend {
+  pub const ALL: [Trend; 6] = [
+    Trend::None,
+    Trend::Linear,
+    Trend::Exponential,
+    Trend::Logarithmic,
+    Trend::Power,
+    Trend::Polynomial,
+  ];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      Trend::None => "none",
+      Trend::Linear => "linear",
+      Trend::Exponential => "exponential",
+      Trend::Logarithmic => "logarithmic",
+      Trend::Power => "power",
+      Trend::Polynomial => "polynomial",
+    }
+  }
+
+  pub fn parse(s: &str) -> Option<Self> {
+    Self::ALL
+      .into_iter()
+      .find(|k| k.name().eq_ignore_ascii_case(s.trim()))
+  }
+}
+
+/// A fitted trendline: y = f(x) with coefficients `a`, `b`, `c` (see `Trend`) and R².
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fit {
+  pub trend: Trend,
+  pub a: f64,
+  pub b: f64,
+  pub c: f64,
+  pub r2: f64,
+}
+
+/// Least squares y = a·x + b; with R². `None` for fewer than 2 points or equal x.
+fn linear_fit(pts: &[(f64, f64)]) -> Option<(f64, f64, f64)> {
+  let n = pts.len() as f64;
+  if pts.len() < 2 {
+    return None;
+  }
+  let (mx, my) = (
+    pts.iter().map(|p| p.0).sum::<f64>() / n,
+    pts.iter().map(|p| p.1).sum::<f64>() / n,
+  );
+  let sxx: f64 = pts.iter().map(|p| (p.0 - mx).powi(2)).sum();
+  let sxy: f64 = pts.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
+  let syy: f64 = pts.iter().map(|p| (p.1 - my).powi(2)).sum();
+  if sxx == 0.0 {
+    return None;
+  }
+  let a = sxy / sxx;
+  let b = my - a * mx;
+  // All y equal: the line fits exactly.
+  let r2 = if syy == 0.0 {
+    1.0
+  } else {
+    sxy * sxy / (sxx * syy)
+  };
+  Some((a, b, r2))
+}
+
+impl Fit {
+  /// Fit points (x, y) like Excel: exponential, logarithmic and power fits are linear fits
+  /// of the logarithms (and their R² is that of the transformed fit, as in Excel). `None`
+  /// when the data does not allow the fit (too few points, logarithm of values <= 0).
+  pub fn new(trend: Trend, pts: &[(f64, f64)]) -> Option<Fit> {
+    let fit = |a, b, c, r2| Some(Fit { trend, a, b, c, r2 });
+    let ln = |v: f64| (v > 0.0).then(|| v.ln());
+    match trend {
+      Trend::None => None,
+      Trend::Linear => {
+        let (a, b, r2) = linear_fit(pts)?;
+        fit(a, b, 0.0, r2)
+      }
+      Trend::Exponential => {
+        let t: Option<Vec<_>> = pts.iter().map(|&(x, y)| Some((x, ln(y)?))).collect();
+        let (a, lb, r2) = linear_fit(&t?)?;
+        fit(a, lb.exp(), 0.0, r2)
+      }
+      Trend::Logarithmic => {
+        let t: Option<Vec<_>> = pts.iter().map(|&(x, y)| Some((ln(x)?, y))).collect();
+        let (a, b, r2) = linear_fit(&t?)?;
+        fit(a, b, 0.0, r2)
+      }
+      Trend::Power => {
+        let t: Option<Vec<_>> = pts.iter().map(|&(x, y)| Some((ln(x)?, ln(y)?))).collect();
+        let (a, lb, r2) = linear_fit(&t?)?;
+        fit(a, lb.exp(), 0.0, r2)
+      }
+      Trend::Polynomial => {
+        if pts.len() < 3 {
+          return None;
+        }
+        // Normal equations for c + b·x + a·x², centered on the mean x for accuracy.
+        let n = pts.len() as f64;
+        let mx = pts.iter().map(|p| p.0).sum::<f64>() / n;
+        let s = |k: i32| pts.iter().map(|p| (p.0 - mx).powi(k)).sum::<f64>();
+        let t = |k: i32| pts.iter().map(|p| (p.0 - mx).powi(k) * p.1).sum::<f64>();
+        let m = [[n, s(1), s(2)], [s(1), s(2), s(3)], [s(2), s(3), s(4)]];
+        let [c0, c1, c2] = solve3(m, [t(0), t(1), t(2)])?;
+        // Back from centered x: c2 (x-m)² + c1 (x-m) + c0.
+        let a = c2;
+        let b = c1 - 2.0 * c2 * mx;
+        let c = c2 * mx * mx - c1 * mx + c0;
+        let my = pts.iter().map(|p| p.1).sum::<f64>() / n;
+        let ss_tot: f64 = pts.iter().map(|p| (p.1 - my).powi(2)).sum();
+        let ss_res: f64 = pts
+          .iter()
+          .map(|p| (p.1 - (a * p.0 * p.0 + b * p.0 + c)).powi(2))
+          .sum();
+        let r2 = if ss_tot == 0.0 {
+          1.0
+        } else {
+          1.0 - ss_res / ss_tot
+        };
+        fit(a, b, c, r2)
+      }
+    }
+  }
+
+  /// The fitted y at x (`None` outside the domain, e.g. x <= 0 for log and power).
+  pub fn eval(&self, x: f64) -> Option<f64> {
+    let y = match self.trend {
+      Trend::None => return None,
+      Trend::Linear => self.a * x + self.b,
+      Trend::Exponential => self.b * (self.a * x).exp(),
+      Trend::Logarithmic if x > 0.0 => self.a * x.ln() + self.b,
+      Trend::Power if x > 0.0 => self.b * x.powf(self.a),
+      Trend::Logarithmic | Trend::Power => return None,
+      Trend::Polynomial => self.a * x * x + self.b * x + self.c,
+    };
+    y.is_finite().then_some(y)
+  }
+
+  /// The equation like Excel shows it, e.g. `y = 1.5x + 2`, `y = 2e^(0.3x)`.
+  pub fn equation(&self) -> String {
+    // Rounding residue (e.g. 1e-15 for an exact fit) counts as 0.
+    let scale = self.a.abs().max(self.b.abs()).max(self.c.abs()).max(1.0);
+    let clean = |v: f64| if v.abs() < scale * 1e-10 { 0.0 } else { v };
+    let (av, bv, cv) = (clean(self.a), clean(self.b), clean(self.c));
+    let (a, b, c) = (sig(av), sig(bv), sig(cv));
+    // "+ 2" or "- 2" for a following term; nothing for 0.
+    let term = |v: f64, s: String| {
+      if v == 0.0 {
+        String::new()
+      } else if v < 0.0 {
+        format!(" - {}", s.trim_start_matches('-'))
+      } else {
+        format!(" + {s}")
+      }
+    };
+    match self.trend {
+      Trend::None => String::new(),
+      Trend::Linear => format!("y = {a}x{}", term(bv, b)),
+      Trend::Exponential => format!("y = {b}e^({a}x)"),
+      Trend::Logarithmic => format!("y = {a} ln(x){}", term(bv, b)),
+      Trend::Power => format!("y = {b}x^{a}"),
+      Trend::Polynomial => format!("y = {a}x²{}{}", term(bv, format!("{b}x")), term(cv, c)),
+    }
+  }
+}
+
+/// A number with 4 significant digits, without trailing zeros (exponent form outside
+/// 1e-4..1e6).
+fn sig(v: f64) -> String {
+  if v == 0.0 || !v.is_finite() {
+    return "0".into();
+  }
+  let mag = v.abs().log10().floor() as i32;
+  if !(-4..6).contains(&mag) {
+    return format!("{v:.3e}");
+  }
+  let decimals = (3 - mag).max(0) as usize;
+  let s = format!("{v:.decimals$}");
+  if s.contains('.') {
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+  } else {
+    s
+  }
+}
+
+/// Solve a 3x3 linear system (Gaussian elimination with partial pivoting).
+fn solve3(mut m: [[f64; 3]; 3], mut v: [f64; 3]) -> Option<[f64; 3]> {
+  for col in 0..3 {
+    let p = (col..3).max_by(|&i, &j| m[i][col].abs().total_cmp(&m[j][col].abs()))?;
+    if m[p][col].abs() < 1e-12 {
+      return None;
+    }
+    m.swap(col, p);
+    v.swap(col, p);
+    let pivot = m[col];
+    for r in col + 1..3 {
+      let f = m[r][col] / pivot[col];
+      for (x, p) in m[r].iter_mut().zip(pivot).skip(col) {
+        *x -= f * p;
+      }
+      v[r] -= f * v[col];
+    }
+  }
+  let mut x = [0.0; 3];
+  for r in (0..3).rev() {
+    let s: f64 = (r + 1..3).map(|k| m[r][k] * x[k]).sum();
+    x[r] = (v[r] - s) / m[r][r];
+  }
+  Some(x)
+}
+
 /// How one series of a combo chart is drawn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct SeriesStyle {
@@ -252,6 +480,9 @@ pub struct Chart {
   pub stacking: Stacking,
   /// Line charts: a dot at every data point.
   pub markers: bool,
+  /// Scatter charts: trendline per series, and whether the legend shows its equation.
+  pub trend: Trend,
+  pub trend_equation: bool,
   /// Manual axis bounds.
   pub scale: Scale,
   /// Top-left cell the chart covers.
@@ -280,6 +511,8 @@ impl Chart {
       legend: true,
       stacking: Stacking::None,
       markers: false,
+      trend: Trend::None,
+      trend_equation: false,
       scale: Scale::default(),
       anchor: CellAddr::new(hi.col + 2, lo.row),
       width: DEFAULT_WIDTH,
@@ -406,6 +639,8 @@ impl Chart {
       legend: self.legend,
       stacking: self.stacking,
       markers: self.markers,
+      trend: self.trend,
+      trend_equation: self.trend_equation,
       scale: self.scale,
       data,
       px_w,
@@ -513,6 +748,8 @@ pub struct RenderJob {
   pub legend: bool,
   pub stacking: Stacking,
   pub markers: bool,
+  pub trend: Trend,
+  pub trend_equation: bool,
   pub scale: Scale,
   pub data: ChartData,
   pub px_w: u32,
@@ -614,6 +851,8 @@ enum Sample {
   Block,
   /// A dot of that diameter.
   Dot(f64),
+  /// A dashed line (trendline).
+  Dashed,
 }
 
 /// Legend content and where it goes: a corner of the plot area (x0, y0, x1, y1).
@@ -722,6 +961,51 @@ fn stroke(buf: &mut [u8], w: u32, h: u32, s: &Stroke) {
       buf[o + k] = (old + (v as f32 - old) * c).round() as u8;
     }
   }
+}
+
+/// Dash and gap lengths for a line width (like matplotlib's dashed style).
+fn dash_lengths(width: f64) -> (f64, f64) {
+  (width * 3.7, width * 1.6)
+}
+
+/// Split a polyline into dashes of length `on` with gaps `off`, measured along the line.
+fn dashes(pts: &[(f64, f64)], on: f64, off: f64) -> Vec<Vec<(f64, f64)>> {
+  let mut out: Vec<Vec<(f64, f64)>> = Vec::new();
+  let mut cur: Vec<(f64, f64)> = Vec::new();
+  // Position within the current dash/gap period, and whether we are in a dash.
+  let mut left = on;
+  let mut drawing = true;
+  for w in pts.windows(2) {
+    let (mut a, b) = (w[0], w[1]);
+    let mut len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+    if drawing && cur.is_empty() {
+      cur.push(a);
+    }
+    while len > left {
+      let t = left / len;
+      let p = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+      if drawing {
+        cur.push(p);
+        out.push(std::mem::take(&mut cur));
+      } else {
+        cur.push(p);
+      }
+      len -= left;
+      a = p;
+      drawing = !drawing;
+      left = if drawing { on } else { off };
+    }
+    left -= len;
+    if drawing {
+      cur.push(b);
+    } else {
+      cur.clear();
+    }
+  }
+  if drawing && cur.len() > 1 {
+    out.push(cur);
+  }
+  out
 }
 
 /// Fill a pie with antialiased edges (4 x 4 samples per pixel).
@@ -868,6 +1152,18 @@ where
         color: *color,
         clip: no_clip,
       }),
+      Sample::Dashed => {
+        let line = [(sx as f64, cy as f64), ((sx + sample_w) as f64, cy as f64)];
+        let (on, off) = dash_lengths(lg.line_width);
+        for pts in dashes(&line, on, off) {
+          strokes.push(Stroke {
+            pts,
+            width: lg.line_width,
+            color: *color,
+            clip: no_clip,
+          });
+        }
+      }
     }
     let style = font.pos(plotters::style::text_anchor::Pos::new(
       HPos::Left,
@@ -1307,6 +1603,45 @@ where
           }
         }
         entries.push((name, Sample::Dot(dot_d), tc));
+        // Trendline: the fit sampled across the x axis, dashed.
+        let pts: Vec<(f64, f64)> = d
+          .xs
+          .iter()
+          .zip(&s.values)
+          .filter_map(|(x, v)| Some(((*x)?, (*v)?)))
+          .collect();
+        if let Some(fit) = Fit::new(job.trend, &pts) {
+          const STEPS: usize = 200;
+          let curve: Vec<(f64, f64)> = (0..=STEPS)
+            .filter_map(|k| {
+              let x = clo + (chi - clo) * k as f64 / STEPS as f64;
+              let y = fit.eval(x)?;
+              // Far outside the plot: cut (clipping does the rest).
+              let span = vhi - vlo;
+              (y > vlo - 10.0 * span && y < vhi + 10.0 * span).then_some((x, y))
+            })
+            .collect();
+          for &(x, y) in curve.iter().step_by(10) {
+            occupied.push(norm(x, y));
+          }
+          let px: Vec<(f64, f64)> = curve.iter().map(|&(x, y)| to_px(x, y)).collect();
+          let (on, off) = dash_lengths(data_w);
+          for pts in dashes(&px, on, off) {
+            overlay.strokes.push(Stroke {
+              pts,
+              width: data_w,
+              color: tc,
+              clip,
+            });
+          }
+          // Named like Excel's "Linear (Sales)"; optionally with equation and R².
+          let kind = job.trend.name();
+          let mut label = format!("{}{} ({})", kind[..1].to_uppercase(), &kind[1..], s.name);
+          if job.trend_equation {
+            label = format!("{label}: {}, R² = {:.4}", fit.equation(), fit.r2);
+          }
+          entries.push((label, Sample::Dashed, tc));
+        }
       }
       ChartKind::Column | ChartKind::Bar => {
         let w = 0.8 / k;
@@ -1373,7 +1708,9 @@ where
     }
   }
   frame(&*chart, axis)?;
-  if job.legend {
+  // Equations are shown in the legend, so they bring it along.
+  let equations = kind == ChartKind::Scatter && job.trend != Trend::None && job.trend_equation;
+  if job.legend || equations {
     overlay.legend = Some(LegendSpec {
       entries,
       corner: legend_corner(occupied.into_iter()),
@@ -1709,6 +2046,85 @@ mod tests {
     assert!((bent - flat - joint).abs() < 0.5, "{bent} vs {flat}");
   }
 
+  #[test]
+  fn trendline_fits() {
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-9 * (1.0 + b.abs());
+    // Exact data: coefficients come back and R² is 1.
+    let line: Vec<_> = (1..=5).map(|x| (x as f64, 2.0 * x as f64 + 1.0)).collect();
+    let f = Fit::new(Trend::Linear, &line).unwrap();
+    assert!(
+      close(f.a, 2.0) && close(f.b, 1.0) && close(f.r2, 1.0),
+      "{f:?}"
+    );
+    assert_eq!(f.equation(), "y = 2x + 1");
+    let through_zero: Vec<_> = (1..=5).map(|x| (x as f64, 1.5 * x as f64)).collect();
+    assert_eq!(
+      Fit::new(Trend::Linear, &through_zero).unwrap().equation(),
+      "y = 1.5x"
+    );
+    let exp: Vec<_> = (0..5)
+      .map(|x| (x as f64, 3.0 * (0.5 * x as f64).exp()))
+      .collect();
+    let f = Fit::new(Trend::Exponential, &exp).unwrap();
+    assert!(close(f.a, 0.5) && close(f.b, 3.0), "{f:?}");
+    assert_eq!(f.equation(), "y = 3e^(0.5x)");
+    let log: Vec<_> = (1..6)
+      .map(|x| (x as f64, 2.0 * (x as f64).ln() - 1.0))
+      .collect();
+    let f = Fit::new(Trend::Logarithmic, &log).unwrap();
+    assert!(close(f.a, 2.0) && close(f.b, -1.0), "{f:?}");
+    assert_eq!(f.equation(), "y = 2 ln(x) - 1");
+    let pow: Vec<_> = (1..6)
+      .map(|x| (x as f64, 4.0 * (x as f64).powf(1.5)))
+      .collect();
+    let f = Fit::new(Trend::Power, &pow).unwrap();
+    assert!(close(f.a, 1.5) && close(f.b, 4.0), "{f:?}");
+    let poly: Vec<_> = (0..6)
+      .map(|x| {
+        let x = x as f64 + 100.0;
+        (x, 0.5 * x * x - 3.0 * x + 2.0)
+      })
+      .collect();
+    let f = Fit::new(Trend::Polynomial, &poly).unwrap();
+    assert!(
+      (f.a - 0.5).abs() < 1e-6 && (f.b + 3.0).abs() < 1e-4,
+      "{f:?}"
+    );
+    assert!(close(f.eval(103.0).unwrap(), poly[3].1));
+    // Noisy data: R² like Excel's RSQ (x 1..5, y 2,4,5,4,5 -> 0.6).
+    let noisy = [(1.0, 2.0), (2.0, 4.0), (3.0, 5.0), (4.0, 4.0), (5.0, 5.0)];
+    let f = Fit::new(Trend::Linear, &noisy).unwrap();
+    assert!(
+      close(f.r2, 0.6) && close(f.a, 0.6) && close(f.b, 2.2),
+      "{f:?}"
+    );
+    // Not possible: logarithms of values <= 0, too few points, equal x.
+    assert!(Fit::new(Trend::Exponential, &[(1.0, 1.0), (2.0, -1.0)]).is_none());
+    assert!(Fit::new(Trend::Logarithmic, &[(0.0, 1.0), (2.0, 1.0)]).is_none());
+    assert!(Fit::new(Trend::Polynomial, &line[..2]).is_none());
+    assert!(Fit::new(Trend::Linear, &[(1.0, 1.0), (1.0, 2.0)]).is_none());
+    assert!(Fit::new(Trend::None, &line).is_none());
+    // Logarithmic and power fits have no value for x <= 0.
+    assert_eq!(Fit::new(Trend::Power, &pow).unwrap().eval(-1.0), None);
+    assert_eq!(sig(1234.5678), "1235");
+    assert_eq!(sig(0.012345), "0.01235");
+    assert_eq!(sig(-2.5), "-2.5");
+    assert_eq!(sig(1.5e7), "1.500e7");
+  }
+
+  #[test]
+  fn dashes_follow_the_line() {
+    // 0..20 along x, dashes of 4 with gaps of 2: 0-4, 6-10, 12-16, 18-20.
+    let d = dashes(&[(0.0, 0.0), (7.0, 0.0), (20.0, 0.0)], 4.0, 2.0);
+    let spans: Vec<(f64, f64)> = d.iter().map(|p| (p[0].0, p[p.len() - 1].0)).collect();
+    assert_eq!(spans, [(0.0, 4.0), (6.0, 10.0), (12.0, 16.0), (18.0, 20.0)]);
+    assert_eq!(
+      d[1],
+      [(6.0, 0.0), (7.0, 0.0), (10.0, 0.0)],
+      "keeps the corner"
+    );
+  }
+
   fn segment_data(values: &[&[Option<f64>]]) -> ChartData {
     let n = values[0].len();
     ChartData {
@@ -1836,5 +2252,15 @@ mod tests {
       3
     ];
     render("combo-right-only", &c, data);
+    // Scatter with trendlines (with equations, and a power fit).
+    c.kind = ChartKind::Scatter;
+    c.combo.clear();
+    c.y2_title.clear();
+    c.trend = Trend::Linear;
+    c.trend_equation = true;
+    render("scatter-trend", &c, sample());
+    c.trend = Trend::Polynomial;
+    c.trend_equation = false;
+    render("scatter-poly", &c, sample());
   }
 }

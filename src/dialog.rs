@@ -2,7 +2,7 @@
 //! (cells, a range or the sheet); the app loads the level's format and applies the result.
 
 use crate::address::CellAddr;
-use crate::chart::{Chart, ChartKind, SeriesStyle, Stacking};
+use crate::chart::{Chart, ChartKind, SeriesStyle, Stacking, Trend};
 use crate::conditional::{CondFormat, RuleKind};
 use crate::config::{Config, check_config};
 use crate::date::DateStyle;
@@ -450,14 +450,16 @@ impl ChartDialog {
   pub const LEGEND: usize = 9;
   pub const STACKING: usize = 10;
   pub const MARKERS: usize = 11;
-  pub const VALUE_MIN: usize = 12;
-  pub const VALUE_MAX: usize = 13;
-  pub const VALUE2_MIN: usize = 14;
-  pub const VALUE2_MAX: usize = 15;
-  pub const X_MIN: usize = 16;
-  pub const X_MAX: usize = 17;
+  pub const TREND: usize = 12;
+  pub const TREND_EQUATION: usize = 13;
+  pub const VALUE_MIN: usize = 14;
+  pub const VALUE_MAX: usize = 15;
+  pub const VALUE2_MIN: usize = 16;
+  pub const VALUE2_MAX: usize = 17;
+  pub const X_MIN: usize = 18;
+  pub const X_MAX: usize = 19;
   /// Combo charts: one field per series from here on.
-  pub const SERIES0: usize = 18;
+  pub const SERIES0: usize = 20;
 
   pub fn new(chart: Chart, index: Option<usize>) -> Self {
     let range = format!("{}:{}", chart.lo, chart.hi);
@@ -514,7 +516,8 @@ impl ChartDialog {
       }
       Self::STACKING => kind.stacks(),
       Self::MARKERS => matches!(kind, ChartKind::Line | ChartKind::Combo),
-      Self::X_MIN | Self::X_MAX => kind == ChartKind::Scatter,
+      Self::X_MIN | Self::X_MAX | Self::TREND => kind == ChartKind::Scatter,
+      Self::TREND_EQUATION => kind == ChartKind::Scatter && self.chart.trend != Trend::None,
       Self::Y2_TITLE | Self::VALUE2_MIN | Self::VALUE2_MAX => kind == ChartKind::Combo,
       f if f >= Self::SERIES0 => f < self.fields(),
       _ => true,
@@ -542,6 +545,8 @@ impl ChartDialog {
       Self::LEGEND => c.legend = !c.legend,
       Self::STACKING => c.stacking = cycle(&Stacking::ALL, c.stacking, step),
       Self::MARKERS => c.markers = !c.markers,
+      Self::TREND => c.trend = cycle(&Trend::ALL, c.trend, step),
+      Self::TREND_EQUATION => c.trend_equation = !c.trend_equation,
       f if f >= Self::SERIES0 => {
         if let Some(st) = c.combo.get_mut(f - Self::SERIES0) {
           *st = cycle(&SeriesStyle::ALL, *st, step);
@@ -647,6 +652,12 @@ impl ChartDialog {
         Stacking::None
       },
       markers: c.markers && self.shows(Self::MARKERS),
+      trend: if self.shows(Self::TREND) {
+        c.trend
+      } else {
+        Trend::None
+      },
+      trend_equation: c.trend_equation && self.shows(Self::TREND_EQUATION),
       combo: if combo { c.combo.clone() } else { Vec::new() },
       scale,
       ..c.clone()
@@ -1017,6 +1028,19 @@ mod tests {
     d.move_field(1);
     d.change(1);
     assert_eq!(d.chart.stacking, Stacking::Percent, "cycles from stacked");
+    // Scatter: trendline, and its equation switch only with a trendline.
+    d.chart.kind = ChartKind::Scatter;
+    assert!(d.shows(ChartDialog::TREND) && !d.shows(ChartDialog::TREND_EQUATION));
+    d.field = ChartDialog::TREND;
+    d.change(1);
+    assert_eq!(d.chart.trend, Trend::Linear);
+    assert!(d.shows(ChartDialog::TREND_EQUATION));
+    d.chart.trend_equation = true;
+    let r = d.result().unwrap();
+    assert!(r.trend == Trend::Linear && r.trend_equation);
+    d.chart.kind = ChartKind::Line;
+    let r = d.result().unwrap();
+    assert!(r.trend == Trend::None && !r.trend_equation, "scatter only");
     // Existing bounds show in the fields.
     let mut c = d.chart.clone();
     c.scale.value_max = Some(2.5);

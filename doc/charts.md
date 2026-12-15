@@ -49,7 +49,28 @@ The dialog shows only the fields that fit the type:
   (on top of each other; negative bars stack downwards), `100%` (shares of each category's
   total, the axis runs to 100%).
 - **Markers** (`line`, and the lines of `combo`): a dot at every data point.
+- **Trendline** (`scatter`): see below.
 - **Value min / max**, **X min / max**: see below.
+
+### Trendlines
+
+Scatter charts can show a **trendline** for every series: a least-squares fit, drawn dashed
+in the series' color across the whole x axis. The types are those of Excel:
+
+| Trendline | Equation | Needs |
+|---|---|---|
+| `linear` | y = a·x + b | |
+| `exponential` | y = b·e^(a·x) | all values > 0 |
+| `logarithmic` | y = a·ln(x) + b | all x > 0 |
+| `power` | y = b·x^a | all x and values > 0 |
+| `polynomial` | y = a·x² + b·x + c | at least 3 points |
+
+The legend names them like Excel, e.g. `Linear (Sales)`. **Equation, R²** adds the equation
+and R² there (`Linear (Sales): y = 1.5x + 2, R² = 0.9871`); it shows the legend even when the
+legend is switched off. The results match Excel's: exponential and power trendlines are
+fitted to the logarithms, and their R² is that of this fit. A series whose data does not
+allow the fit (e.g. a value <= 0 for an exponential trendline, or fewer than two points)
+gets no trendline.
 
 ### Combo charts
 
@@ -154,6 +175,8 @@ sheets:
         y_title: Amount
         stacking: stacked    # column, bar, area: stacked or percent (default: side by side)
         markers: true        # line charts
+        trendline: linear    # scatter: linear, exponential, logarithmic, power, polynomial
+        trend_equation: true # scatter: equation and R² in the legend
         series:              # combo charts: type and axis per series, in order
           - { type: column, axis: left }
           - { type: line, axis: right }

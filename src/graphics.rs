@@ -551,6 +551,8 @@ mod tests {
       legend: false,
       stacking: Default::default(),
       markers: false,
+      trend: Default::default(),
+      trend_equation: false,
       scale: Default::default(),
       data: crate::chart::ChartData {
         categories: vec![],
