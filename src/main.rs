@@ -72,6 +72,13 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> anyhow::Result
     app.graphics.end_frame();
     write_out(&app.graphics.take_output())?;
     terminal.draw(|f| ui::draw(f, app))?;
+    // Sixel/iTerm2 images stay on the screen until painted over: when charts moved, clear
+    // the screen and draw again.
+    if app.graphics.placements_changed() {
+      terminal.clear()?;
+      terminal.draw(|f| ui::draw(f, app))?;
+      app.graphics.placements_changed();
+    }
     // While a key sequence is unfinished, wait only until it times out.
     if let Some(timeout) = app.timeout()
       && !event::poll(timeout)?

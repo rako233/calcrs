@@ -6,9 +6,12 @@ style, drawn as images with the **Kitty graphics protocol**.
 
 ## Terminal support
 
-Charts need a terminal with the Kitty graphics protocol and its Unicode placeholders, e.g.
-kitty or Ghostty. calcrs asks the terminal at startup. In other terminals, a chart shows as
-a box with "Not working in this terminal"; everything else works as usual.
+Charts need a terminal with graphics: the Kitty graphics protocol (kitty, Ghostty; best:
+charts clip at the table edges and the cell under the cursor shows through), or Sixel or the
+iTerm2 protocol (e.g. WezTerm, foot, iTerm2; the visible part of a chart is painted as an
+image, and charts are hidden while a menu or dialog is open). calcrs asks the terminal at
+startup. In other terminals, a chart shows as a box with "Not working in this terminal";
+everything else works as usual.
 
 **tmux** passes the images through when passthrough is on. calcrs switches it on for its own
 pane when it detects tmux; to switch it on everywhere, add this to `tmux.conf`:
@@ -51,7 +54,6 @@ The dialog shows only the fields that fit the type:
 
 - **X axis title / Y axis title**: the titles of the horizontal and the vertical axis (as on
   screen, so for `bar` charts the value axis is X).
-- **Legend**: on or off (not for pies, which name their slices).
 - **Gridlines**: `none`, `value axis` (lines across the chart at the value ticks:
   horizontal, vertical for `bar` charts) or `both axes`; faint lines under the data.
 - **Data labels**: the values written at the bars (above, or inside stacked segments; 100%
@@ -68,6 +70,18 @@ The dialog shows only the fields that fit the type:
   total, the axis runs to 100%).
 - **Markers** (`line`, `radar`, and the lines of `combo`): a dot at every data point.
 - **Trendline** (`scatter`): see below.
+- **Step lines** (`line`, and the lines of `combo`): each value holds until the next point
+  (stairs instead of slopes).
+- **Error bars** (`line`, `column`, `bar`, `scatter`, `bubble`, `combo`; not stacked):
+  `fixed` (± the amount, default 1), `percent` (± that percent of each value, default 5),
+  `stddev` (± that many standard deviations of the series, default 1), `stderr` (± the
+  standard error). The axis scale includes them.
+- **Legend**: `no`, `auto` (the corner with the least data), a corner (`upper right`, …),
+  or outside the plot (`right`, `bottom`; the plot gets smaller for it).
+- **Series colors**: below the other fields, one row per series: `auto` (matplotlib's color
+  cycle) or one of `blue`, `orange`, `green`, `red`, `purple`, `brown`, `pink`, `gray`,
+  `olive`, `cyan`. (Pies and doughnuts color their categories, waterfalls their kind of
+  bar.)
 - **Value min / max**, **X min / max**: see below.
 
 ### Histograms
@@ -93,8 +107,9 @@ in the series' color across the whole x axis. The types are those of common spre
 | `logarithmic` | y = a·ln(x) + b | all x > 0 |
 | `power` | y = b·x^a | all x and values > 0 |
 | `polynomial` | y = a·x² + b·x + c | at least 3 points |
+| `moving_average` | the average of the last *period* points (field **Period**, default 2), in data order | at least *period* points |
 
-The legend names them like common spreadsheets, e.g. `Linear (Sales)`. **Equation, R²** adds the equation
+The legend names them like common spreadsheets, e.g. `Linear (Sales)`, `3 per. Mov. Avg. (Sales)`. **Equation, R²** adds the equation
 and R² there (`Linear (Sales): y = 1.5x + 2, R² = 0.9871`); it shows the legend even when the
 legend is switched off. The results match common spreadsheets: exponential and power trendlines are
 fitted to the logarithms, and their R² is that of this fit. A series whose data does not
@@ -202,7 +217,13 @@ again; `export_chart! file` overwrites directly.
 
 - Inserting or deleting rows and columns moves the data range and the anchor like a range
   format. A chart whose data is deleted completely is removed.
-- Sorting, cut and paste do not move charts. A chart only shows data from its own sheet.
+- Sorting reorders the cells of the range, so the chart shows the new order.
+- Cut and paste of cells that contain a chart's whole data range moves the range along
+  (also to another sheet), like a formula reference.
+- The data can be on another sheet: type `Data!A1:C13` (or `'My Data'!A1:C13`) as the data
+  range. Renaming that sheet updates it, inserting or deleting rows and columns there moves
+  it, and deleting the sheet leaves the chart without data (`#REF!A1:C13`); undo restores
+  it.
 
 ## Colors
 
@@ -223,7 +244,7 @@ sheets:
     charts:
       - type: line           # line, column, bar, area, scatter, bubble, histogram, box,
                              # waterfall, pie, doughnut, radar, combo
-        data: A1:C13
+        data: A1:C13         # or Data!A1:C13 for another sheet
         anchor: E2           # top-left cell
         size: 60x18          # screen columns x rows (10..290 x 4..290)
         header: true         # names in the first row
@@ -243,6 +264,12 @@ sheets:
         x_log: true          # scatter: logarithmic x axis
         lines: true          # scatter: lines through the points
         bin_width: 5         # histogram (default automatic)
+        steps: true          # line charts: step lines
+        error_bars: percent  # fixed, percent, stddev, stderr
+        error_amount: 10     # (default 1, percent 5)
+        period: 3            # moving average trendline (default 2)
+        legend_position: right  # upper_right, upper_left, lower_right, lower_left, right, bottom
+        colors: [auto, red]  # per series: auto or a color name
         series:              # combo charts: type and axis per series, in order
           - { type: column, axis: left }
           - { type: line, axis: right }

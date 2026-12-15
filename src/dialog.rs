@@ -2,7 +2,9 @@
 //! (cells, a range or the sheet); the app loads the level's format and applies the result.
 
 use crate::address::CellAddr;
-use crate::chart::{Chart, ChartKind, Grid, SeriesStyle, Stacking, Trend};
+use crate::chart::{
+  COLOR_NAMES, Chart, ChartKind, ErrorBars, Grid, LegendPos, SeriesStyle, Stacking, Trend,
+};
 use crate::conditional::{CondFormat, RuleKind};
 use crate::config::{Config, check_config};
 use crate::date::DateStyle;
@@ -424,7 +426,7 @@ impl RuleDialog {
 pub struct ChartDialog {
   /// The chart being edited (anchor and size are kept; other fields come from the dialog).
   pub chart: Chart,
-  /// Text of the data range field.
+  /// Text of the data range field (`A1:C13`, `Data!A1:C13`).
   pub range: String,
   /// Range text the layout fields were last guessed for.
   pub guessed_for: String,
@@ -433,10 +435,13 @@ pub struct ChartDialog {
   pub index: Option<usize>,
   /// Text of the axis bound fields (value, right axis and x min/max); empty = automatic.
   pub bounds: [String; 6],
-  /// Names of the chart's series (set by the app from the data), for the combo fields.
+  /// Names of the chart's series (set by the app from the data), for the series rows.
   pub series_names: Vec<String>,
   /// Text of the bin width field (histograms); empty = automatic.
   pub bin_text: String,
+  /// Text of the moving average period and the error bar amount (empty = default).
+  pub period_text: String,
+  pub error_text: String,
 }
 
 impl ChartDialog {
@@ -454,23 +459,27 @@ impl ChartDialog {
   pub const DATA_LABELS: usize = 11;
   pub const STACKING: usize = 12;
   pub const MARKERS: usize = 13;
-  pub const LINES: usize = 14;
-  pub const TREND: usize = 15;
-  pub const TREND_EQUATION: usize = 16;
-  pub const LOG: usize = 17;
-  pub const X_LOG: usize = 18;
-  pub const BIN_WIDTH: usize = 19;
-  pub const VALUE_MIN: usize = 20;
-  pub const VALUE_MAX: usize = 21;
-  pub const VALUE2_MIN: usize = 22;
-  pub const VALUE2_MAX: usize = 23;
-  pub const X_MIN: usize = 24;
-  pub const X_MAX: usize = 25;
-  /// Combo charts: one field per series from here on.
-  pub const SERIES0: usize = 26;
+  pub const STEPS: usize = 14;
+  pub const LINES: usize = 15;
+  pub const TREND: usize = 16;
+  pub const TREND_EQUATION: usize = 17;
+  pub const PERIOD: usize = 18;
+  pub const ERRORS: usize = 19;
+  pub const ERROR_AMOUNT: usize = 20;
+  pub const LOG: usize = 21;
+  pub const X_LOG: usize = 22;
+  pub const BIN_WIDTH: usize = 23;
+  pub const VALUE_MIN: usize = 24;
+  pub const VALUE_MAX: usize = 25;
+  pub const VALUE2_MIN: usize = 26;
+  pub const VALUE2_MAX: usize = 27;
+  pub const X_MIN: usize = 28;
+  pub const X_MAX: usize = 29;
+  /// Per series two fields from here on: the combo style, then the color.
+  pub const SERIES0: usize = 30;
 
   pub fn new(chart: Chart, index: Option<usize>) -> Self {
-    let range = format!("{}:{}", chart.lo, chart.hi);
+    let range = chart.data_range_text();
     let s = chart.scale;
     let text = |v: Option<f64>| v.map_or(String::new(), |v| v.to_string());
     Self {
@@ -482,45 +491,46 @@ impl ChartDialog {
         text(s.x_min),
         text(s.x_max),
       ],
+      bin_text: text(s.bin_width),
+      error_text: text(s.error_amount),
+      period_text: if chart.period == 2 {
+        String::new()
+      } else {
+        chart.period.to_string()
+      },
       chart,
       guessed_for: range.clone(),
       range,
       field: Self::TYPE,
       index,
       series_names: Vec::new(),
-      bin_text: s.bin_width.map_or(String::new(), |v| v.to_string()),
     }
   }
 
-  /// The series names of the current data; combo styles are kept per position, new series
-  /// get the default style.
+  /// The series names of the current data; combo styles and colors are kept per position,
+  /// new series get the defaults.
   pub fn set_series(&mut self, names: Vec<String>) {
     let n = names.len();
     let old = std::mem::take(&mut self.chart.combo);
     self.chart.combo = (0..n).map(|i| SeriesStyle::of(&old, i, n)).collect();
+    self.chart.series_colors.resize(n, None);
     self.series_names = names;
     if self.field >= self.fields() {
       self.field = Self::TYPE;
     }
   }
 
-  /// Number of fields, including the series fields of a combo chart.
+  /// Number of fields, including the two per series.
   pub fn fields(&self) -> usize {
-    Self::SERIES0
-      + if self.chart.kind == ChartKind::Combo {
-        self.series_names.len()
-      } else {
-        0
-      }
+    Self::SERIES0 + 2 * self.series_names.len()
   }
 
-  /// Whether a field applies to the chart type: stacking for column/bar/area, markers for
-  /// lines and combos, x bounds for scatter, the right axis and series styles for combos;
-  /// pies have no axes and no legend.
+  /// Whether a field applies to the chart type.
   pub fn shows(&self, field: usize) -> bool {
     let kind = self.chart.kind;
     let round = kind.is_round();
     let pie = matches!(kind, ChartKind::Pie | ChartKind::Doughnut);
+    let stacked = kind.stacks() && self.chart.stacking != Stacking::None;
     match field {
       Self::X_TITLE | Self::Y_TITLE | Self::GRID | Self::DATA_LABELS => !round,
       // A box plot names its series on the axis; pies name their slices.
@@ -537,9 +547,37 @@ impl ChartDialog {
       Self::BIN_WIDTH => kind == ChartKind::Histogram,
       Self::STACKING => kind.stacks(),
       Self::MARKERS => matches!(kind, ChartKind::Line | ChartKind::Combo | ChartKind::Radar),
-      Self::TREND_EQUATION => kind == ChartKind::Scatter && self.chart.trend != Trend::None,
+      Self::STEPS => matches!(kind, ChartKind::Line | ChartKind::Combo),
+      Self::TREND_EQUATION => {
+        kind == ChartKind::Scatter
+          && !matches!(self.chart.trend, Trend::None | Trend::MovingAverage)
+      }
+      Self::PERIOD => kind == ChartKind::Scatter && self.chart.trend == Trend::MovingAverage,
+      Self::ERRORS => {
+        matches!(
+          kind,
+          ChartKind::Line
+            | ChartKind::Column
+            | ChartKind::Bar
+            | ChartKind::Scatter
+            | ChartKind::Bubble
+            | ChartKind::Combo
+        ) && !stacked
+      }
+      Self::ERROR_AMOUNT => {
+        self.shows(Self::ERRORS)
+          && !matches!(self.chart.error_bars, ErrorBars::None | ErrorBars::StdErr)
+      }
       Self::Y2_TITLE | Self::VALUE2_MIN | Self::VALUE2_MAX => kind == ChartKind::Combo,
-      f if f >= Self::SERIES0 => f < self.fields(),
+      f if f >= Self::SERIES0 => {
+        f < self.fields()
+          && if (f - Self::SERIES0) % 2 == 0 {
+            kind == ChartKind::Combo
+          } else {
+            // Pies color by category; waterfalls by increase/decrease.
+            !pie && kind != ChartKind::Waterfall
+          }
+      }
       _ => true,
     }
   }
@@ -562,7 +600,20 @@ impl ChartDialog {
       Self::SERIES_IN => c.by_rows = !c.by_rows,
       Self::HEADER => c.header = !c.header,
       Self::LABELS => c.labels = !c.labels,
-      Self::LEGEND => c.legend = !c.legend,
+      // No legend, then the positions.
+      Self::LEGEND => {
+        let opts: Vec<Option<LegendPos>> = std::iter::once(None)
+          .chain(LegendPos::ALL.into_iter().map(Some))
+          .collect();
+        let cur = c.legend.then_some(c.legend_pos);
+        match cycle(&opts, cur, step) {
+          None => c.legend = false,
+          Some(p) => {
+            c.legend = true;
+            c.legend_pos = p;
+          }
+        }
+      }
       Self::GRID => c.grid = cycle(&Grid::ALL, c.grid, step),
       Self::DATA_LABELS => c.data_labels = !c.data_labels,
       Self::LINES => c.lines = !c.lines,
@@ -570,11 +621,22 @@ impl ChartDialog {
       Self::X_LOG => c.x_log = !c.x_log,
       Self::STACKING => c.stacking = cycle(&Stacking::ALL, c.stacking, step),
       Self::MARKERS => c.markers = !c.markers,
+      Self::STEPS => c.steps = !c.steps,
       Self::TREND => c.trend = cycle(&Trend::ALL, c.trend, step),
       Self::TREND_EQUATION => c.trend_equation = !c.trend_equation,
+      Self::ERRORS => c.error_bars = cycle(&ErrorBars::ALL, c.error_bars, step),
       f if f >= Self::SERIES0 => {
-        if let Some(st) = c.combo.get_mut(f - Self::SERIES0) {
-          *st = cycle(&SeriesStyle::ALL, *st, step);
+        let i = (f - Self::SERIES0) / 2;
+        if (f - Self::SERIES0) % 2 == 0 {
+          if let Some(st) = c.combo.get_mut(i) {
+            *st = cycle(&SeriesStyle::ALL, *st, step);
+          }
+        } else if let Some(col) = c.series_colors.get_mut(i) {
+          // Automatic, then the ten colors.
+          let opts: Vec<Option<u8>> = std::iter::once(None)
+            .chain((0..COLOR_NAMES.len() as u8).map(Some))
+            .collect();
+          *col = cycle(&opts, *col, step);
         }
       }
       _ => {}
@@ -589,16 +651,21 @@ impl ChartDialog {
       Self::Y_TITLE => Some(&mut self.chart.y_title),
       Self::Y2_TITLE => Some(&mut self.chart.y2_title),
       Self::BIN_WIDTH => Some(&mut self.bin_text),
+      Self::PERIOD => Some(&mut self.period_text),
+      Self::ERROR_AMOUNT => Some(&mut self.error_text),
       f @ Self::VALUE_MIN..=Self::X_MAX => Some(&mut self.bounds[f - Self::VALUE_MIN]),
       _ => None,
     }
   }
 
   /// A typed character goes into the focused text field; space on a choice changes it.
-  /// Bound fields take only characters of numbers.
+  /// Number fields take only characters of numbers.
   pub fn type_char(&mut self, c: char) {
-    let number_field =
-      (Self::VALUE_MIN..=Self::X_MAX).contains(&self.field) || self.field == Self::BIN_WIDTH;
+    let number_field = (Self::VALUE_MIN..=Self::X_MAX).contains(&self.field)
+      || matches!(
+        self.field,
+        Self::BIN_WIDTH | Self::PERIOD | Self::ERROR_AMOUNT
+      );
     if number_field && !(c.is_ascii_digit() || "+-.,eE".contains(c)) {
       return;
     }
@@ -616,17 +683,28 @@ impl ChartDialog {
     }
   }
 
-  /// The data range typed, if valid.
-  pub fn data_range(&self) -> Option<(CellAddr, CellAddr)> {
-    parse_range(self.range.trim().to_ascii_uppercase().as_str())
+  /// The data range typed, if valid: its sheet (`None` = the chart's own) and corners.
+  pub fn data_range(&self) -> Option<(Option<String>, CellAddr, CellAddr)> {
+    crate::chart::parse_data_range(&self.range)
   }
 
   /// The chart, or a message what is wrong. Values of fields the type does not show are
-  /// not kept.
+  /// not kept. (Whether the data sheet exists is checked by the app.)
   pub fn result(&self) -> Result<Chart, String> {
-    let (lo, hi) = self
+    let (data_sheet, lo, hi) = self
       .data_range()
       .ok_or_else(|| format!("Invalid data range: {}", self.range))?;
+    let number = |field: usize, name: &str, text: &str| -> Result<Option<f64>, String> {
+      let t = text.trim();
+      if t.is_empty() || !self.shows(field) {
+        return Ok(None);
+      }
+      // `.` as decimal point like in formulas; `,` is accepted too.
+      t.replace(',', ".")
+        .parse()
+        .map(Some)
+        .map_err(|_| format!("{name}: '{t}' is not a number"))
+    };
     let names = [
       "Value min",
       "Value max",
@@ -637,16 +715,7 @@ impl ChartDialog {
     ];
     let mut b = [None; 6];
     for (i, text) in self.bounds.iter().enumerate() {
-      let t = text.trim();
-      if t.is_empty() || !self.shows(Self::VALUE_MIN + i) {
-        continue;
-      }
-      // `.` as decimal point like in formulas; `,` is accepted too.
-      let v: f64 = t
-        .replace(',', ".")
-        .parse()
-        .map_err(|_| format!("{}: '{t}' is not a number", names[i]))?;
-      b[i] = Some(v);
+      b[i] = number(Self::VALUE_MIN + i, names[i], text)?;
     }
     let scale = crate::chart::Scale {
       value_min: b[0],
@@ -655,18 +724,17 @@ impl ChartDialog {
       value2_max: b[3],
       x_min: b[4],
       x_max: b[5],
-      bin_width: match self.bin_text.trim() {
-        t if t.is_empty() || !self.shows(Self::BIN_WIDTH) => None,
-        t => Some(
-          t.replace(',', ".")
-            .parse::<f64>()
-            .map_err(|_| format!("Bin width: '{t}' is not a number"))?,
-        ),
-      },
+      bin_width: number(Self::BIN_WIDTH, "Bin width", &self.bin_text)?,
+      error_amount: number(Self::ERROR_AMOUNT, "Error amount", &self.error_text)?,
     };
     let log = self.shows(Self::LOG) && self.chart.log_scale;
     let x_log = self.shows(Self::X_LOG) && self.chart.x_log;
     scale.check_with(log, x_log)?;
+    let period = match number(Self::PERIOD, "Period", &self.period_text)? {
+      None => 2,
+      Some(p) if (2.0..=1000.0).contains(&p) && p.fract() == 0.0 => p as u16,
+      Some(_) => return Err("Period: a whole number from 2 to 1000".into()),
+    };
     let c = &self.chart;
     let kept = |field: usize, text: &str| {
       if self.shows(field) {
@@ -676,9 +744,15 @@ impl ChartDialog {
       }
     };
     let combo = c.kind == ChartKind::Combo;
+    let colors = if self.shows(Self::SERIES0 + 1) && c.series_colors.iter().any(Option::is_some) {
+      c.series_colors.clone()
+    } else {
+      Vec::new()
+    };
     Ok(Chart {
       lo,
       hi,
+      data_sheet,
       title: c.title.trim().to_string(),
       x_title: kept(Self::X_TITLE, &c.x_title),
       y_title: kept(Self::Y_TITLE, &c.y_title),
@@ -689,6 +763,7 @@ impl ChartDialog {
         Stacking::None
       },
       markers: c.markers && self.shows(Self::MARKERS),
+      steps: c.steps && self.shows(Self::STEPS),
       grid: if self.shows(Self::GRID) {
         c.grid
       } else {
@@ -700,11 +775,18 @@ impl ChartDialog {
         Trend::None
       },
       trend_equation: c.trend_equation && self.shows(Self::TREND_EQUATION),
+      period,
+      error_bars: if self.shows(Self::ERRORS) {
+        c.error_bars
+      } else {
+        ErrorBars::None
+      },
       data_labels: c.data_labels && self.shows(Self::DATA_LABELS),
       lines: c.lines && self.shows(Self::LINES),
       log_scale: log,
       x_log,
       combo: if combo { c.combo.clone() } else { Vec::new() },
+      series_colors: colors,
       scale,
       ..c.clone()
     })
@@ -1046,11 +1128,20 @@ mod tests {
     d.move_field(1);
     assert_eq!(d.field, ChartDialog::MARKERS);
     d.move_field(1);
+    assert_eq!(d.field, ChartDialog::STEPS);
+    d.move_field(1);
     assert_eq!(
       d.field,
-      ChartDialog::LOG,
-      "no lines, trendline, x log or bins"
+      ChartDialog::ERRORS,
+      "no lines, trendline or period"
     );
+    d.change(1);
+    assert_eq!(d.chart.error_bars, ErrorBars::Fixed);
+    d.move_field(1);
+    assert_eq!(d.field, ChartDialog::ERROR_AMOUNT);
+    d.chart.error_bars = ErrorBars::None;
+    d.move_field(1);
+    assert_eq!(d.field, ChartDialog::LOG, "no x log or bins");
     d.move_field(1);
     assert_eq!(d.field, ChartDialog::VALUE_MIN);
     for ch in "-1x,5".chars() {
@@ -1161,11 +1252,12 @@ mod tests {
     });
     let mut d = ChartDialog::new(c, None);
     d.set_series(vec!["Sales".into(), "Margin".into()]);
-    // Not a combo: no series fields, no right axis.
-    assert_eq!(d.fields(), ChartDialog::SERIES0);
+    // Not a combo: series colors only, no right axis.
+    assert_eq!(d.fields(), ChartDialog::SERIES0 + 4);
+    assert!(!d.shows(ChartDialog::SERIES0) && d.shows(ChartDialog::SERIES0 + 1));
     assert!(!d.shows(ChartDialog::Y2_TITLE));
     d.chart.kind = ChartKind::Combo;
-    assert_eq!(d.fields(), ChartDialog::SERIES0 + 2);
+    assert!(d.shows(ChartDialog::SERIES0) && d.shows(ChartDialog::SERIES0 + 1));
     // Default: columns on the left, the last series a line on the right.
     assert_eq!(d.chart.combo[0], SeriesStyle::default());
     assert!(d.chart.combo[1].line && d.chart.combo[1].right);
@@ -1175,9 +1267,17 @@ mod tests {
     assert_eq!(d.field, ChartDialog::SERIES0, "x bounds hidden");
     d.change(1);
     assert_eq!(d.chart.combo[0].label(), "column, right");
+    // Then its color: automatic, then the ten colors.
+    d.move_field(1);
+    assert_eq!(d.field, ChartDialog::SERIES0 + 1);
+    d.change(1);
+    d.change(1);
+    assert_eq!(d.chart.series_colors[0], Some(1), "orange");
+    d.move_field(1);
     d.move_field(1);
     d.move_field(1);
     assert_eq!(d.field, ChartDialog::TYPE);
+    assert_eq!(d.result().unwrap().series_colors, [Some(1), None]);
     // Right axis title and bounds are kept for combos only.
     d.chart.y2_title = "Margin %".into();
     d.bounds[ChartDialog::VALUE2_MIN - ChartDialog::VALUE_MIN] = "0".into();
