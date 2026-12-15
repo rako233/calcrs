@@ -27,19 +27,47 @@ pub enum ChartKind {
   Combo,
   /// Distribution of each series' values in bins.
   Histogram,
+  /// Scatter with a bubble size per point: series come in pairs (values, sizes).
+  Bubble,
+  /// Median, quartiles, whiskers and outliers of each series.
+  BoxPlot,
+  /// Running total of the first series' changes as floating bars.
+  Waterfall,
+  /// Pie with a hole; each series is a ring.
+  Doughnut,
+  /// Each series as a closed outline over spokes (the categories).
+  Radar,
 }
 
 impl ChartKind {
-  pub const ALL: [ChartKind; 8] = [
+  pub const ALL: [ChartKind; 13] = [
     ChartKind::Line,
     ChartKind::Column,
     ChartKind::Bar,
     ChartKind::Area,
     ChartKind::Scatter,
+    ChartKind::Bubble,
     ChartKind::Histogram,
+    ChartKind::BoxPlot,
+    ChartKind::Waterfall,
     ChartKind::Pie,
+    ChartKind::Doughnut,
+    ChartKind::Radar,
     ChartKind::Combo,
   ];
+
+  /// Types without x/y axes (drawn around a center).
+  pub fn is_round(self) -> bool {
+    matches!(
+      self,
+      ChartKind::Pie | ChartKind::Doughnut | ChartKind::Radar
+    )
+  }
+
+  /// Types with numbers on the x axis.
+  pub fn numeric_x(self) -> bool {
+    matches!(self, ChartKind::Scatter | ChartKind::Bubble)
+  }
 
   /// Types whose series can be stacked.
   pub fn stacks(self) -> bool {
@@ -57,6 +85,11 @@ impl ChartKind {
       ChartKind::Pie => "pie",
       ChartKind::Combo => "combo",
       ChartKind::Histogram => "histogram",
+      ChartKind::Bubble => "bubble",
+      ChartKind::BoxPlot => "box",
+      ChartKind::Waterfall => "waterfall",
+      ChartKind::Doughnut => "doughnut",
+      ChartKind::Radar => "radar",
     }
   }
 
@@ -950,6 +983,9 @@ impl RenderJob {
     if let Some(pie) = &overlay.pie {
       fill_pie(&mut buf, w, h, pie);
     }
+    for (pts, color, alpha) in &overlay.fills {
+      fill_polygon(&mut buf, w, h, pts, *color, *alpha);
+    }
     for s in &overlay.strokes {
       stroke(&mut buf, w, h, s);
     }
@@ -978,6 +1014,8 @@ struct Stroke {
   color: (u8, u8, u8),
   /// Pixels outside (x0, y0, x1, y1) are not touched (the plot area).
   clip: (f64, f64, f64, f64),
+  /// Opacity (bubbles are see-through).
+  alpha: f64,
 }
 
 /// How a series looks in the legend.
@@ -1012,19 +1050,29 @@ struct Label {
   color: (u8, u8, u8),
 }
 
-/// A pie: center, radius, start angle (radians, clockwise from 3 o'clock on screen) and the
-/// slices as (end angle relative to the start, color).
+/// An RGB color.
+type Rgb = (u8, u8, u8);
+/// A ring of a pie or doughnut: inner radius, outer radius, slices (end angle, color).
+type Ring = (f64, f64, Vec<(f64, Rgb)>);
+/// A see-through polygon: pixel points, color, alpha.
+type Fill = (Vec<(f64, f64)>, Rgb, f64);
+/// A bar or area segment (base, top); `None` = nothing to draw.
+type Segment = Option<(f64, f64)>;
+
+/// A pie or doughnut: center, start angle (radians, clockwise from 3 o'clock on screen) and
+/// rings (inner radius, outer radius, slices as (end angle relative to the start, color)).
 #[derive(Debug, Clone)]
 struct PieSpec {
   center: (f64, f64),
-  r: f64,
   start: f64,
-  slices: Vec<(f64, (u8, u8, u8))>,
+  rings: Vec<Ring>,
 }
 
 /// What `draw` leaves for later passes.
 #[derive(Default)]
 struct Overlay {
+  /// See-through polygons (pixel coordinates, color, alpha), drawn before the strokes.
+  fills: Vec<Fill>,
   strokes: Vec<Stroke>,
   legend: Option<LegendSpec>,
   pie: Option<PieSpec>,
@@ -1093,6 +1141,7 @@ fn stroke(buf: &mut [u8], w: u32, h: u32, s: &Stroke) {
     }
     let (px, py) = (bx0 as usize + i % bw, by0 as usize + i / bw);
     let o = (py * w as usize + px) * 3;
+    let c = c * s.alpha as f32;
     for (k, v) in [s.color.0, s.color.1, s.color.2].into_iter().enumerate() {
       let old = buf[o + k] as f32;
       buf[o + k] = (old + (v as f32 - old) * c).round() as u8;
@@ -1149,11 +1198,11 @@ fn dashes(pts: &[(f64, f64)], on: f64, off: f64) -> Vec<Vec<(f64, f64)>> {
 fn fill_pie(buf: &mut [u8], w: u32, h: u32, p: &PieSpec) {
   const S: usize = 4;
   let (cx, cy) = p.center;
-  let x0 = ((cx - p.r - 1.0).floor().max(0.0)) as usize;
-  let y0 = ((cy - p.r - 1.0).floor().max(0.0)) as usize;
-  let x1 = ((cx + p.r + 1.0).ceil() as usize).min(w as usize);
-  let y1 = ((cy + p.r + 1.0).ceil() as usize).min(h as usize);
-  let r2 = p.r * p.r;
+  let r = p.rings.iter().map(|ring| ring.1).fold(0.0, f64::max);
+  let x0 = ((cx - r - 1.0).floor().max(0.0)) as usize;
+  let y0 = ((cy - r - 1.0).floor().max(0.0)) as usize;
+  let x1 = ((cx + r + 1.0).ceil() as usize).min(w as usize);
+  let y1 = ((cy + r + 1.0).ceil() as usize).min(h as usize);
   let tau = std::f64::consts::TAU;
   for py in y0..y1 {
     for px in x0..x1 {
@@ -1163,15 +1212,15 @@ fn fill_pie(buf: &mut [u8], w: u32, h: u32, p: &PieSpec) {
         for sx in 0..S {
           let dx = px as f64 + (sx as f64 + 0.5) / S as f64 - cx;
           let dy = py as f64 + (sy as f64 + 0.5) / S as f64 - cy;
-          if dx * dx + dy * dy > r2 {
+          let d = (dx * dx + dy * dy).sqrt();
+          let Some((_, _, slices)) = p.rings.iter().find(|(r0, r1, _)| d >= *r0 && d <= *r1) else {
             continue;
-          }
+          };
           let t = (dy.atan2(dx) - p.start).rem_euclid(tau);
-          let c = p
-            .slices
+          let c = slices
             .iter()
             .find(|(end, _)| t < *end)
-            .or(p.slices.last())
+            .or(slices.last())
             .map_or((0, 0, 0), |(_, c)| *c);
           acc[0] += c.0 as f64;
           acc[1] += c.1 as f64;
@@ -1297,6 +1346,44 @@ fn fill_rect(
   }
 }
 
+/// Fill a polygon (pixel coordinates, even-odd rule, sampled at pixel centers), blending
+/// `color` with `alpha`.
+fn fill_polygon(
+  buf: &mut [u8],
+  w: u32,
+  h: u32,
+  pts: &[(f64, f64)],
+  color: (u8, u8, u8),
+  alpha: f64,
+) {
+  if pts.len() < 3 {
+    return;
+  }
+  let (ymin, ymax) = pts
+    .iter()
+    .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+  let y0 = ymin.floor().max(0.0) as i64;
+  let y1 = (ymax.ceil() as i64).min(h as i64);
+  for py in y0..y1 {
+    let y = py as f64 + 0.5;
+    let mut xs: Vec<f64> = Vec::new();
+    for k in 0..pts.len() {
+      let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+      if (a.1 <= y) != (b.1 <= y) {
+        xs.push(a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0));
+      }
+    }
+    xs.sort_by(f64::total_cmp);
+    for span in xs.chunks(2) {
+      if let [xa, xb] = span {
+        let x0 = (xa - 0.5).ceil().max(0.0) as i32;
+        let x1 = ((xb - 0.5).floor() as i32 + 1).min(w as i32);
+        fill_rect(buf, w, h, (x0, py as i32, x1, py as i32 + 1), color, alpha);
+      }
+    }
+  }
+}
+
 /// Draw the legend: box, samples and names.
 fn draw_legend(buf: &mut [u8], w: u32, h: u32, lg: &LegendSpec, job: &RenderJob) {
   let (fg, bg) = (job.colors.fg, job.colors.bg);
@@ -1358,6 +1445,7 @@ fn draw_legend(buf: &mut [u8], w: u32, h: u32, lg: &LegendSpec, job: &RenderJob)
           width: lg.line_width,
           color: *color,
           clip: no_clip,
+          alpha: 1.0,
         });
         if let Some(d) = marker {
           strokes.push(Stroke {
@@ -1365,6 +1453,7 @@ fn draw_legend(buf: &mut [u8], w: u32, h: u32, lg: &LegendSpec, job: &RenderJob)
             width: d,
             color: *color,
             clip: no_clip,
+            alpha: 1.0,
           });
         }
       }
@@ -1383,6 +1472,7 @@ fn draw_legend(buf: &mut [u8], w: u32, h: u32, lg: &LegendSpec, job: &RenderJob)
         width: d,
         color: *color,
         clip: no_clip,
+        alpha: 1.0,
       }),
       Sample::Dashed => {
         let (on, off) = dash_lengths(lg.line_width);
@@ -1392,6 +1482,7 @@ fn draw_legend(buf: &mut [u8], w: u32, h: u32, lg: &LegendSpec, job: &RenderJob)
             width: lg.line_width,
             color: *color,
             clip: no_clip,
+            alpha: 1.0,
           });
         }
       }
@@ -1504,8 +1595,10 @@ where
   let fg = rgb(job.colors.fg);
   let bg = rgb(job.colors.bg);
   root.fill(&bg)?;
-  if job.kind == ChartKind::Pie {
-    return draw_pie(root, job);
+  match job.kind {
+    ChartKind::Pie | ChartKind::Doughnut => return draw_pie(root, job),
+    ChartKind::Radar => return draw_radar(root, job),
+    _ => {}
   }
   let fs = job.font_px.max(8) as f64;
   let font = |scale: f64| (FONT, fs * scale).into_font().color(&fg);
@@ -1516,12 +1609,56 @@ where
   let dot_d = (fs / 2.0).max(4.0);
 
   let kind = job.kind;
-  let d = &job.data;
+  // Bubble: series come in pairs (values, sizes); box plot: one box per series, named on
+  // the category axis; waterfall: the first series only.
+  let shaped;
+  let (d, sizes): (&ChartData, Vec<Vec<Option<f64>>>) = match kind {
+    ChartKind::Bubble => {
+      let d0 = &job.data;
+      shaped = ChartData {
+        categories: d0.categories.clone(),
+        xs: d0.xs.clone(),
+        series: d0.series.iter().step_by(2).cloned().collect(),
+      };
+      let sizes = d0
+        .series
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .map(|s| s.values.clone())
+        .collect();
+      (&shaped, sizes)
+    }
+    ChartKind::BoxPlot => {
+      shaped = ChartData {
+        categories: job.data.series.iter().map(|s| s.name.clone()).collect(),
+        xs: Vec::new(),
+        series: job.data.series.clone(),
+      };
+      (&shaped, Vec::new())
+    }
+    ChartKind::Waterfall => {
+      shaped = ChartData {
+        series: job.data.series.iter().take(1).cloned().collect(),
+        ..job.data.clone()
+      };
+      (&shaped, Vec::new())
+    }
+    _ => (&job.data, Vec::new()),
+  };
+  // Index of a series in the original data (for its number format).
+  let orig = |si: usize| {
+    if kind == ChartKind::Bubble {
+      2 * si
+    } else {
+      si
+    }
+  };
   let n = d.categories.len();
   let ns = d.series.len();
   // Log axes: values are drawn as log10 (values <= 0 cannot be shown and are left out).
   let log = job.log_scale;
-  let x_log = job.x_log && kind == ChartKind::Scatter;
+  let x_log = job.x_log && kind.numeric_x();
   let lv = move |v: f64| -> Option<f64> {
     if !log {
       Some(v)
@@ -1557,12 +1694,14 @@ where
   let mut right: Vec<bool> = (0..ns).map(|i| combo && styles[i].right).collect();
   // (base, top) per series and category (histograms: per bin) in real values, and in axis
   // units; a base a log axis cannot show (0) is -inf there, meaning the axis bottom.
+  let (wf_segs, wf_kinds) = waterfall(d);
   let raw_segs: Vec<Vec<Option<(f64, f64)>>> = match &hist {
     Some(h) => h
       .counts
       .iter()
       .map(|c| c.iter().map(|&k| Some((0.0, k))).collect())
       .collect(),
+    None if kind == ChartKind::Waterfall => vec![wf_segs],
     None => segments(d, kind, job.stacking),
   };
   let segs: Vec<Vec<Option<(f64, f64)>>> = raw_segs
@@ -1587,7 +1726,11 @@ where
   let filled_kind = |k: ChartKind| {
     matches!(
       k,
-      ChartKind::Column | ChartKind::Bar | ChartKind::Area | ChartKind::Histogram
+      ChartKind::Column
+        | ChartKind::Bar
+        | ChartKind::Area
+        | ChartKind::Histogram
+        | ChartKind::Waterfall
     )
   };
   // Values of the series on one axis, and whether any of them is filled (starts at 0).
@@ -1657,6 +1800,24 @@ where
   } else {
     (vlo, vhi)
   };
+  // Bubbles need room around their centers.
+  let (vlo, vhi) = if kind == ChartKind::Bubble {
+    let room = (vhi - vlo) * 0.06;
+    (
+      if job.scale.value_min.is_none() {
+        vlo - room
+      } else {
+        vlo
+      },
+      if job.scale.value_max.is_none() {
+        vhi + room
+      } else {
+        vhi
+      },
+    )
+  } else {
+    (vlo, vhi)
+  };
   // Right-axis values are drawn in left-axis units.
   let to_left = move |v: f64| vlo + (v - v2lo) / (v2hi - v2lo) * (vhi - vlo);
 
@@ -1669,12 +1830,12 @@ where
     }
     (0..ns)
       .find(|&i| right[i] == on_right)
-      .map(|i| nf.series(i))
+      .map(|i| nf.series(orig(i)))
       .unwrap_or_default()
   };
   let (left_fmt, right_fmt) = (axis_format(false), axis_format(true));
   let x_fmt = match kind {
-    ChartKind::Scatter => nf.x,
+    ChartKind::Scatter | ChartKind::Bubble => nf.x,
     ChartKind::Histogram => nf.series(0),
     _ => Format::default(),
   };
@@ -1745,18 +1906,20 @@ where
       i as f64
     }
   };
-  let numeric_x = matches!(kind, ChartKind::Scatter | ChartKind::Histogram);
+  let numeric_x = kind.numeric_x() || kind == ChartKind::Histogram;
   let (clo, chi) = match (kind, &hist) {
     (ChartKind::Histogram, Some(h)) => (h.start, h.start + h.w * h.bins() as f64),
-    (ChartKind::Scatter, _) => {
+    (ChartKind::Scatter | ChartKind::Bubble, _) => {
       let (a, b) = xs
         .iter()
         .flatten()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
           (a.min(*x), b.max(*x))
         });
+      // Bubbles need more room than points.
+      let m = if kind == ChartKind::Bubble { 0.1 } else { 0.05 };
       let auto = if a.is_finite() {
-        let p = if b > a { (b - a) * 0.05 } else { 1.0 };
+        let p = if b > a { (b - a) * m } else { 1.0 };
         (a - p, b + p)
       } else {
         (0.0, 1.0)
@@ -1978,6 +2141,16 @@ where
     .filter(|&j| matches!(kinds[j], ChartKind::Column | ChartKind::Bar))
     .count()
     .max(1) as f64;
+  // Bubbles: the largest size gets 15% of the plot's smaller side as diameter.
+  let max_size = sizes
+    .iter()
+    .flatten()
+    .flatten()
+    .copied()
+    .filter(|v| *v > 0.0)
+    .fold(0.0, f64::max);
+  let bubble_max = ((area.2 - area.0).min(area.3 - area.1)) as f64 * 0.15;
+  let mut wf_legend = [false; 3];
   for (si, s) in d.series.iter().enumerate() {
     let tc = TAB10[si % TAB10.len()];
     let c = rgb(tc);
@@ -1995,7 +2168,7 @@ where
         let (b, t) = raw_segs[si].get(i).copied().flatten()?;
         return Some(format!("{:.0}%", t - b));
       }
-      let f = nf.series(si);
+      let f = nf.series(orig(si));
       Some(nf.show(s.values.get(i).copied().flatten()?, &f, sig))
     };
     match kinds[si] {
@@ -2044,6 +2217,7 @@ where
                 width: marker_d,
                 color: tc,
                 clip,
+                alpha: 1.0,
               });
             }
           }
@@ -2052,6 +2226,7 @@ where
             width: data_w,
             color: tc,
             clip,
+            alpha: 1.0,
           });
         }
         entries.push((name, Sample::Line(job.markers.then_some(marker_d)), tc));
@@ -2072,6 +2247,7 @@ where
             width: dot_d,
             color: tc,
             clip,
+            alpha: 1.0,
           });
           if job.data_labels
             && let Some(text) = value_text(i)
@@ -2092,6 +2268,7 @@ where
               width: data_w,
               color: tc,
               clip,
+              alpha: 1.0,
             });
           }
         }
@@ -2133,6 +2310,7 @@ where
               width: data_w,
               color: tc,
               clip,
+              alpha: 1.0,
             });
           }
           // Named like the usual "Linear (Sales)"; optionally with equation and R².
@@ -2272,18 +2450,176 @@ where
             width: data_w * 0.8,
             color: tc,
             clip,
+            alpha: 1.0,
           });
         }
         entries.push((name, Sample::Block, tc));
       }
-      ChartKind::Pie | ChartKind::Combo => unreachable!("pies: draw_pie; combo: per series"),
+      ChartKind::Bubble => {
+        for (i, (x, v)) in xs.iter().zip(&values[si]).enumerate() {
+          let (Some(x), Some(v)) = (x, v) else { continue };
+          // Area proportional to the size (like common spreadsheets); without sizes all are equal.
+          let size = sizes.get(si).map(|s| s.get(i).copied().flatten());
+          let diam = match size {
+            Some(Some(z)) if z > 0.0 && max_size > 0.0 => (z / max_size).sqrt() * bubble_max,
+            Some(_) => continue,
+            None => bubble_max * 0.5,
+          }
+          .max(3.0);
+          let p = to_px(*x, *v);
+          occupied.push(norm(*x, *v));
+          overlay.strokes.push(Stroke {
+            pts: vec![p],
+            width: diam,
+            color: tc,
+            clip,
+            alpha: 0.6,
+          });
+          if job.data_labels
+            && let Some(text) = value_text(i)
+          {
+            let at = (p.0, p.1 - diam / 2.0 - above);
+            put_label(text, at, HPos::Center, VPos::Bottom, job.colors.fg);
+          }
+        }
+        entries.push((name, Sample::Dot(dot_d), tc));
+      }
+      ChartKind::BoxPlot => {
+        // Statistics of the real values, drawn in axis units.
+        let mut v: Vec<f64> = s.values.iter().flatten().copied().collect();
+        v.sort_by(f64::total_cmp);
+        let Some(st) = box_stats(&v) else { continue };
+        let x = si as f64;
+        let half = 0.25;
+        let y = |v: f64| lv(v).unwrap_or(vlo);
+        let (q1, med, q3, wlo, whi) = (y(st.q1), y(st.median), y(st.q3), y(st.low), y(st.high));
+        chart.draw_series(std::iter::once(Rectangle::new(
+          [(x - half, q1), (x + half, q3)],
+          c.mix(0.35).filled(),
+        )))?;
+        let px = |c: f64, v: f64| to_px(c, v);
+        let lw = line_w as f64 + 0.5;
+        let mut lines = vec![
+          (
+            vec![
+              px(x - half, q1),
+              px(x + half, q1),
+              px(x + half, q3),
+              px(x - half, q3),
+              px(x - half, q1),
+            ],
+            lw,
+          ),
+          (vec![px(x - half, med), px(x + half, med)], data_w * 1.6),
+          (vec![px(x, q3), px(x, whi)], lw),
+          (vec![px(x, q1), px(x, wlo)], lw),
+        ];
+        for w in [wlo, whi] {
+          lines.push((vec![px(x - half / 2.0, w), px(x + half / 2.0, w)], lw));
+        }
+        for (pts, width) in lines {
+          overlay.strokes.push(Stroke {
+            pts,
+            width,
+            color: tc,
+            clip,
+            alpha: 1.0,
+          });
+        }
+        for o in &st.outliers {
+          let Some(o) = lv(*o) else { continue };
+          occupied.push(norm(x, o));
+          overlay.strokes.push(Stroke {
+            pts: vec![px(x, o)],
+            width: dot_d * 0.6,
+            color: tc,
+            clip,
+            alpha: 1.0,
+          });
+        }
+        for k in 0..=10 {
+          occupied.push(norm(x, wlo + (whi - wlo) * k as f64 / 10.0));
+        }
+        if job.data_labels {
+          let f = nf.series(orig(si));
+          let (lx_, ly_) = px(x + half, med);
+          put_label(
+            nf.show(st.median, &f, sig),
+            (lx_ + above, ly_),
+            HPos::Left,
+            VPos::Center,
+            job.colors.fg,
+          );
+        }
+      }
+      ChartKind::Waterfall => {
+        // Increase, decrease, total; thin connectors at the running total between bars.
+        let colors = [TAB10[0], TAB10[1], TAB10[7]];
+        let mut rects = Vec::new();
+        let mut prev: Option<(f64, f64)> = None;
+        for (i, seg) in segs[si].iter().enumerate() {
+          let (Some((b, t)), Some(k)) = (*seg, wf_kinds[i]) else {
+            continue;
+          };
+          let p = cat_pos(i);
+          let color = colors[k as usize];
+          wf_legend[k as usize] = true;
+          rects.push(Rectangle::new(
+            [coord(p - 0.4, b), coord(p + 0.4, t)],
+            rgb(color).filled(),
+          ));
+          for step in 0..=10 {
+            occupied.push(norm(p, b + (t - b) * step as f64 / 10.0));
+          }
+          if let Some((pp, level)) = prev {
+            overlay.strokes.push(Stroke {
+              pts: vec![to_px(pp + 0.4, level), to_px(p - 0.4, level)],
+              width: 1.0,
+              color: job.colors.fg,
+              clip,
+              alpha: 0.45,
+            });
+          }
+          prev = Some((p, t));
+          if job.data_labels {
+            let f = nf.series(orig(si));
+            let shown = match k {
+              WaterfallBar::Total => t,
+              _ => t - b,
+            };
+            let text = nf.show(shown, &f, sig);
+            let up = t >= b;
+            let (x, y) = to_px(p, t);
+            let (v, dy) = if up {
+              (VPos::Bottom, -above)
+            } else {
+              (VPos::Top, above)
+            };
+            put_label(text, (x, y + dy), HPos::Center, v, job.colors.fg);
+          }
+        }
+        chart.draw_series(rects)?;
+      }
+      ChartKind::Pie | ChartKind::Doughnut | ChartKind::Radar | ChartKind::Combo => {
+        unreachable!("round charts: own functions; combo: per series")
+      }
     }
   }
   overlay.labels = dlabels;
+  if kind == ChartKind::Waterfall {
+    let names = ["Increase", "Decrease", "Total"];
+    let colors = [TAB10[0], TAB10[1], TAB10[7]];
+    for k in 0..3 {
+      if wf_legend[k] {
+        entries.push((names[k].to_string(), Sample::Block, colors[k]));
+      }
+    }
+  }
   frame(&*chart, axis)?;
   // Equations are shown in the legend, so they bring it along.
   let equations = kind == ChartKind::Scatter && job.trend != Trend::None && job.trend_equation;
-  if job.legend || equations {
+  // A box plot names its series on the axis already.
+  if (job.legend || equations) && kind != ChartKind::BoxPlot {
     overlay.legend = Some(LegendSpec {
       entries,
       corner: legend_corner(occupied.into_iter()),
@@ -2292,6 +2628,92 @@ where
     });
   }
   Ok(overlay)
+}
+
+/// Kind of a waterfall bar (also the index of its color and legend entry).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaterfallBar {
+  Increase = 0,
+  Decrease = 1,
+  Total = 2,
+}
+
+/// Waterfall of the first series: each value moves the running total; categories whose
+/// name contains "total" (case-insensitive) show the running total from 0 (their value is
+/// not added). Bars as (base, top) and their kinds.
+fn waterfall(d: &ChartData) -> (Vec<Segment>, Vec<Option<WaterfallBar>>) {
+  let Some(s) = d.series.first() else {
+    return (Vec::new(), Vec::new());
+  };
+  let mut run = 0.0;
+  d.categories
+    .iter()
+    .enumerate()
+    .map(|(i, name)| {
+      if name.to_lowercase().contains("total") {
+        return (Some((0.0, run)), Some(WaterfallBar::Total));
+      }
+      match s.values.get(i).copied().flatten() {
+        Some(v) => {
+          let b = run;
+          run += v;
+          let k = if v >= 0.0 {
+            WaterfallBar::Increase
+          } else {
+            WaterfallBar::Decrease
+          };
+          (Some((b, run)), Some(k))
+        }
+        None => (None, None),
+      }
+    })
+    .unzip()
+}
+
+/// Box plot statistics of sorted values: quartiles with linear interpolation (like
+/// matplotlib/numpy), whiskers at the most extreme values within 1.5 IQR of the box,
+/// outliers beyond.
+#[derive(Debug, Clone, PartialEq)]
+struct BoxStats {
+  q1: f64,
+  median: f64,
+  q3: f64,
+  low: f64,
+  high: f64,
+  outliers: Vec<f64>,
+}
+
+fn box_stats(sorted: &[f64]) -> Option<BoxStats> {
+  if sorted.is_empty() {
+    return None;
+  }
+  let q = |p: f64| {
+    let pos = p * (sorted.len() - 1) as f64;
+    let (i, f) = (pos.floor() as usize, pos.fract());
+    let next = sorted[(i + 1).min(sorted.len() - 1)];
+    sorted[i] + (next - sorted[i]) * f
+  };
+  let (q1, median, q3) = (q(0.25), q(0.5), q(0.75));
+  let iqr = q3 - q1;
+  let (lo_lim, hi_lim) = (q1 - 1.5 * iqr, q3 + 1.5 * iqr);
+  let inside = || {
+    sorted
+      .iter()
+      .copied()
+      .filter(|v| *v >= lo_lim && *v <= hi_lim)
+  };
+  Some(BoxStats {
+    q1,
+    median,
+    q3,
+    low: inside().fold(f64::INFINITY, f64::min).min(q1),
+    high: inside().fold(f64::NEG_INFINITY, f64::max).max(q3),
+    outliers: sorted
+      .iter()
+      .copied()
+      .filter(|v| *v < lo_lim || *v > hi_lim)
+      .collect(),
+  })
 }
 
 /// Bins shared by all series of a histogram: start, width and the count per series and bin.
@@ -2423,8 +2845,224 @@ fn auto_range(vals: &[f64], filled: bool, percent: bool) -> (f64, f64) {
   )
 }
 
-/// A pie of the first series' positive values, starting at 12 o'clock and going clockwise
-/// (like common spreadsheets), with category names outside and percentages inside.
+/// A radar chart: one spoke per category (the first at 12 o'clock, clockwise), a polygon
+/// grid at the value ticks, each series a lightly filled closed outline. The radial axis runs
+/// from min(0, smallest value) to the largest, on nice ticks; manual value bounds apply.
+fn draw_radar<DB: DrawingBackend>(
+  root: &DrawingArea<DB, plotters::coord::Shift>,
+  job: &RenderJob,
+) -> DrawResult<Overlay>
+where
+  DB::ErrorType: 'static,
+{
+  let fs = job.font_px.max(8) as f64;
+  let d = &job.data;
+  let n = d.categories.len();
+  let vals: Vec<f64> = d
+    .series
+    .iter()
+    .flat_map(|s| s.values.iter().flatten().copied())
+    .collect();
+  if n < 3 || vals.is_empty() {
+    return no_data(root, job);
+  }
+  let (w, h) = root.dim_in_pixel();
+  let (w, h) = (w as f64, h as f64);
+  let top = round_title(root, job)?;
+  let (dmin, dmax) = vals
+    .iter()
+    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+      (a.min(*v), b.max(*v))
+    });
+  let (lo, hi) = bounded(
+    (
+      dmin.min(0.0),
+      if dmax > dmin.min(0.0) {
+        dmax
+      } else {
+        dmin.min(0.0) + 1.0
+      },
+    ),
+    job.scale.value_min,
+    job.scale.value_max,
+  );
+  // Nice ticks: about four steps.
+  let step = nice((hi - lo) / 4.0);
+  let lo = if job.scale.value_min.is_some() {
+    lo
+  } else {
+    (lo / step).floor() * step
+  };
+  let hi = if job.scale.value_max.is_some() {
+    hi
+  } else {
+    (hi / step).ceil() * step
+  };
+  let label_size = fs * 0.9;
+  let label_w = d
+    .categories
+    .iter()
+    .map(|c| text_width(c, label_size))
+    .fold(0.0, f64::max);
+  let margin = fs * 0.6;
+  let r = ((w - 2.0 * (label_w + 2.0 * margin)) / 2.0)
+    .min((h - top - 2.0 * margin - 2.0 * label_size) / 2.0)
+    .max(8.0);
+  let center = (w / 2.0, top + (h - top) / 2.0);
+  let tau = std::f64::consts::TAU;
+  let angle = |i: usize| -tau / 4.0 + tau * i as f64 / n as f64;
+  let point = |i: usize, rr: f64| {
+    let a = angle(i);
+    (center.0 + rr * a.cos(), center.1 + rr * a.sin())
+  };
+  let radius = |v: f64| ((v - lo) / (hi - lo)).clamp(0.0, 1.0) * r;
+  let (fg, bg) = (job.colors.fg, job.colors.bg);
+  // The grid color: the text color faded into the background.
+  let mix = |t: f64| {
+    let m = |a: u8, b: u8| (a as f64 * t + b as f64 * (1.0 - t)).round() as u8;
+    (m(fg.0, bg.0), m(fg.1, bg.1), m(fg.2, bg.2))
+  };
+  let grid = mix(0.25);
+  let no_clip = (0.0, 0.0, f64::MAX, f64::MAX);
+  let line = |pts: Vec<(f64, f64)>, width: f64, color| Stroke {
+    pts,
+    width,
+    color,
+    clip: no_clip,
+    alpha: 1.0,
+  };
+  let mut ov = Overlay::default();
+  let nf = &job.formats;
+  let fmt = nf.series(0);
+  let mut t = lo;
+  while t <= hi + step * 1e-9 {
+    let rr = radius(t);
+    let mut ring: Vec<(f64, f64)> = (0..n).map(|i| point(i, rr)).collect();
+    ring.push(ring[0]);
+    ov.strokes.push(line(ring, 1.0, grid));
+    // Tick value right of the top spoke.
+    if rr > 0.0 || t == lo {
+      ov.labels.push(Label {
+        text: nf.show(t, &fmt, |v| tick(&v)),
+        pos: ((center.0 + fs * 0.3) as i32, (center.1 - rr) as i32),
+        h: HPos::Left,
+        v: VPos::Center,
+        size: fs * 0.75,
+        color: mix(0.7),
+      });
+    }
+    t += step;
+  }
+  for i in 0..n {
+    ov.strokes.push(line(vec![center, point(i, r)], 1.0, grid));
+    let a = angle(i);
+    let (hp, vp) = outside_anchor(a.cos(), a.sin());
+    let p = point(i, r + fs * 0.4);
+    ov.labels.push(Label {
+      text: d.categories[i].clone(),
+      pos: (p.0.round() as i32, p.1.round() as i32),
+      h: hp,
+      v: vp,
+      size: label_size,
+      color: fg,
+    });
+  }
+  let data_w = (fs / 8.0).max(1.5);
+  let marker_d = (data_w * 3.2).max(5.0);
+  let mut entries = Vec::new();
+  for (si, s) in d.series.iter().enumerate() {
+    let tc = TAB10[si % TAB10.len()];
+    // An empty cell counts as the axis minimum (the center).
+    let pts: Vec<(f64, f64)> = (0..n)
+      .map(|i| point(i, radius(s.values.get(i).copied().flatten().unwrap_or(lo))))
+      .collect();
+    ov.fills.push((pts.clone(), tc, 0.15));
+    if job.markers {
+      for p in &pts {
+        ov.strokes.push(line(vec![*p], marker_d, tc));
+      }
+    }
+    let mut outline = pts;
+    outline.push(outline[0]);
+    ov.strokes.push(line(outline, data_w, tc));
+    entries.push((
+      s.name.clone(),
+      Sample::Line(job.markers.then_some(marker_d)),
+      tc,
+    ));
+  }
+  if job.legend {
+    ov.legend = Some(LegendSpec {
+      entries,
+      corner: SeriesLabelPosition::UpperRight,
+      area: (0, top as i32, w as i32, h as i32),
+      line_width: data_w,
+    });
+  }
+  Ok(ov)
+}
+
+/// Color of category `i` of `n` in round charts: the color cycle repeats, but the last
+/// slice must not match the first, which it touches.
+fn slice_color(i: usize, n: usize) -> (u8, u8, u8) {
+  let mut ci = i % TAB10.len();
+  if i == n - 1 && n > 1 && ci == 0 {
+    ci = 1;
+  }
+  TAB10[ci]
+}
+
+/// Draw a chart title above a round chart; returns the y below it.
+fn round_title<DB: DrawingBackend>(
+  root: &DrawingArea<DB, plotters::coord::Shift>,
+  job: &RenderJob,
+) -> DrawResult<f64>
+where
+  DB::ErrorType: 'static,
+{
+  let fs = job.font_px.max(8) as f64;
+  let mut top = fs * 0.6;
+  if !job.title.is_empty() {
+    let (w, _) = root.dim_in_pixel();
+    let style = (FONT, fs * 1.15)
+      .into_font()
+      .color(&rgb(job.colors.fg))
+      .pos(plotters::style::text_anchor::Pos::new(
+        HPos::Center,
+        VPos::Top,
+      ));
+    root.draw(&Text::new(
+      job.title.as_str(),
+      ((w / 2) as i32, (fs * 0.6) as i32),
+      style,
+    ))?;
+    top += fs * 1.8;
+  }
+  Ok(top)
+}
+
+/// Where a label outside a round chart goes for a direction: aligned away from the center.
+fn outside_anchor(cos: f64, sin: f64) -> (HPos, VPos) {
+  let h = if cos > 0.15 {
+    HPos::Left
+  } else if cos < -0.15 {
+    HPos::Right
+  } else {
+    HPos::Center
+  };
+  let v = if sin < -0.85 {
+    VPos::Bottom
+  } else if sin > 0.85 {
+    VPos::Top
+  } else {
+    VPos::Center
+  };
+  (h, v)
+}
+
+/// A pie of the first series' positive values, or a doughnut with a ring per series (the
+/// first inside), starting at 12 o'clock and going clockwise (like common spreadsheets). Category names
+/// outside, percentages inside the segments that are big enough.
 fn draw_pie<DB: DrawingBackend>(
   root: &DrawingArea<DB, plotters::coord::Shift>,
   job: &RenderJob,
@@ -2433,127 +3071,105 @@ where
   DB::ErrorType: 'static,
 {
   let fs = job.font_px.max(8) as f64;
-  let fg = rgb(job.colors.fg);
   let d = &job.data;
-  let slices: Vec<(String, f64)> = d
-    .series
-    .first()
-    .map(|s| {
-      d.categories
-        .iter()
-        .zip(&s.values)
-        .filter_map(|(c, v)| v.filter(|v| *v > 0.0).map(|v| (c.clone(), v)))
-        .collect()
-    })
-    .unwrap_or_default();
-  if slices.is_empty() {
+  let doughnut = job.kind == ChartKind::Doughnut;
+  let series: Vec<&Series> = if doughnut {
+    d.series.iter().collect()
+  } else {
+    d.series.iter().take(1).collect()
+  };
+  let ncat = d.categories.len();
+  let positive = |s: &Series, i: usize| s.values.get(i).copied().flatten().filter(|v| *v > 0.0);
+  let any = series
+    .iter()
+    .any(|s| (0..ncat).any(|i| positive(s, i).is_some()));
+  if !any {
     return no_data(root, job);
   }
   let (w, h) = root.dim_in_pixel();
   let (w, h) = (w as f64, h as f64);
-  let mut top = fs * 0.6;
-  if !job.title.is_empty() {
-    let style =
-      (FONT, fs * 1.15)
-        .into_font()
-        .color(&fg)
-        .pos(plotters::style::text_anchor::Pos::new(
-          HPos::Center,
-          VPos::Top,
-        ));
-    root.draw(&Text::new(
-      job.title.as_str(),
-      ((w / 2.0) as i32, (fs * 0.6) as i32),
-      style,
-    ))?;
-    top += fs * 1.8;
-  }
+  let top = round_title(root, job)?;
+  // Names outside: those of categories with a value in the outer ring.
+  let outer = series[series.len() - 1];
   let label_size = fs * 0.9;
-  let label_w = slices
-    .iter()
-    .map(|(name, _)| text_width(name, label_size))
+  let label_w = (0..ncat)
+    .filter(|&i| positive(outer, i).is_some())
+    .map(|i| text_width(&d.categories[i], label_size))
     .fold(0.0, f64::max);
   let margin = fs * 0.6;
   let r = ((w - 2.0 * (label_w + 2.0 * margin)) / 2.0)
     .min((h - top - 2.0 * margin - 2.0 * label_size) / 2.0)
     .max(8.0);
   let center = (w / 2.0, top + (h - top) / 2.0);
-  let total: f64 = slices.iter().map(|(_, v)| v).sum();
   let tau = std::f64::consts::TAU;
   let start = -tau / 4.0;
+  // Doughnut: the hole is half the radius; the rest is shared by the rings.
+  let hole = if doughnut { r * 0.5 } else { 0.0 };
+  let ring_w = (r - hole) / series.len() as f64;
   let mut spec = PieSpec {
     center,
-    r,
     start,
-    slices: Vec::new(),
+    rings: Vec::new(),
   };
   let mut labels = Vec::new();
-  let mut acc = 0.0;
-  let n = slices.len();
-  for (i, (name, v)) in slices.iter().enumerate() {
-    // The color cycle repeats; the last slice must not match the first, which it touches.
-    let mut ci = i % TAB10.len();
-    if i == n - 1 && n > 1 && ci == 0 {
-      ci = 1;
-    }
-    let color = TAB10[ci];
-    let frac = v / total;
-    let a0 = acc * tau;
-    acc += frac;
-    let a1 = acc * tau;
-    spec.slices.push((a1, color));
-    let mid = start + (a0 + a1) / 2.0;
-    let (cos, sin) = (mid.cos(), mid.sin());
-    let at = |rr: f64| {
-      (
-        (center.0 + rr * cos).round() as i32,
-        (center.1 + rr * sin).round() as i32,
-      )
-    };
-    let hpos = if cos > 0.15 {
-      HPos::Left
-    } else if cos < -0.15 {
-      HPos::Right
-    } else {
-      HPos::Center
-    };
-    let vpos = if sin < -0.85 {
-      VPos::Bottom
-    } else if sin > 0.85 {
-      VPos::Top
-    } else {
-      VPos::Center
-    };
-    labels.push(Label {
-      text: name.clone(),
-      pos: at(r + fs * 0.4),
-      h: hpos,
-      v: vpos,
-      size: label_size,
-      color: job.colors.fg,
-    });
-    if frac >= 0.04 {
-      let pct = frac * 100.0;
-      let text = if pct >= 10.0 {
-        format!("{pct:.0}%")
-      } else {
-        format!("{pct:.1}%")
+  for (ri, s) in series.iter().enumerate() {
+    let (r0, r1) = (hole + ring_w * ri as f64, hole + ring_w * (ri + 1) as f64);
+    let total: f64 = (0..ncat).filter_map(|i| positive(s, i)).sum();
+    let mut slices = Vec::new();
+    let mut acc = 0.0;
+    for i in 0..ncat {
+      let Some(v) = positive(s, i) else { continue };
+      let color = slice_color(i, ncat);
+      let frac = v / total;
+      let a0 = acc * tau;
+      acc += frac;
+      let a1 = acc * tau;
+      slices.push((a1, color));
+      let mid = start + (a0 + a1) / 2.0;
+      let (cos, sin) = (mid.cos(), mid.sin());
+      let at = |rr: f64| {
+        (
+          (center.0 + rr * cos).round() as i32,
+          (center.1 + rr * sin).round() as i32,
+        )
       };
-      // Black or white, whichever reads better on the slice.
-      let lum = 0.299 * color.0 as f64 + 0.587 * color.1 as f64 + 0.114 * color.2 as f64;
-      labels.push(Label {
-        text,
-        pos: at(r * 0.62),
-        h: HPos::Center,
-        v: VPos::Center,
-        size: fs * 0.8,
-        color: if lum > 150.0 {
-          (0, 0, 0)
+      if ri == series.len() - 1 {
+        let (hp, vp) = outside_anchor(cos, sin);
+        labels.push(Label {
+          text: d.categories[i].clone(),
+          pos: at(r + fs * 0.4),
+          h: hp,
+          v: vp,
+          size: label_size,
+          color: job.colors.fg,
+        });
+      }
+      // Percentages where the segment is big enough.
+      let arc = (a1 - a0) * (r0 + r1) / 2.0;
+      if frac >= 0.04 && ring_w >= fs * 0.9 && arc >= fs * 1.6 {
+        let pct = frac * 100.0;
+        let text = if pct >= 10.0 {
+          format!("{pct:.0}%")
         } else {
-          (255, 255, 255)
-        },
-      });
+          format!("{pct:.1}%")
+        };
+        let lum = 0.299 * color.0 as f64 + 0.587 * color.1 as f64 + 0.114 * color.2 as f64;
+        let mid_r = if doughnut { (r0 + r1) / 2.0 } else { r * 0.62 };
+        labels.push(Label {
+          text,
+          pos: at(mid_r),
+          h: HPos::Center,
+          v: VPos::Center,
+          size: fs * 0.8,
+          color: if lum > 150.0 {
+            (0, 0, 0)
+          } else {
+            (255, 255, 255)
+          },
+        });
+      }
     }
+    spec.rings.push((r0, r1, slices));
   }
   Ok(Overlay {
     pie: Some(spec),
@@ -2698,6 +3314,7 @@ mod tests {
           width: 4.0,
           color: (0, 0, 0),
           clip: (0.0, 0.0, 100.0, 100.0),
+          alpha: 1.0,
         },
       );
       buf.iter().map(|&v| (255 - v) as f64 / 255.0).sum::<f64>() / 3.0
@@ -2849,6 +3466,51 @@ mod tests {
     assert_eq!(log_tick(&7.0, 4.0), "1e7");
     assert_eq!(log_tick(&0.5, 4.0), "", "between decades on a wide axis");
     assert_eq!(log_tick(&0.5, 1.0), "3.162", "narrow axis");
+  }
+
+  #[test]
+  fn box_plot_statistics() {
+    // numpy.percentile([1..9, 30]) -> q1 3.25, median 5.5, q3 7.75; 30 is an outlier.
+    let v: Vec<f64> = (1..=9).map(f64::from).chain([30.0]).collect();
+    let st = box_stats(&v).unwrap();
+    assert_eq!((st.q1, st.median, st.q3), (3.25, 5.5, 7.75));
+    assert_eq!((st.low, st.high), (1.0, 9.0));
+    assert_eq!(st.outliers, [30.0]);
+    let one = box_stats(&[4.0]).unwrap();
+    assert_eq!((one.q1, one.median, one.high), (4.0, 4.0, 4.0));
+    assert!(box_stats(&[]).is_none());
+  }
+
+  #[test]
+  fn waterfall_running_total() {
+    let d = ChartData {
+      categories: ["Start", "Sales", "Costs", "Subtotal", "Tax", "Total"]
+        .map(String::from)
+        .to_vec(),
+      xs: vec![],
+      series: vec![Series {
+        name: String::new(),
+        values: vec![
+          Some(100.0),
+          Some(50.0),
+          Some(-30.0),
+          Some(999.0),
+          None,
+          Some(0.0),
+        ],
+      }],
+    };
+    let (segs, kinds) = waterfall(&d);
+    assert_eq!(segs[0], Some((0.0, 100.0)));
+    assert_eq!(segs[2], Some((150.0, 120.0)));
+    assert_eq!(kinds[2], Some(WaterfallBar::Decrease));
+    // "Subtotal" shows the running total; its own value is not added.
+    assert_eq!(
+      (segs[3], kinds[3]),
+      (Some((0.0, 120.0)), Some(WaterfallBar::Total))
+    );
+    assert_eq!((segs[4], kinds[4]), (None, None), "empty cell: no bar");
+    assert_eq!(segs[5], Some((0.0, 120.0)));
   }
 
   #[test]
@@ -3071,6 +3733,57 @@ mod tests {
     if let Ok(dir) = std::env::var("CALCRS_CHART_DUMP") {
       std::fs::write(format!("{dir}/scatter-dates.png"), png).unwrap();
     }
+    // The five newest types.
+    let mut nc = Chart::new(a("A1"), a("C13"), table);
+    nc.title = "New types".into();
+    let mut bub = sample();
+    bub.series[1].name = "Size".into();
+    bub.series[1].values = (1..=12).map(|x| Some((x * x) as f64)).collect();
+    nc.kind = ChartKind::Bubble;
+    nc.data_labels = false;
+    render("bubble", &nc, bub);
+    nc.kind = ChartKind::Doughnut;
+    render("doughnut", &nc, sample());
+    let mut boxes = sample();
+    boxes.series[0].values.push(Some(60.0));
+    boxes.categories.push("M13".into());
+    boxes.series[1].values.push(Some(3.0));
+    nc.kind = ChartKind::BoxPlot;
+    nc.data_labels = true;
+    render("box", &nc, boxes);
+    let wf = ChartData {
+      categories: ["Start", "Sales", "Service", "Costs", "Tax", "Total"]
+        .map(String::from)
+        .to_vec(),
+      xs: vec![],
+      series: vec![Series {
+        name: "Cash".into(),
+        values: vec![
+          Some(100.0),
+          Some(60.0),
+          Some(25.0),
+          Some(-70.0),
+          Some(-20.0),
+          None,
+        ],
+      }],
+    };
+    nc.kind = ChartKind::Waterfall;
+    render("waterfall", &nc, wf);
+    nc.kind = ChartKind::Radar;
+    nc.data_labels = false;
+    nc.markers = true;
+    let mut radar = sample();
+    radar.categories.truncate(6);
+    for s in &mut radar.series {
+      s.values.truncate(6);
+    }
+    radar.series[1].values[4] = Some(9.0);
+    render("radar", &nc, radar);
+    // Too few spokes or no numbers: a note instead.
+    let mut two = sample();
+    two.categories.truncate(2);
+    render("radar-empty", &nc, two);
     // Gridlines: value axis (horizontal bars: vertical lines), both axes.
     c.combo.clear();
     c.y2_title.clear();

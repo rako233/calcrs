@@ -519,23 +519,24 @@ impl ChartDialog {
   /// pies have no axes and no legend.
   pub fn shows(&self, field: usize) -> bool {
     let kind = self.chart.kind;
+    let round = kind.is_round();
+    let pie = matches!(kind, ChartKind::Pie | ChartKind::Doughnut);
     match field {
-      Self::X_TITLE
-      | Self::Y_TITLE
-      | Self::LEGEND
-      | Self::GRID
-      | Self::DATA_LABELS
-      | Self::VALUE_MIN
-      | Self::VALUE_MAX => kind != ChartKind::Pie,
-      // Shares of 100% on a log scale make no sense.
+      Self::X_TITLE | Self::Y_TITLE | Self::GRID | Self::DATA_LABELS => !round,
+      // A box plot names its series on the axis; pies name their slices.
+      Self::LEGEND => !pie && kind != ChartKind::BoxPlot,
+      Self::VALUE_MIN | Self::VALUE_MAX => !pie,
+      // Shares of 100% on a log scale make no sense; neither do running totals.
       Self::LOG => {
-        kind != ChartKind::Pie && !(kind.stacks() && self.chart.stacking == Stacking::Percent)
+        !round
+          && kind != ChartKind::Waterfall
+          && !(kind.stacks() && self.chart.stacking == Stacking::Percent)
       }
-      Self::LINES | Self::X_LOG => kind == ChartKind::Scatter,
+      Self::LINES | Self::TREND => kind == ChartKind::Scatter,
+      Self::X_LOG | Self::X_MIN | Self::X_MAX => kind.numeric_x(),
       Self::BIN_WIDTH => kind == ChartKind::Histogram,
       Self::STACKING => kind.stacks(),
-      Self::MARKERS => matches!(kind, ChartKind::Line | ChartKind::Combo),
-      Self::X_MIN | Self::X_MAX | Self::TREND => kind == ChartKind::Scatter,
+      Self::MARKERS => matches!(kind, ChartKind::Line | ChartKind::Combo | ChartKind::Radar),
       Self::TREND_EQUATION => kind == ChartKind::Scatter && self.chart.trend != Trend::None,
       Self::Y2_TITLE | Self::VALUE2_MIN | Self::VALUE2_MAX => kind == ChartKind::Combo,
       f if f >= Self::SERIES0 => f < self.fields(),
@@ -1132,6 +1133,20 @@ mod tests {
     d.chart.kind = ChartKind::Pie;
     let r = d.result().unwrap();
     assert!(!r.lines && !r.x_log && !r.data_labels && !r.log_scale);
+    // Newer types: which fields they show.
+    d.chart.kind = ChartKind::Radar;
+    assert!(d.shows(ChartDialog::MARKERS) && d.shows(ChartDialog::VALUE_MIN));
+    assert!(!d.shows(ChartDialog::X_TITLE) && !d.shows(ChartDialog::GRID));
+    d.chart.kind = ChartKind::BoxPlot;
+    assert!(!d.shows(ChartDialog::LEGEND) && d.shows(ChartDialog::LOG));
+    d.chart.kind = ChartKind::Waterfall;
+    assert!(!d.shows(ChartDialog::LOG) && d.shows(ChartDialog::DATA_LABELS));
+    d.chart.kind = ChartKind::Bubble;
+    assert!(d.shows(ChartDialog::X_LOG) && d.shows(ChartDialog::X_MIN));
+    assert!(!d.shows(ChartDialog::TREND) && !d.shows(ChartDialog::LINES));
+    d.chart.kind = ChartKind::Doughnut;
+    assert!(!d.shows(ChartDialog::LEGEND) && !d.shows(ChartDialog::VALUE_MIN));
+    d.chart.kind = ChartKind::Pie;
     // Existing bounds show in the fields.
     let mut c = d.chart.clone();
     c.scale.value_max = Some(2.5);

@@ -879,8 +879,9 @@ Decided and implemented 2026-12-15. Charts float over a sheet like in common spr
 with the Kitty graphics protocol in a matplotlib-like style.
 
 - **Model** (`chart::Chart`, `Sheet.charts`, drawn in list order, later on top): type
-  (`line`, `column` = vertical bars, `bar` = horizontal bars, `area`, `scatter`,
-  `histogram`, `pie`, `combo`; area, pie, combo and histogram added 2026-12-15), data range,
+  (`line`, `column` = vertical bars, `bar` = horizontal bars, `area`, `scatter`, `bubble`,
+  `histogram`, `box`, `waterfall`, `pie`, `doughnut`, `radar`, `combo`; all but the first
+  four added 2026-12-15), data range,
   `by_rows` (series in rows), `header` (series names in the first row / column), `labels`
   (category labels in the first column / row; x values for scatter), title, legend on/off,
   axis titles (`x_title`/`y_title`: the horizontal/vertical axis as on screen), `stacking`
@@ -945,6 +946,34 @@ with the Kitty graphics protocol in a matplotlib-like style.
     several series overlap see-through (alpha 0.6). Categories are not used.
   - Dialog: Data labels (not pie), Lines and Log scale (x) (scatter), Log scale, Bin width
     (histogram, number text, empty = auto). The dialog is 76 columns wide.
+- **Bubble, box, waterfall, doughnut, radar** (decided 2026-12-15, like common spreadsheets):
+  - Bubble: series come in pairs (values, sizes); `draw` reshapes the data to the value
+    series and keeps the sizes; area proportional to size (largest = 15% of the plot's
+    smaller side as diameter), alpha 0.6 (`Stroke.alpha`); no size series: equal bubbles;
+    sizes <= 0 skipped. Numeric x like scatter (10% margins, 6% on the value axis), x log
+    and bounds; no trendline/lines. Number formats by original series index (`orig`).
+  - Box (`box` in files): one box per series, series names as categories; `box_stats`:
+    quartiles by linear interpolation (numpy/matplotlib), whiskers at the most extreme
+    values within 1.5 IQR, outliers as dots; box filled (series color at 35%) with outline,
+    thick median line, caps; data label = median right of the box; no legend.
+  - Waterfall: first series; `waterfall()` turns values into floating bars on the running
+    total; categories whose name contains "total" (case-insensitive) show the running total
+    from 0 (own value ignored); empty cells give no bar. Colors increase tab10 blue,
+    decrease orange, total gray; legend Increase/Decrease/Total (only those present); thin
+    connectors at the running total; data labels = change (total: the sum); no log scale.
+  - Doughnut: `draw_pie` with rings (`PieSpec.rings`): hole 50% of the radius, one ring per
+    series (first inside); colors by category (`slice_color`) so a category matches across
+    rings; names outside the outer ring; percentages where the segment is big enough.
+  - Radar (`draw_radar`): spokes from 12 o'clock clockwise (at least 3 categories), radial
+    axis min(0, smallest)..largest on nice ticks (~4 steps, `nice`) or manual value bounds;
+    polygon grid and spokes in the faded text color, tick values right of the top spoke,
+    names outside; series filled at 15% (`fill_polygon`, `Overlay.fills`) with outline and
+    optional markers; empty cells count as the axis minimum; legend upper right.
+  - Dialog: the Type field shows the current type (`‹ waterfall ›  9 of 13`), cycled with
+    left/right; fields per type (`shows`): round types (pie, doughnut, radar) have no axis
+    titles, gridlines or data labels; radar keeps value bounds, markers, legend; box has no
+    legend; waterfall no log scale; bubble shares the scatter x fields. A hint line explains
+    the special data layouts (pie, doughnut, bubble, box, waterfall, radar).
 - **Number formats** (decided 2026-12-15): `RenderJob.formats` (`chart::NumFormats`): per
   series the display format of its first number cell, the format of the first number of
   the label cells (scatter x), and the `NumberSettings`; set by `App::chart_job`, part of

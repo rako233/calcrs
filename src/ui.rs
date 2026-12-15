@@ -510,7 +510,7 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
   } else {
     ("first row", "first column")
   };
-  let labels_hint = if c.kind == ChartKind::Scatter {
+  let labels_hint = if c.kind.numeric_x() {
     format!("{first_col} (x values)")
   } else {
     first_col.to_string()
@@ -525,7 +525,18 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
   let mut rows: Vec<(usize, Line)> = vec![
     (
       ChartDialog::TYPE,
-      choice("Type", ChartDialog::TYPE, &kinds, kind),
+      // Too many types for one line: the current one, cycled with left/right.
+      choice(
+        "Type",
+        ChartDialog::TYPE,
+        &[&format!(
+          "‹ {} ›  {} of {}",
+          kinds[kind],
+          kind + 1,
+          kinds.len()
+        )],
+        0,
+      ),
     ),
     (
       ChartDialog::DATA,
@@ -736,11 +747,20 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
     }
     lines.push(line);
   }
-  if c.kind == ChartKind::Pie {
-    lines.push(Line::from(Span::styled(
-      " A pie shows the first series (positive values only)",
-      st.menu_disabled,
-    )));
+  // How the data is used, for types that read it in a special way.
+  let hint = match c.kind {
+    ChartKind::Pie => Some("A pie shows the first series (positive values only)"),
+    ChartKind::Doughnut => Some("Each series is a ring, the first one inside"),
+    ChartKind::Bubble => Some("Series come in pairs: values, then bubble sizes"),
+    ChartKind::BoxPlot => Some("One box per series: quartiles, whiskers (1.5 IQR), outliers"),
+    ChartKind::Waterfall => {
+      Some("First series: changes; categories named ...total... show the sum")
+    }
+    ChartKind::Radar => Some("Categories are the spokes, each series an outline"),
+    _ => None,
+  };
+  if let Some(h) = hint {
+    lines.push(Line::from(Span::styled(format!(" {h}"), st.menu_disabled)));
   }
   lines.extend([Line::from(""), {
     let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
