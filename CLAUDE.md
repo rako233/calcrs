@@ -467,7 +467,7 @@ sheets:
 
 - `freeze`: first scrolling cell of frozen panes (see "Frozen panes"), e.g. `freeze: B2`.
 - `names` (top level), and per sheet `hidden_rows`, `hidden_columns`, `filter`,
-  `validation`, `print`, `row_heights`, `pivots`, and `note` per cell: see "Named ranges",
+  `validation`, `print`, `row_heights`, `pivots`, `merges`, and `note` per cell: see "Named ranges",
   "Hidden rows and columns", "AutoFilter", "Data validation", "Print to PDF", "Wrapped text
   and row heights", "Pivot tables", "Notes".
 - `charts`: charts of the sheet (see "Charts").
@@ -625,11 +625,12 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   with that underlined accelerator, `Esc`/`F10` close. See "Menu".
 - **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE` / `SETTINGS` /
   `CHART SETUP` / `EXPORT` / `IMPORT` / `NAMES` / `NAME` / `REPLACE` / `FILTER` /
-  `VALIDATION` / `PICK` / `PRINT` / `PIVOT`): the Format dialog, the range manager (see "Formatting"), the Sort
+  `VALIDATION` / `PICK` / `PRINT` / `PIVOT` / `DUPLICATES` / `SPLIT`): the Format dialog, the range manager (see "Formatting"), the Sort
   dialog (see "Sorting"), the conditional formats manager and rule dialog (see "Conditional
   formatting"), the Settings dialog, the Chart dialog (see "Charts"), import/export, the
   name manager and name dialog, Find & Replace, the AutoFilter column dialog, the
-  validation dialog, the list picker, the Print dialog and the pivot table dialog.
+  validation dialog, the list picker, the Print dialog, the pivot table dialog, remove
+  duplicates and text to columns.
 - **Chart** (status `CHART`, keymap `chart`): a selected chart is moved and resized (see
   "Charts").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
@@ -692,6 +693,7 @@ layer. Current actions:
   `edit_note`, `delete_note`, `border_outline`, `border_all`, `border_bottom`, `border_top`,
   `border_left`, `border_right`, `border_none`, `toggle_wrap`, `row_taller`, `row_shorter`,
   `row_auto`, `new_pivot`, `edit_pivot`, `refresh_pivots`, `delete_pivot`, `context_menu`,
+  `remove_duplicates`, `text_to_columns`, `merge_cells`, `merge_center`, `unmerge_cells`,
   `new_conditional_rule`, `new_chart`, `select_chart`, `edit_chart`, `delete_chart`,
   `copy_chart`, `paste_chart`, `duplicate_chart`, `export_chart`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
@@ -725,7 +727,8 @@ unhide / unhide all, `a a` / `a f` / `a x` AutoFilter / filter column / clear fi
 edit / delete note, `t o` / `t a` / `t b` / `t t` / `t l` / `t r` / `t n` border outline /
 all / bottom / top / left / right / none, `c w` / `c t` / `c s` / `c a` wrap / row taller /
 shorter / automatic, `j n` / `j e` / `j r` / `j d` new / edit / refresh / delete pivot table,
-`.` context menu (also `shift+f10`), `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+`.` context menu (also `shift+f10`), `d u` / `d t` remove duplicates / text to columns,
+`l m` / `l c` / `l u` merge / merge and center / unmerge, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `p n` / `p s` / `p e` / `p d` new / select / edit /
 delete chart, `p c` / `p v` / `p u` / `p p` copy / paste / duplicate / export chart, `:`
@@ -885,7 +888,7 @@ bar) for the selection or the clicked cell, mode `Mode::Context { item, x, y }` 
   action `context_menu` (`shift+f10`, `<leader> .`) at the cursor cell's screen position
   (from `TableLayout`).
 - Items, each a navigate action: Cut, Copy, Paste, Paste format only | Bold, Italic,
-  Underline, Wrap text | Border outline, Borders all, Border bottom, No borders | Format…,
+  Underline, Wrap text, Merge and center, Unmerge cells | Border outline, Borders all, Border bottom, No borders | Format…,
   Clear formatting, Add conditional rule… | Insert rows, Insert columns, Delete rows,
   Delete columns | Edit note…. Accelerators unique (checked with the bar menus); items
   whose letters are taken have none.
@@ -1104,6 +1107,59 @@ words cut) and do not spill; numbers, booleans and errors never wrap.
   fill by height.
 - File: style key `wrap: true`; per sheet `row_heights: { 4: 3 }` (row number from 1 ->
   lines, 1..=20).
+
+### Remove duplicates
+
+Decided 2026-12-15. Data › Remove duplicates… (`<leader> d u`, action `remove_duplicates`,
+mode `DUPLICATES`, `DedupDialog`): the range of `sort_target` (selection without header,
+or the current region with the sort header guess), a header switch and a check box per
+column (names from the header row, else `Column X`). OK (`App::remove_duplicates`):
+rows whose values in the checked columns equal an earlier row's (text without case,
+numbers exactly, empty equal to empty) are dropped; the kept rows move up within the
+range with content and cell formats (formulas shifted like sorted ones), the freed rows
+at the bottom are cleared; one undo step; "Removed N duplicate row(s); M unique row(s)
+remain" / "No duplicate rows found". Ranges with merged cells are refused.
+
+### Text to columns
+
+Decided 2026-12-15. Data › Text to columns… (`<leader> d t`, action `text_to_columns`,
+mode `SPLIT`, `SplitDialog`): the cells of one column (the selection, which must be one
+column, or the cursor's column of the current region). Fields: Delimiter (`auto` =
+`transfer::detect_delimiter` on the first cell, comma, semicolon, tab, space, other with a
+typed character), Several as one (drop empty pieces; always for spaces), Destination
+(cell, default the column's top). Each cell's displayed value is split with
+`transfer::parse_csv` (quotes respected); the dialog previews the first rows. OK writes
+the pieces from the destination on with `store_typed` (typed-input rules: numbers,
+dates, formats), the area as wide as the most pieces (missing ones clear their cell);
+cells with content in that area other than the source cells need a second OK
+("This replaces N cell(s)"). One undo step; the result is selected.
+
+### Merged cells
+
+Decided 2026-12-15, like common spreadsheets. `Sheet.merges: Vec<(CellAddr, CellAddr)>` (at least two
+cells, never overlapping; `Workbook::merge_at`, `merges_in`; `Op::SetMerges`).
+
+- Commands (Format menu; `<leader> l m` merge, `l c` merge and center, `l u` unmerge;
+  actions `merge_cells`, `merge_center`, `unmerge_cells`; the context menu has Merge and
+  center and Unmerge cells): merging the selection keeps only the top-left value (others
+  cleared, counted in the message), replaces merged areas inside the selection and
+  refuses partly overlapping ones; center sets the top-left's alignment (cell level);
+  unmerge removes the areas touching the selection. One undo step each.
+- Cursor: always on an area's top-left (`App::snap_cursor`: before each navigate key,
+  before drawing, after clicks); moving from a merged cell leaves the area in that
+  direction (`move_cursor`).
+- Table: the cells of a row are built per area: one `RowCell` as wide as the area's
+  visible columns of that part (`merged_cell`: the top-left's content, format and
+  highlight; blank in its style on the area's further rows). Merged cells neither spill
+  nor take spilled text. A merge across the freeze line shows its content in both parts.
+- PDF: the area's background is its top-left's, a fill covers the inner gridlines (its
+  outline redrawn), the top-left's text is drawn once across the area (clipped to it); no
+  spilling in or out.
+- Sorting and removing duplicates refuse ranges with merged cells. Inserted/deleted
+  rows/columns move and resize areas (`SheetData::shifted`; gone when fully deleted or
+  down to one cell). Copy/paste and cut do not carry merges.
+- File: per sheet `merges: [A1:D1, F2:F5]`; invalid, one-cell or overlapping areas are
+  load errors.
 
 ### Pivot tables
 
@@ -1597,14 +1653,16 @@ Concept (2026-12-09), implemented.
   Move right, Next sheet, Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze
   first column), **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
   Add conditional rule…, Conditional formats…, Column wider, Column narrower, Fit column
-  width, Wrap text, Row taller, Row shorter, Auto row height, Border outline, Borders all,
+  width, Wrap text, Merge cells, Merge and center, Unmerge cells, Row taller, Row shorter,
+  Auto row height, Border outline, Borders all,
   Border bottom, No borders, Hide rows, Hide columns, Unhide, Unhide all), **Data** (Sort ascending, Sort
-  descending, Sort…, AutoFilter on/off, Filter column…, Clear filters, Pivot table…, Edit
+  descending, Sort…, Remove duplicates…, Text to columns…, AutoFilter on/off, Filter
+  column…, Clear filters, Pivot table…, Edit
   pivot table…, Refresh pivot tables, Delete pivot table, Validation…, Pick
   from list…, New chart…, Select chart, Edit chart…, Delete chart, Copy chart, Paste chart,
   Duplicate chart, Export chart as PNG…, Define name…, Names…). Items whose letters are all
   taken have no accelerator (Replace…, Edit note…, Delete note, Filter column…, Names…,
-  the border, wrap, row height and pivot items).
+  the border, wrap, merge, row height, duplicates, text to columns and pivot items).
   Items without an action are shown disabled (none at the moment).
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
   confirmation like `Open`/`Quit` when there are unsaved changes.

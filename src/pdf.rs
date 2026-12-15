@@ -679,10 +679,28 @@ fn draw_cells(
     .last()
     .map_or(left, |x| x + cols.last().map_or(0.0, |c| c.1));
   let bottom = rows.last().map_or(top, |r| r.1 + r.2);
-  // Backgrounds.
+  // A merged area on this page: (x, y, width, height) and whether `a` is its first shown
+  // cell (where its top-left's text goes).
+  let merged = |a: CellAddr| -> Option<(CellAddr, f32, f32, f32, f32, bool)> {
+    let (lo, hi) = wb.merge_at(sheet, a)?;
+    let cs: Vec<usize> = (0..cols.len())
+      .filter(|&i| (lo.col..=hi.col).contains(&cols[i].0))
+      .collect();
+    let rs: Vec<&(u32, f32, f32)> = rows
+      .iter()
+      .filter(|r| (lo.row..=hi.row).contains(&r.0))
+      .collect();
+    let (c0, r0) = (*cs.first()?, *rs.first()?);
+    let w: f32 = cs.iter().map(|&i| cols[i].1).sum();
+    let h: f32 = rs.iter().map(|r| r.2).sum();
+    let first = cols[c0].0 == a.col && r0.0 == a.row;
+    Some((lo, xs[c0], r0.1, w, h, first))
+  };
+  // Backgrounds (a merged area takes its top-left's).
   for &(row, y, h) in rows {
     for (ci, (col, w)) in cols.iter().enumerate() {
-      let f = wb.display_format(sheet, CellAddr::new(*col, row));
+      let at = CellAddr::new(*col, row);
+      let f = wb.display_format(sheet, wb.merge_at(sheet, at).map_or(at, |m| m.0));
       if let Some(bg) = rgb(f.bg) {
         page.fill_rect(xs[ci], y, *w, h, bg);
       }
@@ -697,12 +715,44 @@ fn draw_cells(
       page.line(x, top, x, bottom, 0.3, GRID);
     }
   }
+  // Merged areas cover the gridlines inside them.
+  for &(row, _, _) in rows {
+    for (col, _) in cols {
+      if let Some((lo, x, y, w, h, true)) = merged(CellAddr::new(*col, row)) {
+        let bg = rgb(wb.display_format(sheet, lo).bg).unwrap_or((255, 255, 255));
+        page.fill_rect(x, y, w, h, bg);
+        if gridlines {
+          for (ax, ay, bx, by) in [
+            (x, y, x + w, y),
+            (x, y + h, x + w, y + h),
+            (x, y, x, y + h),
+            (x + w, y, x + w, y + h),
+          ] {
+            page.line(ax, ay, bx, by, 0.3, GRID);
+          }
+        }
+      }
+    }
+  }
   // Texts, clipped to their cell or the empty cells they spill into.
-  let empty = |ci: usize, row: u32| wb.raw(sheet, CellAddr::new(cols[ci].0, row)).is_empty();
+  let empty = |ci: usize, row: u32| {
+    let a = CellAddr::new(cols[ci].0, row);
+    wb.raw(sheet, a).is_empty() && wb.merge_at(sheet, a).is_none()
+  };
   for &(row, y, h) in rows {
     let row = &row;
     for (ci, (col, w)) in cols.iter().enumerate() {
-      let a = CellAddr::new(*col, *row);
+      let mut a = CellAddr::new(*col, *row);
+      // A merged area: its top-left's text across the whole area, once.
+      let (mut xs_ci, mut w, mut y, mut h) = (xs[ci], *w, y, h);
+      if let Some((lo, mx, my, mw, mh, first)) = merged(a) {
+        if !first {
+          continue;
+        }
+        a = lo;
+        (xs_ci, w, y, h) = (mx, mw, my, mh);
+      }
+      let (w, xs_ci) = (&w, xs_ci);
       let v = wb.value(sheet, a);
       if matches!(v, Value::Empty) {
         continue;
@@ -712,13 +762,13 @@ fn draw_cells(
       if f.wrap == Some(true) && matches!(v, Value::Text(_)) {
         let font = Font::of(f.bold == Some(true), f.italic == Some(true));
         let color = rgb(f.fg).unwrap_or(BLACK);
-        page.clip(xs[ci], y, *w, h);
+        page.clip(xs_ci, y, *w, h);
         for (k, line) in wb.wrapped_lines(sheet, a, nums).iter().enumerate() {
           let tw = text_width(line, font, FONT);
           let tx = match f.align.unwrap_or(Align::General) {
-            Align::Right => xs[ci] + w - PAD - tw,
-            Align::Center => xs[ci] + (w - tw) / 2.0,
-            _ => xs[ci] + PAD,
+            Align::Right => xs_ci + w - PAD - tw,
+            Align::Center => xs_ci + (w - tw) / 2.0,
+            _ => xs_ci + PAD,
           };
           let base = y + k as f32 * ROW_PT + FONT;
           page.text(tx, base, line, font, FONT, color);
@@ -747,8 +797,8 @@ fn draw_cells(
       }
       let tw = text_width(&text, font, FONT);
       // The clip area: the cell, grown over empty neighbours when text spills.
-      let (mut x0, mut x1) = (xs[ci], xs[ci] + w);
-      if !number && tw > w - 2.0 * PAD {
+      let (mut x0, mut x1) = (xs_ci, xs_ci + w);
+      if !number && tw > w - 2.0 * PAD && wb.merge_at(sheet, a).is_none() {
         let spill_right = matches!(align, Align::Left | Align::Center);
         let spill_left = matches!(align, Align::Right | Align::Center);
         let mut k = ci + 1;
@@ -763,9 +813,9 @@ fn draw_cells(
         }
       }
       let tx = match align {
-        Align::Right => xs[ci] + w - PAD - tw,
-        Align::Center => xs[ci] + (w - tw) / 2.0,
-        _ => xs[ci] + PAD,
+        Align::Right => xs_ci + w - PAD - tw,
+        Align::Center => xs_ci + (w - tw) / 2.0,
+        _ => xs_ci + PAD,
       };
       let base = y + FONT;
       let color = rgb(f.fg).unwrap_or(BLACK);
@@ -1016,6 +1066,33 @@ mod tests {
     };
     assert_eq!(y("one two") - y("three"), ROW_PT);
     assert_eq!(y("one two") - y("below"), 3.0 * ROW_PT);
+  }
+
+  #[test]
+  fn merged_cells_print_as_one() {
+    let mut wb = Workbook::new();
+    wb.set_cell(0, CellAddr::new(0, 0), "Title");
+    wb.set_cell(0, CellAddr::new(1, 0), "hidden");
+    wb.set_cell(0, CellAddr::new(0, 1), "x");
+    wb.sheets[0]
+      .merges
+      .push((CellAddr::new(0, 0), CellAddr::new(2, 0)));
+    let nums = NumberSettings::default();
+    let (pdf, _) = print(PrintJob {
+      book: &wb,
+      sheet: 0,
+      lo: CellAddr::new(0, 0),
+      hi: CellAddr::new(2, 1),
+      numbers: &nums,
+      title: "S".into(),
+      charts: Vec::new(),
+      settings: &PrintSettings::default(),
+    });
+    let s = &content_streams(&pdf)[0];
+    assert!(s.contains("(Title) Tj"));
+    assert!(!s.contains("(hidden) Tj"), "only the top-left value");
+    // The area is filled white over the inner gridlines: 3 columns of 50 pt.
+    assert!(s.contains(" 150.00 12.00 re f"), "{s}");
   }
 
   /// The decompressed content streams (the ones that are text).

@@ -87,6 +87,8 @@ pub struct Sheet {
   pub row_heights: BTreeMap<u32, u16>,
   /// Pivot tables whose output is on this sheet.
   pub pivots: Vec<Pivot>,
+  /// Merged cell areas (top-left, bottom-right; at least two cells, not overlapping).
+  pub merges: Vec<(CellAddr, CellAddr)>,
   /// Fitted heights of rows with wrapped text (derived, see `Workbook::refit`).
   pub auto_heights: BTreeMap<u32, u16>,
 }
@@ -126,6 +128,8 @@ pub struct SheetData {
   pub row_heights: BTreeMap<u32, u16>,
   /// Pivot tables whose output is on this sheet.
   pub pivots: Vec<Pivot>,
+  /// Merged cell areas (top-left, bottom-right; at least two cells, not overlapping).
+  pub merges: Vec<(CellAddr, CellAddr)>,
 }
 
 impl SheetData {
@@ -224,6 +228,13 @@ impl SheetData {
         };
         Some(AutoFilter { lo, hi, columns })
       }),
+      // Merged areas move and grow/shrink like ranges; gone when deleted or one cell.
+      merges: self
+        .merges
+        .iter()
+        .filter_map(|(lo, hi)| shift.rect(*lo, *hi))
+        .filter(|(lo, hi)| lo != hi)
+        .collect(),
       pivots: self
         .pivots
         .iter()
@@ -455,6 +466,7 @@ impl Workbook {
         print: data.print,
         row_heights: data.row_heights,
         pivots: data.pivots,
+        merges: data.merges,
         auto_heights: BTreeMap::new(),
       });
     }
@@ -494,6 +506,7 @@ impl Workbook {
         print: PrintSettings::default(),
         row_heights: BTreeMap::new(),
         pivots: Vec::new(),
+        merges: Vec::new(),
         auto_heights: BTreeMap::new(),
       },
     );
@@ -536,6 +549,7 @@ impl Workbook {
       print: s.print,
       row_heights: s.row_heights.clone(),
       pivots: s.pivots.clone(),
+      merges: s.merges.clone(),
     }
   }
 
@@ -569,6 +583,7 @@ impl Workbook {
         print: data.print,
         row_heights: data.row_heights.clone(),
         pivots: data.pivots.clone(),
+        merges: data.merges.clone(),
         auto_heights: BTreeMap::new(),
       },
     );
@@ -581,6 +596,23 @@ impl Workbook {
       .get(&col)
       .copied()
       .unwrap_or(DEFAULT_COL_WIDTH)
+  }
+
+  /// The merged area a cell belongs to.
+  pub fn merge_at(&self, sheet: usize, a: CellAddr) -> Option<(CellAddr, CellAddr)> {
+    self.sheets[sheet]
+      .merges
+      .iter()
+      .find(|(lo, hi)| a.col >= lo.col && a.col <= hi.col && a.row >= lo.row && a.row <= hi.row)
+      .copied()
+  }
+
+  /// Whether any merged area overlaps a rectangle.
+  pub fn merges_in(&self, sheet: usize, lo: CellAddr, hi: CellAddr) -> bool {
+    self.sheets[sheet]
+      .merges
+      .iter()
+      .any(|(a, b)| a.col <= hi.col && b.col >= lo.col && a.row <= hi.row && b.row >= lo.row)
   }
 
   /// Height of a row in screen lines: set by hand, else fitted to wrapped text, else 1.
@@ -905,6 +937,7 @@ impl Workbook {
     s.print = data.print;
     s.row_heights = data.row_heights.clone();
     s.pivots = data.pivots.clone();
+    s.merges = data.merges.clone();
     self.rebuild();
   }
 

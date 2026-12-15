@@ -1000,6 +1000,203 @@ impl PivotDialog {
   }
 }
 
+/// Remove duplicates: the range, whether its first row is a header, and the columns that
+/// are compared.
+#[derive(Debug, Clone)]
+pub struct DedupDialog {
+  pub lo: CellAddr,
+  pub hi: CellAddr,
+  pub header: bool,
+  /// Per column of the range: header text (or "") and whether it is compared.
+  pub cols: Vec<(String, bool)>,
+  /// Focused line: 0 header, 1 select all, 2.. the columns.
+  pub cursor: usize,
+}
+
+impl DedupDialog {
+  /// The name shown for column `i`: its header text with a header row, else its letters.
+  pub fn name(&self, i: usize) -> String {
+    let letters = format!(
+      "Column {}",
+      crate::address::col_to_letters(self.lo.col + i as u32)
+    );
+    match &self.cols[i].0 {
+      t if self.header && !t.trim().is_empty() => t.clone(),
+      _ => letters,
+    }
+  }
+
+  pub fn move_cursor(&mut self, step: isize) {
+    let n = (self.cols.len() + 2) as isize;
+    self.cursor = (self.cursor as isize + step).rem_euclid(n) as usize;
+  }
+
+  pub fn toggle(&mut self) {
+    match self.cursor {
+      0 => self.header = !self.header,
+      1 => {
+        let all = self.cols.iter().all(|c| c.1);
+        for c in &mut self.cols {
+          c.1 = !all;
+        }
+      }
+      k => {
+        if let Some(c) = self.cols.get_mut(k - 2) {
+          c.1 = !c.1;
+        }
+      }
+    }
+  }
+}
+
+/// How text to columns splits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Split {
+  /// The most frequent of `,` `;` tab in the first cell (like CSV import).
+  Auto,
+  Comma,
+  Semicolon,
+  Tab,
+  Space,
+  /// The character typed in the dialog.
+  Other,
+}
+
+impl Split {
+  pub const ALL: [Split; 6] = [
+    Split::Auto,
+    Split::Comma,
+    Split::Semicolon,
+    Split::Tab,
+    Split::Space,
+    Split::Other,
+  ];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      Split::Auto => "auto",
+      Split::Comma => "comma",
+      Split::Semicolon => "semicolon",
+      Split::Tab => "tab",
+      Split::Space => "space",
+      Split::Other => "other",
+    }
+  }
+}
+
+/// Text to columns: the column cells, how to split, where to put the pieces.
+#[derive(Debug, Clone)]
+pub struct SplitDialog {
+  pub lo: CellAddr,
+  pub hi: CellAddr,
+  pub split: Split,
+  /// The character for `Split::Other`.
+  pub other: String,
+  /// Several delimiters in a row count as one (no empty pieces).
+  pub merge: bool,
+  /// Top-left cell of the result (text).
+  pub dest: String,
+  pub field: usize,
+  /// The user was told that cells will be replaced: the next OK goes ahead.
+  pub confirmed: bool,
+}
+
+impl SplitDialog {
+  pub const SPLIT: usize = 0;
+  pub const OTHER: usize = 1;
+  pub const MERGE: usize = 2;
+  pub const DEST: usize = 3;
+  pub const FIELDS: usize = 4;
+
+  pub fn new(lo: CellAddr, hi: CellAddr) -> Self {
+    Self {
+      lo,
+      hi,
+      split: Split::Auto,
+      other: String::new(),
+      merge: false,
+      dest: lo.to_string(),
+      field: Self::SPLIT,
+      confirmed: false,
+    }
+  }
+
+  pub fn shows(&self, field: usize) -> bool {
+    field != Self::OTHER || self.split == Split::Other
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    loop {
+      self.field = (self.field as isize + step).rem_euclid(Self::FIELDS as isize) as usize;
+      if self.shows(self.field) {
+        break;
+      }
+    }
+  }
+
+  pub fn change(&mut self, step: isize) {
+    self.confirmed = false;
+    match self.field {
+      Self::SPLIT => self.split = cycle(&Split::ALL, self.split, step),
+      Self::MERGE => self.merge = !self.merge,
+      _ => {}
+    }
+  }
+
+  pub fn type_char(&mut self, c: char) {
+    self.confirmed = false;
+    match self.field {
+      Self::OTHER => self.other = c.to_string(),
+      Self::DEST => self.dest.push(c),
+      _ if c == ' ' => self.change(1),
+      _ => {}
+    }
+  }
+
+  pub fn delete(&mut self) {
+    self.confirmed = false;
+    match self.field {
+      Self::OTHER => self.other.clear(),
+      Self::DEST => {
+        self.dest.pop();
+      }
+      _ => {}
+    }
+  }
+
+  /// The delimiter for a text (auto looks at it).
+  pub fn delimiter(&self, sample: &str) -> Option<char> {
+    Some(match self.split {
+      Split::Auto => crate::transfer::detect_delimiter(sample),
+      Split::Comma => ',',
+      Split::Semicolon => ';',
+      Split::Tab => '\t',
+      Split::Space => ' ',
+      Split::Other => self.other.chars().next()?,
+    })
+  }
+
+  /// The pieces of one cell's text: quotes are respected like CSV; with `merge` (and
+  /// always for spaces) empty pieces between delimiters are dropped.
+  pub fn pieces(&self, text: &str, delim: char) -> Vec<String> {
+    let row = crate::transfer::parse_csv(text, delim)
+      .into_iter()
+      .next()
+      .unwrap_or_default();
+    let mut out: Vec<String> = row
+      .into_iter()
+      .map(|it| match it {
+        crate::transfer::Item::Text(t) => t,
+        _ => String::new(),
+      })
+      .collect();
+    if self.merge || delim == ' ' {
+      out.retain(|p| !p.is_empty());
+    }
+    out
+  }
+}
+
 /// The Print dialog: what to print, the sheet's page setup and the PDF file.
 #[derive(Debug, Clone)]
 pub struct PrintDialog {

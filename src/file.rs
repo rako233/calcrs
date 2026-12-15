@@ -817,6 +817,9 @@ struct SheetData {
   print: Option<PrintFile>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pivots: Vec<PivotFile>,
+  /// Merged areas: `A1:C1`.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  merges: Vec<String>,
   /// Row heights set by hand, in screen lines, by row number (from 1).
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   row_heights: BTreeMap<u32, u16>,
@@ -996,6 +999,11 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
         print: PrintFile::from_settings(&s.print),
         row_heights: s.row_heights.iter().map(|(r, h)| (r + 1, *h)).collect(),
         pivots: s.pivots.iter().map(PivotFile::from_pivot).collect(),
+        merges: s
+          .merges
+          .iter()
+          .map(|(lo, hi)| format!("{lo}:{hi}"))
+          .collect(),
         validation: s
           .validation
           .iter()
@@ -1215,6 +1223,22 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
         .iter()
         .map(|p| p.to_pivot(&sheet_name))
         .collect::<anyhow::Result<_>>()?,
+      merges: {
+        let mut list: Vec<(CellAddr, CellAddr)> = Vec::new();
+        for m in &s.merges {
+          let (lo, hi) = parse_range(&m.to_ascii_uppercase())
+            .filter(|(lo, hi)| lo != hi)
+            .with_context(|| format!("sheet '{sheet_name}': invalid merged area '{m}'"))?;
+          if list
+            .iter()
+            .any(|(a, b)| a.col <= hi.col && b.col >= lo.col && a.row <= hi.row && b.row >= lo.row)
+          {
+            bail!("sheet '{sheet_name}': merged area {m} overlaps another one");
+          }
+          list.push((lo, hi));
+        }
+        list
+      },
       row_heights: s
         .row_heights
         .iter()

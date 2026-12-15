@@ -13,13 +13,15 @@ they are readable and work well with git, and sheets can be printed to PDF.
 3. [Formulas](formulas.md): references, named ranges, operators, errors, dates and times,
    formula help
 4. [Function reference](functions.md): all functions with their arguments
-5. [Formatting](formatting.md): text attributes, colors, number formats, column widths,
+5. [Formatting](formatting.md): text attributes, colors, number formats, merged cells,
+   wrapped text, borders, column widths,
    the Format dialog, range formats
 6. [Conditional formatting](conditional-formatting.md): rules, banding, top N, color
    scales, data bars, icon sets
 7. [Charts](charts.md): line, column, bar and scatter charts over the sheet (Kitty graphics)
-8. [Data and files](data-and-files.md): sorting, AutoFilter, pivot tables, data validation,
-   saving and opening, printing to PDF, import/export, the file format
+8. [Data and files](data-and-files.md): sorting, removing duplicates, text to columns,
+   AutoFilter, pivot tables, data validation, saving and opening, printing to PDF,
+   import/export, the file format
 9. [Settings and themes](settings.md): the Settings dialog, `config.yaml`, themes, own key
    bindings
 10. [Key reference](keys.md): all default keys, menus and the command line

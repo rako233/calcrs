@@ -16,7 +16,8 @@ use crate::dialog::{
   SortKey, TransferDialog,
 };
 use crate::dialog::{
-  FilterDialog, PivotDialog, PrintDialog, ReplaceDialog, ReplaceScope, ValidationDialog,
+  DedupDialog, FilterDialog, PivotDialog, PrintDialog, ReplaceDialog, ReplaceScope, SplitDialog,
+  ValidationDialog,
 };
 use crate::file;
 use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
@@ -130,6 +131,10 @@ pub enum Mode {
   Print,
   /// The pivot table dialog (`App::pivot_dialog`).
   Pivot,
+  /// Remove duplicates (`App::dedup_dialog`).
+  Dedup,
+  /// Text to columns (`App::split_dialog`).
+  Split,
   /// The context menu (`menu::CONTEXT`) opened at screen position `x`, `y`, `item`
   /// selected.
   Context {
@@ -217,6 +222,8 @@ impl Mode {
       Mode::Validation => "VALIDATION",
       Mode::Print => "PRINT",
       Mode::Pivot => "PIVOT",
+      Mode::Dedup => "DUPLICATES",
+      Mode::Split => "SPLIT",
       Mode::Pick { .. } => "PICK",
     }
   }
@@ -241,6 +248,8 @@ impl Mode {
       | Mode::Validation
       | Mode::Print
       | Mode::Pivot
+      | Mode::Dedup
+      | Mode::Split
       | Mode::Pick { .. } => KeyMode::Dialog,
       Mode::Chart { .. } => KeyMode::Chart,
     }
@@ -433,6 +442,9 @@ pub struct App {
   pub print_dialog: Option<PrintDialog>,
   /// State of the pivot table dialog while it is open.
   pub pivot_dialog: Option<PivotDialog>,
+  /// State of the remove duplicates / text to columns dialogs while open.
+  pub dedup_dialog: Option<DedupDialog>,
+  pub split_dialog: Option<SplitDialog>,
   /// State of the validation dialog while it is open; values of the list picker.
   pub validation_dialog: Option<ValidationDialog>,
   pub pick_items: Vec<String>,
@@ -509,6 +521,8 @@ impl App {
       validation_dialog: None,
       print_dialog: None,
       pivot_dialog: None,
+      dedup_dialog: None,
+      split_dialog: None,
       heights_key: None,
       pick_items: Vec::new(),
       chart_clip: None,
@@ -646,6 +660,9 @@ impl App {
   }
 
   pub fn handle_key(&mut self, chord: Chord) {
+    if self.mode == Mode::Navigate {
+      self.snap_cursor();
+    }
     self.message = None;
     let confirm = self.confirm.take();
     self.pending.push(chord);
@@ -772,6 +789,18 @@ impl App {
         }
         self.refresh_pivot_names();
       }
+      Mode::Dedup => {
+        if c == ' '
+          && let Some(d) = self.dedup_dialog.as_mut()
+        {
+          d.toggle();
+        }
+      }
+      Mode::Split => {
+        if let Some(d) = self.split_dialog.as_mut() {
+          d.type_char(c);
+        }
+      }
       Mode::Pick { .. } => {}
     }
   }
@@ -858,6 +887,8 @@ impl App {
       Mode::Validation => self.run_validation(a),
       Mode::Print => self.run_print(a),
       Mode::Pivot => self.run_pivot(a),
+      Mode::Dedup => self.run_dedup(a),
+      Mode::Split => self.run_split(a),
       Mode::Pick { item } => self.run_pick(a, item),
     }
   }
@@ -1405,6 +1436,11 @@ impl App {
           .map_or(3, |r| r.1);
         self.open_context(x, y);
       }
+      Action::MergeCells => self.merge(false),
+      Action::MergeCenter => self.merge(true),
+      Action::Unmerge => self.unmerge(),
+      Action::RemoveDuplicates => self.open_dedup(),
+      Action::TextToColumns => self.open_split(),
       Action::NewPivot => self.open_pivot_dialog(None),
       Action::EditPivot => match self.pivot_at_cursor() {
         Some(i) => self.open_pivot_dialog(Some(i)),
@@ -2166,6 +2202,360 @@ impl App {
     }
   }
 
+  // ---- merged cells
+
+  /// The cursor stands on the top-left cell of a merged area, never inside it.
+  pub fn snap_cursor(&mut self) {
+    if let Some((lo, _)) = self.book.merge_at(self.active_sheet, self.cursor) {
+      self.cursor = lo;
+    }
+  }
+
+  /// Merge the selection into one cell (only the top-left value stays, like common spreadsheets); with
+  /// `center` its text is centered. Merged areas inside the selection are replaced, partly
+  /// overlapping ones refused. One undo step.
+  fn merge(&mut self, center: bool) {
+    let sheet = self.active_sheet;
+    let (lo, hi) = self.selection();
+    if lo == hi {
+      self.message = Some("Select the cells to merge".into());
+      return;
+    }
+    let inside = |(a, b): &(CellAddr, CellAddr)| {
+      a.col >= lo.col && a.row >= lo.row && b.col <= hi.col && b.row <= hi.row
+    };
+    let overlaps = |(a, b): &(CellAddr, CellAddr)| {
+      a.col <= hi.col && b.col >= lo.col && a.row <= hi.row && b.row >= lo.row
+    };
+    if let Some((a, b)) = self.book.sheets[sheet]
+      .merges
+      .iter()
+      .find(|m| overlaps(m) && !inside(m))
+    {
+      self.message = Some(format!("The selection overlaps the merged cells {a}:{b}"));
+      return;
+    }
+    let loc = self.location();
+    let mut ops = Vec::new();
+    let mut dropped = 0;
+    for row in lo.row..=hi.row {
+      for col in lo.col..=hi.col {
+        let a = CellAddr::new(col, row);
+        if a != lo && !self.book.raw(sheet, a).is_empty() {
+          dropped += 1;
+          self.set_cell_op(&mut ops, sheet, a, "");
+        }
+      }
+    }
+    let mut merges: Vec<(CellAddr, CellAddr)> = self.book.sheets[sheet]
+      .merges
+      .iter()
+      .filter(|m| !inside(m))
+      .copied()
+      .collect();
+    merges.push((lo, hi));
+    let old = std::mem::replace(&mut self.book.sheets[sheet].merges, merges.clone());
+    ops.push(Op::SetMerges {
+      sheet: loc.sheet,
+      old,
+      new: merges,
+    });
+    if center {
+      let f = Format {
+        align: Some(crate::format::Align::Center),
+        ..self.book.format(sheet, lo)
+      };
+      let f = f.without_inherited(&self.book.inherited_format(sheet, lo));
+      self.set_format_op(&mut ops, sheet, lo, f);
+    }
+    self.history.record(ops, loc);
+    self.anchor = None;
+    self.cursor = lo;
+    self.message = Some(if dropped > 0 {
+      format!("Merged {lo}:{hi}; kept the top-left value ({dropped} other value(s) removed)")
+    } else {
+      format!("Merged {lo}:{hi}")
+    });
+  }
+
+  /// Unmerge the merged areas in the selection (or at the cursor); one undo step.
+  fn unmerge(&mut self) {
+    let sheet = self.active_sheet;
+    let (lo, hi) = self.selection();
+    let old = self.book.sheets[sheet].merges.clone();
+    let new: Vec<(CellAddr, CellAddr)> = old
+      .iter()
+      .filter(|(a, b)| !(a.col <= hi.col && b.col >= lo.col && a.row <= hi.row && b.row >= lo.row))
+      .copied()
+      .collect();
+    if new.len() == old.len() {
+      self.message = Some("No merged cells here".into());
+      return;
+    }
+    let loc = self.location();
+    self.book.sheets[sheet].merges = new.clone();
+    self.history.record(
+      vec![Op::SetMerges {
+        sheet: loc.sheet,
+        old,
+        new,
+      }],
+      loc,
+    );
+    self.message = Some("Cells unmerged".into());
+  }
+
+  // ---- remove duplicates, text to columns
+
+  fn open_dedup(&mut self) {
+    let (lo, hi, header) = self.sort_target();
+    if lo.row == hi.row && !self.has_range() {
+      self.message = Some("Select a table (or put the cursor in one)".into());
+      return;
+    }
+    let sheet = self.active_sheet;
+    let cols = (lo.col..=hi.col)
+      .map(|c| {
+        (
+          self.book.value(sheet, CellAddr::new(c, lo.row)).display(),
+          true,
+        )
+      })
+      .collect();
+    self.dedup_dialog = Some(DedupDialog {
+      lo,
+      hi,
+      header,
+      cols,
+      cursor: 2,
+    });
+    self.mode = Mode::Dedup;
+  }
+
+  fn run_dedup(&mut self, a: Action) {
+    let Some(d) = self.dedup_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_cursor(1),
+      Action::DialogPrev => d.move_cursor(-1),
+      Action::DialogLeft | Action::DialogRight => d.toggle(),
+      Action::DialogCancel => {
+        self.dedup_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      Action::DialogOk => {
+        let d = d.clone();
+        let keys: Vec<u32> = (0..d.cols.len() as u32)
+          .filter(|i| d.cols[*i as usize].1)
+          .collect();
+        if keys.is_empty() {
+          self.message = Some("Choose at least one column".into());
+          return;
+        }
+        self.dedup_dialog = None;
+        self.mode = Mode::Navigate;
+        self.remove_duplicates(d.lo, d.hi, d.header, &keys);
+      }
+      _ => {}
+    }
+  }
+
+  /// Remove the rows of a range whose values in the `keys` columns (offsets) repeat an
+  /// earlier row (text without case); the rows below move up within the range, the freed
+  /// rows at its bottom are cleared. Formulas move like sorted ones. One undo step.
+  fn remove_duplicates(&mut self, lo: CellAddr, hi: CellAddr, header: bool, keys: &[u32]) {
+    let sheet = self.active_sheet;
+    if self.book.merges_in(sheet, lo, hi) {
+      self.message = Some("Cannot remove rows of a range with merged cells".into());
+      return;
+    }
+    let top = lo.row + u32::from(header);
+    if top > hi.row {
+      self.message = Some("Nothing below the header".into());
+      return;
+    }
+    // A row's key: the compared values, text in lower case.
+    let key = |r: u32| -> Vec<String> {
+      keys
+        .iter()
+        .map(
+          |k| match self.book.value(sheet, CellAddr::new(lo.col + k, r)) {
+            Value::Text(t) => format!("t{}", t.to_lowercase()),
+            Value::Number(n) => format!("n{n}"),
+            Value::Bool(b) => format!("b{b}"),
+            Value::Empty => "e".into(),
+            Value::Error(e) => format!("x{}", e.as_str()),
+          },
+        )
+        .collect()
+    };
+    let mut seen = std::collections::HashSet::new();
+    let kept: Vec<u32> = (top..=hi.row).filter(|r| seen.insert(key(*r))).collect();
+    let removed = (hi.row - top + 1) as usize - kept.len();
+    if removed == 0 {
+      self.message = Some("No duplicate rows found".into());
+      return;
+    }
+    // Content and formats of the kept rows, read before anything changes.
+    let rows: Vec<(u32, Vec<(String, Format)>)> = kept
+      .iter()
+      .map(|&r| {
+        let cells = (lo.col..=hi.col)
+          .map(|c| {
+            let a = CellAddr::new(c, r);
+            (
+              self.book.raw(sheet, a).to_string(),
+              self.book.format(sheet, a),
+            )
+          })
+          .collect();
+        (r, cells)
+      })
+      .collect();
+    let loc = self.location();
+    let mut ops = Vec::new();
+    for (i, (src, cells)) in rows.iter().enumerate() {
+      let row = top + i as u32;
+      let dr = row as i64 - *src as i64;
+      for (k, (raw, format)) in cells.iter().enumerate() {
+        let addr = CellAddr::new(lo.col + k as u32, row);
+        let new = match raw.strip_prefix('=') {
+          Some(f) if dr != 0 => format!("={}", shift_references(f, 0, dr)),
+          _ => raw.clone(),
+        };
+        self.set_cell_op(&mut ops, sheet, addr, &new);
+        self.set_format_op(&mut ops, sheet, addr, *format);
+      }
+    }
+    for row in top + kept.len() as u32..=hi.row {
+      for col in lo.col..=hi.col {
+        let addr = CellAddr::new(col, row);
+        self.set_cell_op(&mut ops, sheet, addr, "");
+        self.set_format_op(&mut ops, sheet, addr, Format::default());
+      }
+    }
+    self.history.record(ops, loc);
+    self.anchor = Some(lo);
+    self.cursor = hi;
+    self.message = Some(format!(
+      "Removed {removed} duplicate row(s); {} unique row(s) remain",
+      kept.len()
+    ));
+  }
+
+  /// Text to columns for the selection (one column) or the cursor's column of the table
+  /// around it.
+  fn open_split(&mut self) {
+    let (lo, hi) = if self.has_range() {
+      self.selection()
+    } else {
+      let (lo, hi) = self.current_region(self.cursor);
+      (
+        CellAddr::new(self.cursor.col, lo.row),
+        CellAddr::new(self.cursor.col, hi.row),
+      )
+    };
+    if lo.col != hi.col {
+      self.message = Some("Select cells of one column to split".into());
+      return;
+    }
+    self.split_dialog = Some(SplitDialog::new(lo, hi));
+    self.mode = Mode::Split;
+  }
+
+  /// The pieces of every cell of the split dialog's column (with the delimiter used).
+  fn split_rows(&self, d: &SplitDialog) -> Result<Vec<Vec<String>>, String> {
+    let sheet = self.active_sheet;
+    let text = |r: u32| self.book.value(sheet, CellAddr::new(d.lo.col, r)).display();
+    let sample = text(d.lo.row);
+    let delim = d.delimiter(&sample).ok_or("Type the delimiter character")?;
+    Ok(
+      (d.lo.row..=d.hi.row)
+        .map(|r| d.pieces(&text(r), delim))
+        .collect(),
+    )
+  }
+
+  fn run_split(&mut self, a: Action) {
+    let Some(d) = self.split_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => d.delete(),
+      Action::DialogCancel => {
+        self.split_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      Action::DialogOk => {
+        let d = d.clone();
+        match self.split_text(&d) {
+          Ok(true) => {
+            self.split_dialog = None;
+            self.mode = Mode::Navigate;
+          }
+          Ok(false) => {
+            if let Some(d) = self.split_dialog.as_mut() {
+              d.confirmed = true;
+            }
+          }
+          Err(e) => self.message = Some(e),
+        }
+      }
+      _ => {}
+    }
+  }
+
+  /// Split: write the pieces from the destination cell on (each read like typed input);
+  /// cells to the right with content are only replaced after a second OK (`Ok(false)`
+  /// asks). One undo step.
+  fn split_text(&mut self, d: &SplitDialog) -> Result<bool, String> {
+    let sheet = self.active_sheet;
+    let dest = CellAddr::parse(&d.dest.trim().to_ascii_uppercase())
+      .ok_or_else(|| format!("Invalid destination: {}", d.dest))?;
+    let rows = self.split_rows(d)?;
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0).max(1) as u32;
+    // Cells in the target area other than the source cells.
+    let busy = (0..rows.len() as u32)
+      .flat_map(|r| (0..width).map(move |c| CellAddr::new(dest.col + c, dest.row + r)))
+      .filter(|a| {
+        let source = a.col == d.lo.col && (d.lo.row..=d.hi.row).contains(&a.row);
+        !source && !self.book.raw(sheet, *a).is_empty()
+      })
+      .count();
+    if busy > 0 && !d.confirmed {
+      let key = self
+        .keymap
+        .key_for(KeyMode::Dialog, Action::DialogOk)
+        .unwrap_or_default();
+      self.message = Some(format!(
+        "This replaces {busy} cell(s) with content: {key} again replaces them"
+      ));
+      return Ok(false);
+    }
+    let loc = self.location();
+    let mut ops = Vec::new();
+    for (r, pieces) in rows.iter().enumerate() {
+      for c in 0..width {
+        let addr = CellAddr::new(dest.col + c, dest.row + r as u32);
+        let text = pieces.get(c as usize).map_or("", String::as_str);
+        self.store_typed(&mut ops, sheet, addr, text);
+      }
+    }
+    self.history.record(ops, loc);
+    let hi = CellAddr::new(dest.col + width - 1, dest.row + rows.len() as u32 - 1);
+    self.anchor = Some(dest);
+    self.cursor = hi;
+    self.message = Some(format!("Split into {width} column(s): {dest}:{hi}"));
+    Ok(true)
+  }
+
   // ---- pivot tables
 
   /// The pivot table whose output contains the cursor (active sheet).
@@ -2724,6 +3114,10 @@ impl App {
   /// Quick sort by the cursor's column (see `sort_rows`).
   fn sort(&mut self, descending: bool) {
     let (lo, hi, header) = self.sort_target();
+    if self.book.merges_in(self.active_sheet, lo, hi) {
+      self.message = Some("Cannot sort a range with merged cells (unmerge them first)".into());
+      return;
+    }
     let key = SortKey {
       col: self.cursor.col,
       descending,
@@ -4322,6 +4716,8 @@ impl App {
         self.cursor = addr;
         self.anchor = None;
         self.drag = Some(Drag::Select { start: addr });
+        // A merged cell: its top-left.
+        self.snap_cursor();
       }
       MouseEventKind::Drag(MouseButton::Left) => {
         let (Some(drag), Some((addr, vx))) = (self.drag, self.hit(x, y)) else {
@@ -4384,6 +4780,7 @@ impl App {
         if !inside {
           self.cursor = addr;
           self.anchor = None;
+          self.snap_cursor();
         }
         self.message = None;
         self.open_context(x, y);
@@ -5388,8 +5785,25 @@ impl App {
       }
       pos
     };
+    let from = self.cursor;
     self.cursor.col = step(self.cursor.col, dc, &|c| self.book.col_hidden(sheet, c));
     self.cursor.row = step(self.cursor.row, dr, &|r| self.book.row_hidden(sheet, r));
+    // Moving from a merged cell in a direction leaves the whole area.
+    if let Some((lo, hi)) = self.book.merge_at(sheet, from)
+      && self.book.merge_at(sheet, self.cursor) == Some((lo, hi))
+    {
+      if dc > 0 {
+        self.cursor.col = hi.col + 1;
+      } else if dc < 0 && lo.col > 0 {
+        self.cursor.col = lo.col - 1;
+      }
+      if dr > 0 {
+        self.cursor.row = hi.row + 1;
+      } else if dr < 0 && lo.row > 0 {
+        self.cursor.row = lo.row - 1;
+      }
+    }
+    self.snap_cursor();
   }
 }
 
@@ -5493,6 +5907,186 @@ mod tests {
     press(&mut app, "ctrl+z");
     assert!(app.book.format(0, addr("B2")).is_empty(), "one undo step");
     assert_eq!(app.book.format(0, addr("A1")).bold, Some(true));
+  }
+
+  #[test]
+  fn merged_cells() {
+    let mut app = app();
+    fill(&mut app, "A", &["Title", "x"]);
+    app.book.set_cell(0, addr("B1"), "lost");
+    // Merge and center A1:C1: B1's value goes, A1 is centered; one undo step.
+    app.anchor = Some(addr("A1"));
+    app.cursor = addr("C1");
+    press(&mut app, "ctrl+space l c");
+    assert_eq!(app.book.sheets[0].merges, [(addr("A1"), addr("C1"))]);
+    assert_eq!(app.book.raw(0, addr("B1")), "");
+    assert_eq!(
+      app.book.format(0, addr("A1")).align,
+      Some(crate::format::Align::Center)
+    );
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("1 other value(s) removed")
+    );
+    // The cursor: right from A1 leaves the area to D1, left from D1 lands on A1.
+    app.cursor = addr("A1");
+    press(&mut app, "right");
+    assert_eq!(app.cursor, addr("D1"));
+    press(&mut app, "left");
+    assert_eq!(app.cursor, addr("A1"));
+    // A cursor put inside (Go to B1) snaps to A1 before the next key.
+    command(&mut app, "go_to B1");
+    press(&mut app, "down");
+    assert_eq!(app.cursor, addr("A2"));
+    // Overlapping merges are refused; sorting a range with merges too.
+    app.anchor = Some(addr("B1"));
+    app.cursor = addr("D2");
+    press(&mut app, "ctrl+space l m");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("overlaps the merged cells A1:C1")
+    );
+    app.anchor = Some(addr("A1"));
+    app.cursor = addr("C2");
+    press(&mut app, "ctrl+space d a");
+    assert!(app.message.as_deref().unwrap().starts_with("Cannot sort"));
+    // Inserting a column inside it widens it; the file keeps it.
+    app.anchor = None;
+    app.cursor = addr("B5");
+    press(&mut app, "ctrl+space + c");
+    assert_eq!(app.book.sheets[0].merges, [(addr("A1"), addr("D1"))]);
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(yaml.contains("  merges:\n  - A1:D1\n"), "{yaml}");
+    assert_eq!(
+      file::from_yaml(&yaml).unwrap().sheets[0].merges,
+      app.book.sheets[0].merges
+    );
+    assert!(
+      file::from_yaml(&yaml.replace("- A1:D1", "- A1:D1\n  - B1:B2")).is_err(),
+      "overlap"
+    );
+    // Unmerge; undo.
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space l u");
+    assert!(app.book.sheets[0].merges.is_empty());
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[0].merges.len(), 1);
+  }
+
+  #[test]
+  fn remove_duplicates() {
+    let mut app = app();
+    fill(&mut app, "A", &["Name", "ann", "bob", "Ann", "cid", "bob"]);
+    fill(
+      &mut app,
+      "B",
+      &["City", "Oslo", "Rome", "Oslo", "Rome", "Paris"],
+    );
+    fill(&mut app, "C", &["Ref", "=ROW()", "", "", "", ""]);
+    app.cursor = addr("A2");
+    press(&mut app, "ctrl+space d u");
+    assert_eq!(app.mode, Mode::Dedup);
+    let d = app.dedup_dialog.as_ref().unwrap();
+    assert!(d.header, "guessed");
+    assert_eq!(d.name(1), "City");
+    // Compare Name only: "Ann" (case) and the second "bob" go.
+    press(&mut app, "down space down space enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    let col = |app: &App, c: &str| -> Vec<String> {
+      (1..=6)
+        .map(|r| app.book.raw(0, addr(&format!("{c}{r}"))).to_string())
+        .collect()
+    };
+    assert_eq!(col(&app, "A"), ["Name", "ann", "bob", "cid", "", ""]);
+    assert_eq!(col(&app, "B"), ["City", "Oslo", "Rome", "Rome", "", ""]);
+    assert_eq!(
+      app.message.as_deref(),
+      Some("Removed 2 duplicate row(s); 3 unique row(s) remain")
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(col(&app, "A"), ["Name", "ann", "bob", "Ann", "cid", "bob"]);
+    // All columns of the table: column C differs (=ROW() in C2), so nothing goes.
+    app.anchor = None;
+    app.cursor = addr("A2");
+    press(&mut app, "ctrl+space d u enter");
+    assert_eq!(app.message.as_deref(), Some("No duplicate rows found"));
+    // A selection of A:B (no header guess for a selection): Ann/Oslo repeats ann/Oslo.
+    app.anchor = Some(addr("A1"));
+    app.cursor = addr("B6");
+    press(&mut app, "ctrl+space d u");
+    assert!(!app.dedup_dialog.as_ref().unwrap().header);
+    press(&mut app, "enter");
+    assert_eq!(col(&app, "A"), ["Name", "ann", "bob", "cid", "bob", ""]);
+    assert_eq!(
+      col(&app, "C")[1],
+      "=ROW()",
+      "outside the selection: unchanged"
+    );
+  }
+
+  #[test]
+  fn text_to_columns() {
+    let mut app = app();
+    fill(
+      &mut app,
+      "A",
+      &["ann;12;2026-01-05", "bob;\"x;y\";3", "cid"],
+    );
+    app.book.set_cell(0, addr("C1"), "keep");
+    app.anchor = Some(addr("A1"));
+    app.cursor = addr("A3");
+    press(&mut app, "ctrl+space d t");
+    assert_eq!(app.mode, Mode::Split);
+    // Auto finds ";"; C1 has content: a second Enter replaces it.
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Split);
+    assert!(app.message.as_deref().unwrap().contains("replaces 1 cell"));
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    let row = |app: &App, r: u32| -> Vec<String> {
+      ["A", "B", "C"]
+        .iter()
+        .map(|c| app.book.raw(0, addr(&format!("{c}{r}"))).to_string())
+        .collect()
+    };
+    assert_eq!(row(&app, 1), ["ann", "12", "2026-01-05"]);
+    assert_eq!(row(&app, 2), ["bob", "x;y", "3"], "quotes respected");
+    assert_eq!(row(&app, 3), ["cid", "", ""]);
+    assert_eq!(app.book.value(0, addr("B1")).display(), "12", "a number");
+    assert_eq!(
+      app.book.format(0, addr("C1")).number,
+      Some(crate::format::NumberKind::Date),
+      "typed like input"
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.raw(0, addr("C1")), "keep");
+    // Space, several as one, another destination.
+    fill(&mut app, "E", &["a  b c"]);
+    app.anchor = None;
+    app.cursor = addr("E1");
+    press(&mut app, "ctrl+space d t");
+    let d = app.split_dialog.as_mut().unwrap();
+    d.split = crate::dialog::Split::Space;
+    d.dest = "F3".into();
+    press(&mut app, "enter");
+    assert_eq!(
+      ["F3", "G3", "H3"].map(|a| app.book.raw(0, addr(a)).to_string()),
+      ["a", "b", "c"]
+    );
+    // More than one column is refused.
+    app.anchor = Some(addr("A1"));
+    app.cursor = addr("B1");
+    press(&mut app, "ctrl+space d t");
+    assert_eq!(
+      app.message.as_deref(),
+      Some("Select cells of one column to split")
+    );
   }
 
   #[test]
