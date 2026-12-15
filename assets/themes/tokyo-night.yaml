@@ -17,6 +17,7 @@ cell_error:    { fg: "#f7768e", bold: true }
 tabs:          { fg: "#737aa2", bg: "#16161e" }
 tab_active:    { fg: "#1a1b26", bg: "#bb9af7", bold: true }
 status:        { fg: "#a9b1d6", bg: "#292e42" }
+chart:         { fg: "#c0caf5", bg: "#1a1b26" }
 menu_active:   { fg: "#1a1b26", bg: "#7aa2f7", bold: true }
 menu_selected: { fg: "#1a1b26", bg: "#7aa2f7" }
 menu_disabled: { fg: "#565f89", bg: "#16161e", italic: true }

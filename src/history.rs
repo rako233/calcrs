@@ -2,6 +2,7 @@
 //! together form one `Step` (one undo).
 
 use crate::address::CellAddr;
+use crate::chart::Chart;
 use crate::conditional::CondFormat;
 use crate::format::{Format, RangeFormat};
 use crate::workbook::{SheetData, SheetId, Workbook};
@@ -36,6 +37,12 @@ pub enum Op {
     sheet: SheetId,
     old: Vec<CondFormat>,
     new: Vec<CondFormat>,
+  },
+  /// Charts of a sheet (old/new list).
+  SetCharts {
+    sheet: SheetId,
+    old: Vec<Chart>,
+    new: Vec<Chart>,
   },
   /// Frozen panes of a sheet (first scrolling cell).
   SetFreeze {
@@ -92,6 +99,7 @@ impl Op {
       Op::SetSheetFormat { sheet, new, .. } => set_sheet_format(wb, *sheet, *new),
       Op::SetFreeze { sheet, new, .. } => set_freeze(wb, *sheet, *new),
       Op::SetConditional { sheet, new, .. } => set_conditional(wb, *sheet, new),
+      Op::SetCharts { sheet, new, .. } => set_charts(wb, *sheet, new),
       Op::SetColWidth {
         sheet, col, new, ..
       } => col_width(wb, *sheet, *col, *new),
@@ -117,6 +125,7 @@ impl Op {
       Op::SetSheetFormat { sheet, old, .. } => set_sheet_format(wb, *sheet, *old),
       Op::SetFreeze { sheet, old, .. } => set_freeze(wb, *sheet, *old),
       Op::SetConditional { sheet, old, .. } => set_conditional(wb, *sheet, old),
+      Op::SetCharts { sheet, old, .. } => set_charts(wb, *sheet, old),
       Op::SetColWidth {
         sheet, col, old, ..
       } => col_width(wb, *sheet, *col, *old),
@@ -158,6 +167,12 @@ fn set_sheet_format(wb: &mut Workbook, id: SheetId, f: Format) {
 fn set_conditional(wb: &mut Workbook, id: SheetId, rules: &[CondFormat]) {
   if let Some(i) = wb.index_of(id) {
     wb.set_conditional(i, rules.to_vec());
+  }
+}
+
+fn set_charts(wb: &mut Workbook, id: SheetId, charts: &[Chart]) {
+  if let Some(i) = wb.index_of(id) {
+    wb.sheets[i].charts = charts.to_vec();
   }
 }
 

@@ -9,12 +9,17 @@
 | `Home` | to column A of the row |
 | `Ctrl+Home` | to A1 |
 | `Ctrl+G` | **Go to**: type `B7`, a range `A1:C5` (gets selected), or a cell on another sheet `Data!B2`, `'My Sheet'!A1:B3` |
+| click | the clicked cell |
+| mouse wheel | three rows |
 
 ## Selecting
 
 `Shift+arrows` start or extend a selection (the rectangle between where you started and the
 cursor). Any plain move or `Esc` ends it. Commands like delete, bold, fill, copy and sort
-work on the selection; the address box shows its range.
+work on the selection; the address box shows its range. With the mouse, drag over the cells.
+
+While the mouse is on (setting `mouse`, default on), the terminal's own text selection and
+middle-click paste work with `Shift` held down.
 
 ## Editing a cell
 
@@ -57,7 +62,7 @@ A date or amount that does not fit widens its column automatically.
 - Copy and cut also put the cells (as tab-separated text) on the system clipboard, so you can
   paste them into other programs. This uses the OSC 52 terminal feature; in tmux it needs
   `set -g set-clipboard on`. Can be switched off in the settings.
-- Pasting text from outside (`Ctrl+Shift+V` or middle click in most terminals) fills cells
+- Pasting text from outside (`Ctrl+Shift+V`, or `Shift`+middle click while the mouse is on) fills cells
   from the cursor on: tabs separate columns, lines separate rows. Each field is read like
   typed input.
 

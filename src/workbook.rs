@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use crate::address::CellAddr;
+use crate::chart::Chart;
 use crate::conditional::{self, CondFormat, ICON_COLORS, ICON_SETS, RuleKind};
 use crate::format::{Color, Format, NumberKind, RangeFormat};
 use crate::formula::{
@@ -64,6 +65,8 @@ pub struct Sheet {
   pub freeze: CellAddr,
   /// Conditional formats in priority order (first wins).
   pub conditional: Vec<CondFormat>,
+  /// Charts, drawn in this order (later ones on top).
+  pub charts: Vec<Chart>,
 }
 
 /// How deep number kinds are inferred through chains of formulas.
@@ -85,6 +88,7 @@ pub struct SheetData {
   pub col_widths: BTreeMap<u32, u16>,
   pub freeze: CellAddr,
   pub conditional: Vec<CondFormat>,
+  pub charts: Vec<Chart>,
 }
 
 impl SheetData {
@@ -148,8 +152,28 @@ impl SheetData {
         .collect(),
       format: self.format,
       col_widths,
+      charts: self
+        .charts
+        .iter()
+        .filter_map(|c| shift_chart(c, shift))
+        .collect(),
     }
   }
+}
+
+/// A chart after inserting/deleting rows or columns: its data range moves and grows/shrinks
+/// like a range format, its anchor moves like a cell (to the deletion point when deleted).
+/// `None` when all of its data is deleted.
+pub fn shift_chart(c: &Chart, shift: Shift) -> Option<Chart> {
+  let (lo, hi) = shift.rect(c.lo, c.hi)?;
+  let at = shift.axis.get(c.anchor);
+  let pos = shift.pos(at).unwrap_or(shift.at.min(at));
+  Some(Chart {
+    lo,
+    hi,
+    anchor: shift.axis.with(c.anchor, pos),
+    ..c.clone()
+  })
 }
 
 pub struct Workbook {
@@ -251,6 +275,7 @@ impl Workbook {
         col_widths: data.col_widths,
         freeze: data.freeze,
         conditional: data.conditional,
+        charts: data.charts,
       });
     }
     wb.rebuild();
@@ -280,6 +305,7 @@ impl Workbook {
         col_widths: BTreeMap::new(),
         freeze: CellAddr::default(),
         conditional: Vec::new(),
+        charts: Vec::new(),
       },
     );
     // References to this name may have been dangling until now.
@@ -312,6 +338,7 @@ impl Workbook {
       col_widths: s.col_widths.clone(),
       freeze: s.freeze,
       conditional: s.conditional.clone(),
+      charts: s.charts.clone(),
     }
   }
 
@@ -336,6 +363,7 @@ impl Workbook {
         col_widths: data.col_widths.clone(),
         freeze: data.freeze,
         conditional: data.conditional.clone(),
+        charts: data.charts.clone(),
       },
     );
     self.rebuild();
@@ -347,6 +375,47 @@ impl Workbook {
       .get(&col)
       .copied()
       .unwrap_or(DEFAULT_COL_WIDTH)
+  }
+
+  /// Screen x of a column's left edge, counted from column A (sum of the widths before it).
+  pub fn col_x(&self, sheet: usize, col: u32) -> u64 {
+    let extra: i64 = self.sheets[sheet]
+      .col_widths
+      .range(..col)
+      .map(|(_, w)| *w as i64 - DEFAULT_COL_WIDTH as i64)
+      .sum();
+    (col as i64 * DEFAULT_COL_WIDTH as i64 + extra) as u64
+  }
+
+  /// The column whose span contains screen x `x` (counted from column A).
+  pub fn col_at_x(&self, sheet: usize, x: u64) -> u32 {
+    // Columns are at least MIN_COL_WIDTH wide, so the column is at most x / MIN_COL_WIDTH.
+    let (mut lo, mut hi) = (0u32, (x / MIN_COL_WIDTH as u64) as u32 + 1);
+    while lo < hi {
+      let mid = lo + (hi - lo).div_ceil(2);
+      if self.col_x(sheet, mid) <= x {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    lo
+  }
+
+  /// Whether a chart covers (part of) a cell.
+  pub fn chart_covers(&self, sheet: usize, c: &Chart, addr: CellAddr) -> bool {
+    if !c.covers_row(addr.row) || addr.col < c.anchor.col {
+      return false;
+    }
+    self.col_x(sheet, addr.col) < self.col_x(sheet, c.anchor.col) + c.width as u64
+  }
+
+  /// The topmost chart covering a cell.
+  pub fn chart_at(&self, sheet: usize, addr: CellAddr) -> Option<usize> {
+    let charts = &self.sheets[sheet].charts;
+    (0..charts.len())
+      .rev()
+      .find(|&i| self.chart_covers(sheet, &charts[i], addr))
   }
 
   /// Set a column's width (`None` = default) and return the previous explicit width.
@@ -375,6 +444,7 @@ impl Workbook {
     s.col_widths = data.col_widths.clone();
     s.freeze = data.freeze;
     s.conditional = data.conditional.clone();
+    s.charts = data.charts.clone();
     self.rebuild();
   }
 

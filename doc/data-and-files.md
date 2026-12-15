@@ -84,3 +84,4 @@ sheets:
   file is not opened and the message says what is wrong.
 - Dates are always stored as ISO dates and numbers with `.`, so files are the same on every
   machine regardless of the configured formats.
+- Charts are stored per sheet under `charts:` (see [Charts](charts.md#in-the-file)).

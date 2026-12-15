@@ -1,0 +1,145 @@
+# Charts
+
+Charts float over a sheet like in common spreadsheets: line, column, bar, area, scatter and pie charts in a
+matplotlib-like style, drawn as images with the **Kitty graphics protocol**.
+
+## Terminal support
+
+Charts need a terminal with the Kitty graphics protocol and its Unicode placeholders, e.g.
+kitty or Ghostty. calcrs asks the terminal at startup. In other terminals, a chart shows as
+a box with "Not working in this terminal"; everything else works as usual.
+
+**tmux** passes the images through when passthrough is on. calcrs switches it on for its own
+pane when it detects tmux; to switch it on everywhere, add this to `tmux.conf`:
+
+```
+set -g allow-passthrough on
+```
+
+## Creating a chart
+
+1. Select the data, including the names and labels (e.g. `A1:C13` with months in column A
+   and one series per column). Without a selection, the filled region around the cursor
+   is used.
+2. Data › New chart… (`<leader> p n`) opens the Chart dialog. calcrs guesses the layout:
+   - **Series in**: `columns`, or `rows` when the range is wider than it is tall.
+   - **Names in**: the first row holds the series names (when it holds text).
+   - **Labels in**: the first column holds the category labels, e.g. months or dates. In a
+     scatter chart these are the x values.
+3. Choose the **Type**, type a **Title** and the other options (below). `Enter` creates the
+   chart to the right of the data and selects it, so you can move it right away.
+
+### Types and options
+
+| Type | Shows |
+|---|---|
+| `line` | a line per series over the categories |
+| `column` / `bar` | vertical / horizontal bars, one per series and category |
+| `area` | the area under each line, see-through so the series overlap |
+| `scatter` | points at (x, value); the labels column holds the x values |
+| `pie` | the shares of the **first series** (positive values), names outside, percentages inside |
+
+The dialog shows only the fields that fit the type:
+
+- **X axis title / Y axis title**: the titles of the horizontal and the vertical axis (as on
+  screen, so for `bar` charts the value axis is X).
+- **Legend**: on or off (not for pies, which name their slices).
+- **Stacking** (`column`, `bar`, `area`): `none` (side by side / overlapping), `stacked`
+  (on top of each other; negative bars stack downwards), `100%` (shares of each category's
+  total, the axis runs to 100%).
+- **Markers** (`line`): a dot at every data point.
+- **Value min / max**, **X min / max**: see below.
+
+### Axis scaling
+
+The axes scale themselves to the data (with a small margin; bars always include 0). To
+fix a scale, fill in the bound fields of the Chart dialog:
+
+- **Value min / max**: the value axis (y; x for `bar` charts).
+- **X min / max**: the x axis of `scatter` charts (the other types show categories there,
+  so these fields are hidden).
+
+Leave a field empty (shown as `auto`) for automatic scaling; you can set only one end.
+Numbers use `.` as decimal point (`,` works too). Min must be below max. Data outside the
+range is cut off at the frame.
+
+Cells that are not numbers (text, empty) leave gaps in the chart. Charts follow the data:
+when a value changes, the chart is drawn again.
+
+## Moving and resizing
+
+A chart covers a rectangle of screen cells starting at its anchor cell.
+
+**With the mouse:** drag the chart to move it; its top-left corner snaps to a cell. Drag
+its bottom-right corner to resize it. Each drag is one undo step. (Needs `mouse` on, the
+default.)
+
+**With the keyboard:**
+
+1. Put the cursor on a cell under the chart and use Data › Select chart (`<leader> p s`).
+   If the cursor is not on a chart, the sheet's first chart is selected. The selected chart
+   gets a frame, and the status line shows its size, its anchor and the keys.
+2. In chart mode (`CHART`):
+
+   | Key | Action |
+   |---|---|
+   | arrows | move by one cell |
+   | `Shift+Left` / `Shift+Right` | narrower / wider (2 columns) |
+   | `Shift+Up` / `Shift+Down` | shorter / taller (1 row) |
+   | `Tab` / `Shift+Tab` | next / previous chart |
+   | `Enter` | edit (Chart dialog) |
+   | `Delete` | delete the chart |
+   | `Esc` | done |
+
+Everything you move and resize until `Esc` is one undo step, and the cursor goes back to
+where it was.
+
+## Editing and deleting
+
+- Data › Edit chart… (`<leader> p e`) opens the Chart dialog for the chart at the cursor (or
+  the first one). Changing the data range guesses its layout again.
+- Data › Delete chart (`<leader> p d`) deletes the chart at the cursor (undoable).
+- While the cursor is on a cell under a chart, that cell shows through the chart, so you
+  can see what you are editing.
+
+## Rows, columns and sheets
+
+- Inserting or deleting rows and columns moves the data range and the anchor like a range
+  format. A chart whose data is deleted completely is removed.
+- Sorting, cut and paste do not move charts. A chart only shows data from its own sheet.
+
+## Colors
+
+Charts use matplotlib's colors (`tab10`) for the series. The background and the
+text/axis color come from the theme's `chart` element (`#rrggbb`; without one, black on
+white). The shipped `dark`, `light` and `tokyo-night` themes set it. Theme files written by
+an older version do not have it: add a line like this:
+
+```yaml
+chart: { fg: "#c0caf5", bg: "#1a1b26" }
+```
+
+## In the file
+
+```yaml
+sheets:
+  - name: Sales
+    charts:
+      - type: line           # line, column, bar, area, scatter, pie
+        data: A1:C13
+        anchor: E2           # top-left cell
+        size: 60x18          # screen columns x rows (10..290 x 4..290)
+        header: true         # names in the first row
+        labels: true         # labels in the first column
+        title: Monthly sales
+        series_in: rows      # optional, default columns
+        legend: false        # optional, default true
+        x_title: Month       # optional axis titles
+        y_title: Amount
+        stacking: stacked    # column, bar, area: stacked or percent (default: side by side)
+        markers: true        # line charts
+        value_min: 0         # optional axis bounds (omitted = automatic)
+        value_max: 100
+        x_min: 0             # scatter charts only
+        x_max: 10
+```

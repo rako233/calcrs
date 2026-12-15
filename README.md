@@ -39,6 +39,11 @@ a menu line, an edit line and the table. It stores workbooks as plain YAML text 
   - odd/even rows and columns;
   - top/bottom N, above/below average, duplicate values;
   - colour scales, data bars and icon sets.
+- **Charts:** line, column, bar, area, scatter and pie charts (also stacked) in the style
+  of matplotlib. They float over the sheet, can be dragged and resized with the mouse or
+  the keyboard, and follow the data. They need a terminal with the Kitty graphics protocol
+  (kitty, Ghostty), and also work inside tmux.
+- **Mouse:** click cells, drag to select, scroll with the wheel.
 - **Dates:** dates are serial numbers like the usual ones. You can type dates in your own date
   format.
 - **Files:** `.sheet.yaml` files are human-readable and work well with `diff` and git.
@@ -89,6 +94,7 @@ The user documentation is in [`doc/`](doc/README.md):
 - [Working with cells](doc/editing.md)
 - [Formulas](doc/formulas.md) and the [function reference](doc/functions.md)
 - [Formatting](doc/formatting.md) and [conditional formatting](doc/conditional-formatting.md)
+- [Charts](doc/charts.md)
 - [Data and files](doc/data-and-files.md)
 - [Settings and themes](doc/settings.md)
 - [Key reference](doc/keys.md)

@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::address::{CellAddr, col_to_letters, split_rect};
+use crate::chart::{self, CellKind, Chart};
 use crate::clipboard;
 use crate::conditional::{CondFormat, RuleKind};
 use crate::config::{self, Settings};
 use crate::date;
 use crate::dialog::{
-  FormatDialog, Level, Outcome, RuleDialog, SettingsDialog, SortDialog, SortKey,
+  ChartDialog, FormatDialog, Level, Outcome, RuleDialog, SettingsDialog, SortDialog, SortKey,
 };
 use crate::file;
 use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
@@ -20,6 +21,7 @@ use crate::formula::{
   self as formula, Axis, BlockMove, Expr, Shift, adjust_references, move_references,
   remove_sheet_references, rename_sheet_references, shift_references,
 };
+use crate::graphics::Graphics;
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
@@ -27,6 +29,7 @@ use crate::series;
 use crate::theme::Styles;
 use crate::value::{Value, compare};
 use crate::workbook::{MAX_COL_WIDTH, MIN_COL_WIDTH, Sheet, SheetId, Workbook};
+use ratatui::crossterm::event::{MouseButton, MouseEventKind};
 
 pub const FILE_EXT: &str = ".sheet.yaml";
 
@@ -94,6 +97,12 @@ pub enum Mode {
   Rule,
   /// The setup dialog (`App::settings_dialog`).
   Settings,
+  /// A chart of the active sheet is selected (`item`): arrows move it, shift+arrows resize.
+  Chart {
+    item: usize,
+  },
+  /// The Chart dialog (`App::chart_dialog`).
+  ChartDialog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +148,8 @@ impl Mode {
       Mode::Conditional { .. } => "CONDITIONAL",
       Mode::Rule => "RULE",
       Mode::Settings => "SETTINGS",
+      Mode::Chart { .. } => "CHART",
+      Mode::ChartDialog => "CHART SETUP",
     }
   }
 
@@ -152,7 +163,9 @@ impl Mode {
       | Mode::Sort
       | Mode::Conditional { .. }
       | Mode::Rule
-      | Mode::Settings => KeyMode::Dialog,
+      | Mode::Settings
+      | Mode::ChartDialog => KeyMode::Dialog,
+      Mode::Chart { .. } => KeyMode::Chart,
     }
   }
 }
@@ -182,6 +195,40 @@ struct Clipboard {
   cells: Vec<ClipCell>,
   /// Set by cut: the source sheet, cleared on paste.
   cut: Option<SheetId>,
+}
+
+/// Where the table put its cells on screen (set by the UI, used for the mouse).
+#[derive(Debug, Clone, Default)]
+pub struct TableLayout {
+  /// Visible columns: (column, screen x, shown width).
+  pub cols: Vec<(u32, u16, u16)>,
+  /// Visible rows: (row, screen y).
+  pub rows: Vec<(u32, u16)>,
+}
+
+/// What a held left mouse button does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drag {
+  /// Selecting cells from `start`.
+  Select { start: CellAddr },
+  /// Moving chart `item`, grabbed `dx` screen columns and `dy` rows from its top-left.
+  /// `from_navigate`: the drag started chart mode, so releasing ends it again.
+  Move {
+    item: usize,
+    dx: u64,
+    dy: u32,
+    from_navigate: bool,
+  },
+  /// Resizing chart `item` by its bottom-right corner.
+  Resize { item: usize, from_navigate: bool },
+}
+
+/// A chart selected for moving/resizing: the sheet's charts and the cursor before, so the
+/// whole session becomes one undo step and the cursor returns when it ends.
+#[derive(Debug, Clone)]
+struct ChartSession {
+  before: Vec<Chart>,
+  cursor: CellAddr,
 }
 
 /// Destructive actions that need the key pressed twice when there are unsaved changes.
@@ -294,6 +341,20 @@ pub struct App {
   pub rule_dialog: Option<RuleDialog>,
   /// State of the Sort dialog while it is open.
   pub sort_dialog: Option<SortDialog>,
+  /// State of the Chart dialog while it is open.
+  pub chart_dialog: Option<ChartDialog>,
+  /// Set while a chart is selected (`Mode::Chart`, also while its dialog is open).
+  chart_session: Option<ChartSession>,
+  /// Mouse input is on (`mouse` in config.yaml).
+  pub mouse: bool,
+  /// The table's screen layout from the last frame.
+  pub table_layout: TableLayout,
+  drag: Option<Drag>,
+  /// Terminal graphics (Kitty protocol) for charts.
+  pub graphics: Graphics,
+  /// Image id per chart of the active sheet, set by `prepare_charts` before each frame
+  /// (`None`: no graphics, or rendering failed).
+  pub chart_images: Vec<Option<u32>>,
   /// State of the setup dialog while it is open, and the styles to restore on cancel.
   pub settings_dialog: Option<SettingsDialog>,
   styles_before: Option<Styles>,
@@ -334,6 +395,13 @@ impl App {
       dialog: None,
       rule_dialog: None,
       sort_dialog: None,
+      chart_dialog: None,
+      chart_session: None,
+      mouse: settings.mouse,
+      table_layout: TableLayout::default(),
+      drag: None,
+      graphics: Graphics::none(),
+      chart_images: Vec::new(),
       settings_dialog: None,
       styles_before: None,
       config_dir: settings.dir.clone(),
@@ -378,6 +446,8 @@ impl App {
     self.dialog = None;
     self.sort_dialog = None;
     self.rule_dialog = None;
+    self.chart_dialog = None;
+    self.chart_session = None;
   }
 
   pub fn is_modified(&self) -> bool {
@@ -531,6 +601,12 @@ impl App {
           d.change(1);
         }
       }
+      Mode::Chart { .. } => {}
+      Mode::ChartDialog => {
+        if let Some(d) = self.chart_dialog.as_mut() {
+          d.type_char(c);
+        }
+      }
     }
   }
 
@@ -591,6 +667,8 @@ impl App {
       Mode::Rule => self.run_rule_dialog(a),
       Mode::Settings => self.run_settings_dialog(a),
       Mode::Sort => self.run_sort_dialog(a),
+      Mode::Chart { item } => self.run_chart(a, item),
+      Mode::ChartDialog => self.run_chart_dialog(a),
     }
   }
 
@@ -1135,6 +1213,23 @@ impl App {
         self.rule_dialog = Some(RuleDialog::new(format!("{lo}:{hi}")));
         self.mode = Mode::Rule;
       }
+      Action::NewChart => self.new_chart(),
+      Action::SelectChart => {
+        if let Some(i) = self.pick_chart() {
+          self.select_chart(i);
+        }
+      }
+      Action::EditChart => {
+        if let Some(i) = self.pick_chart() {
+          let c = self.book.sheets[self.active_sheet].charts[i].clone();
+          self.chart_dialog = Some(ChartDialog::new(c, Some(i)));
+          self.mode = Mode::ChartDialog;
+        }
+      }
+      Action::DeleteChart => match self.book.chart_at(self.active_sheet, self.cursor) {
+        Some(i) => self.delete_chart(i),
+        None => self.message = Some("No chart at the cursor".into()),
+      },
       // Actions of other modes cannot be bound in navigate mode (rejected by the keymap).
       _ => {}
     }
@@ -2290,7 +2385,427 @@ impl App {
     self.history.set_limit(s.undo_limit);
     self.key_timeout = s.key_timeout;
     self.system_clipboard = s.system_clipboard;
+    if s.mouse != self.mouse {
+      self.mouse = s.mouse;
+      self.outbox.push(mouse_sequence(s.mouse));
+    }
     self.message = (!s.messages.is_empty()).then(|| s.messages.join(" | "));
+  }
+
+  // ---- mouse
+
+  /// The cell at a screen position and the screen x within the sheet (from column A).
+  fn hit(&self, x: u16, y: u16) -> Option<(CellAddr, u64)> {
+    let l = &self.table_layout;
+    let &(row, _) = l.rows.iter().find(|(_, ry)| *ry == y)?;
+    let &(col, cx, _) = l.cols.iter().find(|(_, cx, w)| x >= *cx && x < cx + w)?;
+    let vx = self.book.col_x(self.active_sheet, col) + (x - cx) as u64;
+    Some((CellAddr::new(col, row), vx))
+  }
+
+  /// Screen rectangle of a chart in sheet coordinates: (x0, width, row0, height).
+  fn chart_rect(&self, item: usize) -> Option<(u64, u64, u32, u32)> {
+    let c = self.book.sheets[self.active_sheet].charts.get(item)?;
+    let x0 = self.book.col_x(self.active_sheet, c.anchor.col);
+    Some((x0, c.width as u64, c.anchor.row, c.height as u32))
+  }
+
+  /// Mouse input: in navigate mode a click moves the cursor, dragging selects, the wheel
+  /// scrolls; dragging a chart moves it, its bottom-right corner (or the frame's corner of
+  /// the selected chart) resizes it. Ignored in other modes.
+  pub fn handle_mouse(&mut self, kind: MouseEventKind, x: u16, y: u16) {
+    let chart_mode = matches!(self.mode, Mode::Chart { .. });
+    if self.mode != Mode::Navigate && !chart_mode {
+      return;
+    }
+    self.pending.clear();
+    self.pending_since = None;
+    match kind {
+      MouseEventKind::Down(MouseButton::Left) => {
+        self.message = None;
+        self.drag = None;
+        let Some((addr, vx)) = self.hit(x, y) else {
+          return;
+        };
+        if let Some((item, d)) = self.grab_chart(addr.row, vx, !chart_mode) {
+          self.select_chart_by_mouse(item);
+          self.drag = Some(d);
+          return;
+        }
+        if chart_mode {
+          // A click beside the chart ends chart mode.
+          self.finish_chart_session();
+          self.mode = Mode::Navigate;
+        }
+        self.cursor = addr;
+        self.anchor = None;
+        self.drag = Some(Drag::Select { start: addr });
+      }
+      MouseEventKind::Drag(MouseButton::Left) => {
+        let (Some(drag), Some((addr, vx))) = (self.drag, self.hit(x, y)) else {
+          return;
+        };
+        let sheet = self.active_sheet;
+        match drag {
+          Drag::Select { start } => {
+            self.anchor = (addr != start).then_some(start);
+            self.cursor = addr;
+          }
+          Drag::Move { item, dx, dy, .. } => {
+            let col = self.book.col_at_x(sheet, vx.saturating_sub(dx));
+            if let Some(c) = self.book.sheets[sheet].charts.get_mut(item) {
+              c.anchor = CellAddr::new(col, addr.row.saturating_sub(dy));
+            }
+          }
+          Drag::Resize { item, .. } => {
+            let Some((x0, _, row0, _)) = self.chart_rect(item) else {
+              return;
+            };
+            let clamp = |v: i64, min: u16| v.clamp(min as i64, chart::MAX_SIZE as i64) as u16;
+            if let Some(c) = self.book.sheets[sheet].charts.get_mut(item) {
+              c.width = clamp(vx as i64 - x0 as i64 + 1, chart::MIN_WIDTH);
+              c.height = clamp(addr.row as i64 - row0 as i64 + 1, chart::MIN_HEIGHT);
+            }
+          }
+        }
+      }
+      MouseEventKind::Up(MouseButton::Left) => {
+        // A drag that started chart mode is one undo step and ends it again.
+        if let Some(
+          Drag::Move {
+            from_navigate: true,
+            ..
+          }
+          | Drag::Resize {
+            from_navigate: true,
+            ..
+          },
+        ) = self.drag.take()
+        {
+          self.finish_chart_session();
+          self.mode = Mode::Navigate;
+        }
+      }
+      MouseEventKind::ScrollDown if !chart_mode => self.move_cursor(0, 3),
+      MouseEventKind::ScrollUp if !chart_mode => self.move_cursor(0, -3),
+      _ => {}
+    }
+  }
+
+  /// The drag that starts at a sheet position on a chart (topmost first), if any.
+  fn grab_chart(&self, row: u32, vx: u64, from_navigate: bool) -> Option<(usize, Drag)> {
+    // The frame's bottom-right corner of the selected chart.
+    if let Mode::Chart { item } = self.mode
+      && let Some((x0, w, row0, h)) = self.chart_rect(item)
+      && vx == x0 + w
+      && row == row0 + h
+    {
+      return Some((
+        item,
+        Drag::Resize {
+          item,
+          from_navigate,
+        },
+      ));
+    }
+    let n = self.book.sheets[self.active_sheet].charts.len();
+    (0..n).rev().find_map(|item| {
+      let (x0, w, row0, h) = self.chart_rect(item)?;
+      if vx < x0 || vx >= x0 + w || row < row0 || row >= row0 + h {
+        return None;
+      }
+      let drag = if vx == x0 + w - 1 && row == row0 + h - 1 {
+        Drag::Resize {
+          item,
+          from_navigate,
+        }
+      } else {
+        Drag::Move {
+          item,
+          dx: vx - x0,
+          dy: row - row0,
+          from_navigate,
+        }
+      };
+      Some((item, drag))
+    })
+  }
+
+  /// Select a chart without moving the view (the mouse is on it).
+  fn select_chart_by_mouse(&mut self, item: usize) {
+    if self.chart_session.is_none() {
+      self.chart_session = Some(ChartSession {
+        before: self.book.sheets[self.active_sheet].charts.clone(),
+        cursor: self.cursor,
+      });
+    }
+    self.anchor = None;
+    self.mode = Mode::Chart { item };
+  }
+
+  // ---- charts
+
+  /// What a cell holds, for guessing a chart's layout (dates and times count as labels).
+  fn cell_kind(&self, addr: CellAddr) -> CellKind {
+    let sheet = self.active_sheet;
+    match self.book.value(sheet, addr) {
+      Value::Empty => CellKind::Empty,
+      Value::Number(_) => {
+        let kind = self.book.display_format(sheet, addr).number;
+        match kind {
+          Some(NumberKind::Date | NumberKind::Time | NumberKind::DateTime) => CellKind::Text,
+          _ => CellKind::Number,
+        }
+      }
+      _ => CellKind::Text,
+    }
+  }
+
+  /// New chart for the selection, or the region around the cursor: opens the Chart dialog.
+  fn new_chart(&mut self) {
+    let (lo, hi) = if self.has_range() {
+      self.selection()
+    } else {
+      self.current_region(self.cursor)
+    };
+    if lo == hi && self.book.raw(self.active_sheet, lo).is_empty() {
+      self.message = Some("Select the data for the chart first".into());
+      return;
+    }
+    let c = Chart::new(lo, hi, |a| self.cell_kind(a));
+    self.chart_dialog = Some(ChartDialog::new(c, None));
+    self.mode = Mode::ChartDialog;
+  }
+
+  /// The chart at the cursor, otherwise the first one of the sheet; a message if there is
+  /// none.
+  fn pick_chart(&mut self) -> Option<usize> {
+    let sheet = self.active_sheet;
+    let found = self
+      .book
+      .chart_at(sheet, self.cursor)
+      .or((!self.book.sheets[sheet].charts.is_empty()).then_some(0));
+    if found.is_none() {
+      self.message = Some("No chart on this sheet".into());
+    }
+    found
+  }
+
+  /// Enter chart mode for chart `item` (a new session if none is running).
+  fn select_chart(&mut self, item: usize) {
+    if self.chart_session.is_none() {
+      self.chart_session = Some(ChartSession {
+        before: self.book.sheets[self.active_sheet].charts.clone(),
+        cursor: self.cursor,
+      });
+    }
+    self.anchor = None;
+    self.mode = Mode::Chart { item };
+    self.follow_chart(item);
+  }
+
+  /// Keep the selected chart in view: the cursor (hidden in chart mode) goes to its anchor.
+  fn follow_chart(&mut self, item: usize) {
+    if let Some(c) = self.book.sheets[self.active_sheet].charts.get(item) {
+      self.cursor = c.anchor;
+    }
+  }
+
+  /// End the chart session: its moves and resizes become one undo step, the cursor returns.
+  fn finish_chart_session(&mut self) {
+    let Some(session) = self.chart_session.take() else {
+      return;
+    };
+    self.cursor = session.cursor;
+    let now = self.book.sheets[self.active_sheet].charts.clone();
+    if now != session.before {
+      let loc = self.location();
+      self.history.record(
+        vec![Op::SetCharts {
+          sheet: loc.sheet,
+          old: session.before,
+          new: now,
+        }],
+        loc,
+      );
+    }
+  }
+
+  /// Replace the active sheet's charts as one undo step.
+  fn change_charts(&mut self, charts: Vec<Chart>) {
+    let loc = self.location();
+    let sheet = &mut self.book.sheets[self.active_sheet];
+    let old = std::mem::replace(&mut sheet.charts, charts.clone());
+    if old != charts {
+      self.history.record(
+        vec![Op::SetCharts {
+          sheet: loc.sheet,
+          old,
+          new: charts,
+        }],
+        loc,
+      );
+    }
+  }
+
+  fn delete_chart(&mut self, item: usize) {
+    let mut charts = self.book.sheets[self.active_sheet].charts.clone();
+    if item < charts.len() {
+      charts.remove(item);
+      self.change_charts(charts);
+      let undo = self.hint(Action::Undo).unwrap_or_default();
+      self.message = Some(format!("Chart deleted ({undo} undoes)"));
+    }
+  }
+
+  /// Keys in chart mode: move, resize, switch, edit, delete, done.
+  fn run_chart(&mut self, a: Action, item: usize) {
+    let sheet = self.active_sheet;
+    let n = self.book.sheets[sheet].charts.len();
+    if item >= n {
+      self.finish_chart_session();
+      self.mode = Mode::Navigate;
+      return;
+    }
+    let c = &mut self.book.sheets[sheet].charts[item];
+    let step = |v: u32, d: i64| (v as i64 + d).clamp(0, u32::MAX as i64 / 2) as u32;
+    let size =
+      |v: u16, d: i32, min: u16| (v as i32 + d).clamp(min as i32, chart::MAX_SIZE as i32) as u16;
+    match a {
+      Action::ChartLeft => c.anchor.col = step(c.anchor.col, -1),
+      Action::ChartRight => c.anchor.col = step(c.anchor.col, 1),
+      Action::ChartUp => c.anchor.row = step(c.anchor.row, -1),
+      Action::ChartDown => c.anchor.row = step(c.anchor.row, 1),
+      Action::ChartWider => c.width = size(c.width, 2, chart::MIN_WIDTH),
+      Action::ChartNarrower => c.width = size(c.width, -2, chart::MIN_WIDTH),
+      Action::ChartTaller => c.height = size(c.height, 1, chart::MIN_HEIGHT),
+      Action::ChartShorter => c.height = size(c.height, -1, chart::MIN_HEIGHT),
+      Action::ChartNext => return self.select_chart((item + 1) % n),
+      Action::ChartPrev => return self.select_chart((item + n - 1) % n),
+      Action::ChartEdit => {
+        let c = c.clone();
+        self.finish_chart_session();
+        self.chart_dialog = Some(ChartDialog::new(c, Some(item)));
+        self.mode = Mode::ChartDialog;
+        return;
+      }
+      Action::ChartDelete => {
+        self.finish_chart_session();
+        self.mode = Mode::Navigate;
+        self.delete_chart(item);
+        return;
+      }
+      Action::ChartDone => {
+        self.finish_chart_session();
+        self.mode = Mode::Navigate;
+        return;
+      }
+      _ => return,
+    }
+    self.follow_chart(item);
+  }
+
+  /// Keys of the Chart dialog.
+  fn run_chart_dialog(&mut self, a: Action) {
+    let Some(d) = self.chart_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext | Action::DialogPrev => {
+        let left_data = d.field == ChartDialog::DATA;
+        d.move_field(if a == Action::DialogNext { 1 } else { -1 });
+        // A changed data range: guess its layout again.
+        if left_data
+          && d.range != d.guessed_for
+          && let Some((lo, hi)) = d.data_range()
+        {
+          let mut c = d.chart.clone();
+          c.lo = lo;
+          c.hi = hi;
+          c.guess(|addr| self.cell_kind(addr));
+          // Only the layout is guessed; everything else stays as chosen.
+          let d = self.chart_dialog.as_mut().expect("open");
+          d.guessed_for = d.range.clone();
+          d.chart.lo = c.lo;
+          d.chart.hi = c.hi;
+          d.chart.by_rows = c.by_rows;
+          d.chart.header = c.header;
+          d.chart.labels = c.labels;
+        }
+      }
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => d.delete(),
+      Action::DialogOk => {
+        let mut c = match d.result() {
+          Ok(c) => c,
+          Err(e) => {
+            self.message = Some(e);
+            return;
+          }
+        };
+        let index = d.index;
+        self.chart_dialog = None;
+        let mut charts = self.book.sheets[self.active_sheet].charts.clone();
+        let item = match index {
+          Some(i) if i < charts.len() => {
+            charts[i] = c;
+            i
+          }
+          _ => {
+            // A new chart goes right of its data.
+            c.anchor = CellAddr::new(c.hi.col + 2, c.lo.row);
+            charts.push(c);
+            charts.len() - 1
+          }
+        };
+        self.change_charts(charts);
+        self.select_chart(item);
+      }
+      Action::DialogCancel => {
+        let index = d.index;
+        self.chart_dialog = None;
+        match index {
+          Some(i) => self.select_chart(i),
+          None => self.mode = Mode::Navigate,
+        }
+      }
+      _ => {}
+    }
+  }
+
+  /// Render (if needed) the images of the active sheet's charts and queue their
+  /// transmission; call before drawing a frame.
+  pub fn prepare_charts(&mut self) {
+    let sheet = self.active_sheet;
+    let charts = &self.book.sheets[sheet].charts;
+    if !self.graphics.enabled() {
+      self.chart_images = vec![None; charts.len()];
+      return;
+    }
+    let (cw, ch) = self.graphics.cell_px();
+    let mut ids = Vec::with_capacity(charts.len());
+    for c in charts {
+      let data = c.data(
+        |a| match self.book.value(sheet, a) {
+          Value::Number(n) => Some(*n),
+          _ => None,
+        },
+        |a| {
+          let v = self.book.value(sheet, a);
+          display_value(v, &self.book.display_format(sheet, a), &self.numbers)
+        },
+      );
+      let job = c.job(
+        data,
+        (c.width as u32 * cw as u32, c.height as u32 * ch as u32),
+        (ch as u32 * 3 / 4).max(8),
+        self.styles.chart_colors,
+      );
+      ids.push(self.graphics.image(&job, c.width, c.height));
+    }
+    self.chart_images = ids;
   }
 
   fn open_sort_dialog(&mut self) {
@@ -2584,6 +3099,17 @@ impl App {
 }
 
 /// Expand a leading `~/` and add the default extension if the name has none.
+/// Terminal sequence that switches mouse reporting on or off: presses/releases (1000) and
+/// motion while a button is held (1002) in SGR encoding (1006). Not plain motion (1003, which
+/// crossterm's `EnableMouseCapture` includes): it would redraw on every mouse move.
+pub fn mouse_sequence(on: bool) -> String {
+  if on {
+    "\x1b[?1000h\x1b[?1002h\x1b[?1006h".into()
+  } else {
+    "\x1b[?1006l\x1b[?1002l\x1b[?1000l".into()
+  }
+}
+
 fn expand_path(s: &str) -> PathBuf {
   expand_path_ext(s, FILE_EXT)
 }
@@ -3338,7 +3864,7 @@ mod tests {
     );
     assert_ne!(app.styles.cell, before);
     // Invalid input is refused with a message and the dialog stays open.
-    press(&mut app, "ctrl+space o up up up"); // undo steps
+    press(&mut app, "ctrl+space o up up up up"); // undo steps
     for _ in 0..4 {
       press(&mut app, "backspace");
     }
@@ -3441,6 +3967,160 @@ mod tests {
     assert_eq!(freeze(&app), addr("A2"));
     press(&mut app, "ctrl+space s c");
     assert_eq!(freeze(&app), addr("B1"));
+  }
+
+  #[test]
+  fn chart_create_move_resize_undo() {
+    let mut app = app();
+    fill(&mut app, "A", &["Month", "Jan", "Feb", "Mar"]);
+    fill(&mut app, "B", &["Sales", "1", "2", "3"]);
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space p n");
+    assert_eq!(app.mode, Mode::ChartDialog);
+    let d = app.chart_dialog.as_ref().unwrap();
+    assert_eq!(d.range, "A1:B4");
+    assert!(d.chart.header && d.chart.labels && !d.chart.by_rows);
+    press(&mut app, "down down down down down");
+    chars(&mut app, "Sales");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Chart { item: 0 });
+    let c = &app.book.sheets[0].charts[0];
+    assert_eq!((c.anchor, c.title.as_str()), (addr("D1"), "Sales"));
+    // Move and resize: one undo step when done.
+    press(&mut app, "right right down shift+right shift+down");
+    press(&mut app, "esc");
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(app.cursor, addr("A1"), "cursor returns");
+    let c = &app.book.sheets[0].charts[0];
+    assert_eq!((c.anchor, c.width, c.height), (addr("F2"), 62, 19));
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[0].charts[0].anchor, addr("D1"));
+    press(&mut app, "ctrl+z");
+    assert!(app.book.sheets[0].charts.is_empty());
+    press(&mut app, "ctrl+y ctrl+y");
+    assert_eq!(app.book.sheets[0].charts[0].anchor, addr("F2"));
+    // Edit from the cell under the chart: change the type.
+    app.cursor = addr("G3");
+    press(&mut app, "ctrl+space p e");
+    assert_eq!(app.chart_dialog.as_ref().unwrap().index, Some(0));
+    press(&mut app, "right enter esc");
+    assert_eq!(
+      app.book.sheets[0].charts[0].kind,
+      crate::chart::ChartKind::Column
+    );
+    // Rows inserted above move the data and the chart.
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space + r");
+    let c = &app.book.sheets[0].charts[0];
+    assert_eq!((c.lo, c.hi, c.anchor), (addr("A2"), addr("B5"), addr("F3")));
+    press(&mut app, "ctrl+z");
+    // Delete via the cell under it.
+    app.cursor = addr("G3");
+    press(&mut app, "ctrl+space p d");
+    assert!(app.book.sheets[0].charts.is_empty());
+    press(&mut app, "ctrl+space p s");
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(app.message.as_deref(), Some("No chart on this sheet"));
+  }
+
+  #[test]
+  fn mouse_clicks_selects_and_drags_charts() {
+    use ratatui::crossterm::event::{MouseButton as B, MouseEventKind as K};
+    let mut app = app();
+    // Columns A.. of width 10 from screen x 5, rows from screen y 3 (like the UI).
+    app.table_layout = TableLayout {
+      cols: (0..9).map(|c| (c, 5 + 10 * c as u16, 10)).collect(),
+      rows: (0..20).map(|r| (r, 3 + r as u16)).collect(),
+    };
+    assert_eq!(app.book.col_at_x(0, 35), 3);
+    assert_eq!(app.book.col_at_x(0, 0), 0);
+    app.book.set_col_width(0, 1, Some(4));
+    assert_eq!((app.book.col_at_x(0, 13), app.book.col_at_x(0, 14)), (1, 2));
+    app.book.set_col_width(0, 1, None);
+    // Click and drag-select.
+    app.handle_mouse(K::Down(B::Left), 16, 4);
+    assert_eq!((app.cursor, app.anchor), (addr("B2"), None));
+    app.handle_mouse(K::Down(B::Left), 6, 3);
+    app.handle_mouse(K::Drag(B::Left), 16, 5);
+    app.handle_mouse(K::Up(B::Left), 16, 5);
+    assert_eq!(app.selection(), (addr("A1"), addr("B3")));
+    app.handle_mouse(K::ScrollDown, 0, 0);
+    assert_eq!(app.cursor, addr("B6"));
+    // A chart at D1, 30 x 5.
+    let mut c = Chart::new(addr("A1"), addr("A3"), |_| CellKind::Number);
+    c.anchor = addr("D1");
+    c.width = 30;
+    c.height = 5;
+    app.book.sheets[0].charts = vec![c];
+    app.cursor = addr("A9");
+    // Grab it 5 columns and 1 row in, drop at screen (60, 6): left edge at x 50 = column F.
+    app.handle_mouse(K::Down(B::Left), 40, 4);
+    assert_eq!(app.mode, Mode::Chart { item: 0 });
+    app.handle_mouse(K::Drag(B::Left), 60, 6);
+    assert_eq!(app.book.sheets[0].charts[0].anchor, addr("F3"));
+    app.handle_mouse(K::Up(B::Left), 60, 6);
+    assert_eq!(
+      app.mode,
+      Mode::Navigate,
+      "a drag from navigate mode ends there"
+    );
+    assert_eq!(app.cursor, addr("A9"), "cursor unchanged");
+    press(&mut app, "ctrl+z");
+    assert_eq!(
+      app.book.sheets[0].charts[0].anchor,
+      addr("D1"),
+      "one undo step"
+    );
+    // Its bottom-right cell (x 30 + 29, row 5) resizes.
+    app.handle_mouse(K::Down(B::Left), 64, 7);
+    app.handle_mouse(K::Drag(B::Left), 74, 9);
+    app.handle_mouse(K::Up(B::Left), 74, 9);
+    let c = &app.book.sheets[0].charts[0];
+    assert_eq!((c.anchor, c.width, c.height), (addr("D1"), 40, 7));
+    // In chart mode a click beside the chart ends it and moves the cursor.
+    press(&mut app, "ctrl+space p s");
+    app.handle_mouse(K::Down(B::Left), 6, 20);
+    assert_eq!((app.mode, app.cursor), (Mode::Navigate, addr("A18")));
+    // Dialogs ignore the mouse.
+    press(&mut app, "ctrl+space d s");
+    app.handle_mouse(K::Down(B::Left), 16, 4);
+    assert_eq!((app.mode, app.cursor), (Mode::Sort, addr("A18")));
+  }
+
+  #[test]
+  fn chart_dialog_regusses_and_checks_the_range() {
+    let mut app = app();
+    fill(&mut app, "A", &["1", "2"]);
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space p n");
+    assert!(!app.chart_dialog.as_ref().unwrap().chart.header);
+    // Data field: a range with a text header.
+    app.book.set_cell(0, addr("B1"), "Name");
+    app.book.set_cell(0, addr("B2"), "5");
+    press(&mut app, "down backspace backspace");
+    chars(&mut app, "B2");
+    press(&mut app, "down");
+    let d = app.chart_dialog.as_ref().unwrap();
+    assert_eq!(d.range, "A1:B2");
+    assert!(d.chart.header, "guessed again for the new range");
+    press(&mut app, "up backspace backspace backspace backspace");
+    chars(&mut app, "x");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::ChartDialog, "invalid range refused");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Invalid data range")
+    );
+    press(&mut app, "esc");
+    assert_eq!(app.mode, Mode::Navigate);
+    assert!(app.book.sheets[0].charts.is_empty());
+    // Nothing to chart on an empty cell.
+    app.cursor = addr("F9");
+    press(&mut app, "ctrl+space p n");
+    assert_eq!(app.mode, Mode::Navigate);
   }
 
   #[test]

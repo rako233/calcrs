@@ -10,14 +10,16 @@ use ratatui::{
 
 use crate::{
   address::{CellAddr, col_to_letters},
-  app::{App, Mode, PromptKind, command_matches},
+  app::{App, Mode, PromptKind, TableLayout, command_matches},
+  chart::{ChartKind, Stacking},
   conditional::RuleKind,
-  dialog::{CUSTOM, Field, Level},
+  dialog::{CUSTOM, ChartDialog, Field, Level},
   file::style_name,
   format::{
     ANSI_NAMES, Align, Color as FmtColor, Format, NumberKind, NumberSettings, display_value,
   },
   formula::help,
+  graphics,
   keymap::{Action, KeyMode},
   menu::{MENUS, SEPARATOR, plain_label, split_label},
   theme::Styles,
@@ -38,7 +40,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
   draw_menu(f, app, menu);
   draw_edit_line(f, app, edit);
-  draw_table(f, app, table);
+  let layout = draw_table(f, app, table);
+  draw_charts(f, app, &layout);
+  // Kept for mouse hit testing.
+  app.table_layout = layout;
   draw_tabs(f, app, tabs);
   draw_status(f, app, status);
   match app.mode {
@@ -49,6 +54,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Conditional { item } => draw_conditional_manager(f, app, item),
     Mode::Rule => draw_rule_dialog(f, app),
     Mode::Settings => draw_settings_dialog(f, app),
+    Mode::ChartDialog => draw_chart_dialog(f, app),
     _ => {}
   }
 }
@@ -389,6 +395,14 @@ fn draw_settings_dialog(f: &mut Frame, app: &App) {
       ),
       label("System clipboard", S::CLIPBOARD),
     ),
+    row(
+      choices(
+        &["on", "off"],
+        if d.config.mouse { "on" } else { "off" },
+        S::MOUSE,
+      ),
+      label("Mouse", S::MOUSE),
+    ),
     Line::from(""),
   ];
   // Preview of the number settings, or what is wrong with them.
@@ -439,6 +453,181 @@ fn draw_settings_dialog(f: &mut Frame, app: &App) {
     st.menu_disabled,
   )));
   let inner = popup(f, "Settings", 70, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_chart_dialog(f: &mut Frame, app: &App) {
+  let Some(d) = &app.chart_dialog else { return };
+  let st = &app.styles;
+  let title = if d.index.is_some() {
+    "Edit chart"
+  } else {
+    "New chart"
+  };
+  let label = |text: &str, focused: bool| {
+    let style = if focused { st.menu_selected } else { st.menu };
+    Span::styled(format!(" {text:<15}"), style)
+  };
+  let input = |text: &str, focused: bool| {
+    let style = if focused { st.menu_selected } else { st.menu };
+    let shown = if focused {
+      format!(" {text}█")
+    } else {
+      format!(" {text}")
+    };
+    Span::styled(shown, style)
+  };
+  let c = &d.chart;
+  let choice = |name: &str, field: usize, opts: &[&str], sel: usize| {
+    let opts: Vec<String> = opts.iter().map(|o| o.to_string()).collect();
+    let mut spans = vec![label(name, d.field == field)];
+    spans.extend(choice_spans(&opts, sel, d.field == field, st));
+    Line::from(spans)
+  };
+  let kinds: Vec<&str> = ChartKind::ALL.iter().map(|k| k.name()).collect();
+  let kind = ChartKind::ALL
+    .iter()
+    .position(|k| *k == c.kind)
+    .unwrap_or(0);
+  let (first_line, first_col) = if c.by_rows {
+    ("first column", "first row")
+  } else {
+    ("first row", "first column")
+  };
+  let labels_hint = if c.kind == ChartKind::Scatter {
+    format!("{first_col} (x values)")
+  } else {
+    first_col.to_string()
+  };
+  let mut lines = vec![
+    choice("Type", ChartDialog::TYPE, &kinds, kind),
+    Line::from(vec![
+      label("Data", d.field == ChartDialog::DATA),
+      input(&d.range, d.field == ChartDialog::DATA),
+    ]),
+    choice(
+      "Series in",
+      ChartDialog::SERIES_IN,
+      &["columns", "rows"],
+      c.by_rows as usize,
+    ),
+    choice(
+      "Names in",
+      ChartDialog::HEADER,
+      &[first_line, "none"],
+      (!c.header) as usize,
+    ),
+    choice(
+      "Labels in",
+      ChartDialog::LABELS,
+      &[&labels_hint, "none"],
+      (!c.labels) as usize,
+    ),
+    Line::from(vec![
+      label("Title", d.field == ChartDialog::TITLE),
+      input(&c.title, d.field == ChartDialog::TITLE),
+    ]),
+  ];
+  // Fields that depend on the chart type.
+  for (field, line) in [
+    (
+      ChartDialog::X_TITLE,
+      Line::from(vec![
+        label("X axis title", d.field == ChartDialog::X_TITLE),
+        input(&c.x_title, d.field == ChartDialog::X_TITLE),
+      ]),
+    ),
+    (
+      ChartDialog::Y_TITLE,
+      Line::from(vec![
+        label("Y axis title", d.field == ChartDialog::Y_TITLE),
+        input(&c.y_title, d.field == ChartDialog::Y_TITLE),
+      ]),
+    ),
+    (
+      ChartDialog::LEGEND,
+      choice(
+        "Legend",
+        ChartDialog::LEGEND,
+        &["yes", "no"],
+        (!c.legend) as usize,
+      ),
+    ),
+    (
+      ChartDialog::STACKING,
+      choice(
+        "Stacking",
+        ChartDialog::STACKING,
+        &["none", "stacked", "100%"],
+        Stacking::ALL
+          .iter()
+          .position(|s| *s == c.stacking)
+          .unwrap_or(0),
+      ),
+    ),
+    (
+      ChartDialog::MARKERS,
+      choice(
+        "Markers",
+        ChartDialog::MARKERS,
+        &["no", "yes"],
+        c.markers as usize,
+      ),
+    ),
+  ] {
+    if d.shows(field) {
+      lines.push(line);
+    }
+  }
+  // Axis bounds: empty shows as "auto" (dimmed) unless focused.
+  let value_axis = if c.kind == ChartKind::Bar {
+    "Value (x)"
+  } else {
+    "Value (y)"
+  };
+  for (i, (field, name)) in [
+    (ChartDialog::VALUE_MIN, format!("{value_axis} min")),
+    (ChartDialog::VALUE_MAX, format!("{value_axis} max")),
+    (ChartDialog::X_MIN, "X min".to_string()),
+    (ChartDialog::X_MAX, "X max".to_string()),
+  ]
+  .into_iter()
+  .enumerate()
+  {
+    if !d.shows(field) {
+      continue;
+    }
+    let focused = d.field == field;
+    let text = &d.bounds[i];
+    let value = if text.is_empty() && !focused {
+      Span::styled(" auto", st.menu_disabled)
+    } else {
+      input(text, focused)
+    };
+    lines.push(Line::from(vec![label(&name, focused), value]));
+  }
+  if c.kind == ChartKind::Pie {
+    lines.push(Line::from(Span::styled(
+      " A pie shows the first series (positive values only)",
+      st.menu_disabled,
+    )));
+  }
+  lines.extend([Line::from(""), {
+    let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+    Line::from(Span::styled(
+      format!(
+        " {} OK  {} cancel  {}/{} change  {}/{} field",
+        key(Action::DialogOk),
+        key(Action::DialogCancel),
+        key(Action::DialogLeft),
+        key(Action::DialogRight),
+        key(Action::DialogPrev),
+        key(Action::DialogNext),
+      ),
+      st.menu_disabled,
+    ))
+  }]);
+  let inner = popup(f, title, 62, lines.len() as u16 + 2, st.menu);
   f.render_widget(Paragraph::new(lines).style(st.menu), inner);
 }
 
@@ -904,7 +1093,7 @@ fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
   }
 }
 
-fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
   let avail = area.width.saturating_sub(ROW_HDR_WIDTH);
   let visible_rows = area.height.saturating_sub(1).max(1) as u32;
   let sheet = app.active_sheet;
@@ -992,8 +1181,18 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
   header.push(Span::styled(rest.clone(), st.header));
   lines.push(Line::from(header));
 
+  let mut layout = TableLayout {
+    cols: Vec::new(),
+    rows: Vec::new(),
+  };
+  let mut x = area.x + ROW_HDR_WIDTH;
+  for &(col, w) in parts.iter().flatten() {
+    layout.cols.push((col, x, w));
+    x += w;
+  }
   let rows = (0..frozen_rows).chain(app.scroll.row..app.scroll.row + scroll_rows);
-  for row in rows {
+  for (i, row) in rows.enumerate() {
+    layout.rows.push((row, area.y + 1 + i as u16));
     let mut spans: Vec<Span> = vec![Span::styled(
       format!("{:>4} ", row + 1),
       hdr((sel_lo.row..=sel_hi.row).contains(&row)),
@@ -1037,6 +1236,115 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
   }
 
   f.render_widget(Paragraph::new(lines).style(st.cell), area);
+  layout
+}
+
+/// Charts float over the table: each covered screen cell gets a Kitty placeholder for its
+/// part of the chart image (so charts clip at the edges and split at frozen panes). Without
+/// graphics a box says so. The cursor cell stays visible through a chart, except in chart
+/// mode, where the selected chart gets a highlighted frame.
+fn draw_charts(f: &mut Frame, app: &App, layout: &TableLayout) {
+  let sheet = app.active_sheet;
+  let charts = &app.book.sheets[sheet].charts;
+  if charts.is_empty() {
+    return;
+  }
+  let st = &app.styles;
+  let selected = match app.mode {
+    Mode::Chart { item } => Some(item),
+    _ => None,
+  };
+  // Screen x of each visible column, counted from column A.
+  let col_x: Vec<u64> = layout
+    .cols
+    .iter()
+    .map(|&(col, _, _)| app.book.col_x(sheet, col))
+    .collect();
+  const NO_GRAPHICS: &str = "Not working in this terminal";
+  let buf = f.buffer_mut();
+  for (i, c) in charts.iter().enumerate() {
+    let image = app.chart_images.get(i).copied().flatten();
+    let is_selected = selected == Some(i);
+    let x0 = app.book.col_x(sheet, c.anchor.col) as i64;
+    let (w, h) = (c.width as i64, c.height as i64);
+    // The frame of the selected chart lies one cell outside it.
+    let ring = i64::from(is_selected);
+    for &(row, y) in &layout.rows {
+      let r = row as i64 - c.anchor.row as i64;
+      if r < -ring || r >= h + ring {
+        continue;
+      }
+      for (k, &(col, x, cw)) in layout.cols.iter().enumerate() {
+        let left = col_x[k] as i64 - x0;
+        if left + cw as i64 <= -ring || left >= w + ring {
+          continue;
+        }
+        let addr = CellAddr::new(col, row);
+        for dx in 0..cw {
+          let ic = left + dx as i64;
+          if ic < -ring || ic >= w + ring {
+            continue;
+          }
+          let Some(cell) = buf.cell_mut((x + dx, y)) else {
+            continue;
+          };
+          let inside = (0..w).contains(&ic) && (0..h).contains(&r);
+          if !inside {
+            // Frame around the selected chart.
+            let ch = match (ic < 0, ic >= w, r < 0, r >= h) {
+              (true, _, true, _) => "┌",
+              (_, true, true, _) => "┐",
+              (true, _, _, true) => "└",
+              (_, true, _, true) => "┘",
+              (_, _, true, _) | (_, _, _, true) => "─",
+              _ => "│",
+            };
+            cell.set_symbol(ch).set_style(st.cell_selected);
+            continue;
+          }
+          if selected.is_none() && addr == app.cursor {
+            continue;
+          }
+          match image {
+            Some(id) => graphics::set_placeholder(cell, id, r as u16, ic as u16),
+            None => {
+              // A box with a note in the middle.
+              let mid = h / 2;
+              let ch = match (ic, r) {
+                (0, 0) => "┌".to_string(),
+                (0, r) if r == h - 1 => "└".to_string(),
+                (ic, 0) if ic == w - 1 => "┐".to_string(),
+                (ic, r) if ic == w - 1 && r == h - 1 => "┘".to_string(),
+                (0, _) => "│".to_string(),
+                (ic, _) if ic == w - 1 => "│".to_string(),
+                (_, 0) => "─".to_string(),
+                (_, r) if r == h - 1 => "─".to_string(),
+                (ic, r) if r == mid => {
+                  let start = (w - NO_GRAPHICS.chars().count() as i64).max(2) / 2;
+                  NO_GRAPHICS
+                    .chars()
+                    .nth((ic - start).max(-1) as usize)
+                    .filter(|_| ic >= start && ic < w - 1)
+                    .map_or(" ".to_string(), |ch| ch.to_string())
+                }
+                (ic, r) if r == mid - 1 && !c.title.is_empty() => {
+                  let n = c.title.chars().count() as i64;
+                  let start = (w - n).max(2) / 2;
+                  c.title
+                    .chars()
+                    .nth((ic - start).max(0) as usize)
+                    .filter(|_| ic >= start && ic < w - 1)
+                    .map_or(" ".to_string(), |ch| ch.to_string())
+                }
+                _ => " ".to_string(),
+              };
+              cell.set_symbol(&ch).set_style(st.cell.patch(st.chart));
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 /// Columns of a row outside the view whose text may spill into it: the empty cells in `cols`
@@ -1314,6 +1622,9 @@ fn formula_help(app: &App, style: Style) -> Option<Vec<Span<'static>>> {
 
 /// Hints built from the current key bindings, so they stay right when keys are remapped.
 fn key_hints(app: &App) -> String {
+  if let Mode::Chart { item } = app.mode {
+    return chart_hints(app, item);
+  }
   [
     (Action::OpenMenu, "menu"),
     (Action::Save, "save"),
@@ -1327,6 +1638,63 @@ fn key_hints(app: &App) -> String {
   .filter_map(|(a, label)| app.hint(*a).map(|k| format!("{k} {label}")))
   .collect::<Vec<_>>()
   .join("  ")
+}
+
+/// Chart mode: which chart, its size, and the keys.
+fn chart_hints(app: &App, item: usize) -> String {
+  let charts = &app.book.sheets[app.active_sheet].charts;
+  let Some(c) = charts.get(item) else {
+    return String::new();
+  };
+  let key = |a| app.keymap.key_for(KeyMode::Chart, a).unwrap_or_default();
+  let which = if charts.len() > 1 {
+    format!("chart {} of {}, ", item + 1, charts.len())
+  } else {
+    String::new()
+  };
+  let group = |actions: [Action; 4], default: &str| {
+    let keys: Vec<String> = actions.into_iter().map(key).collect();
+    let arrows = ["Left", "Right", "Up", "Down"];
+    let prefixed = |p: &str| {
+      keys
+        .iter()
+        .zip(arrows)
+        .all(|(k, a)| *k == format!("{p}{a}"))
+    };
+    match default {
+      "" if prefixed("") => "arrows".to_string(),
+      "shift" if prefixed("Shift+") => "Shift+arrows".to_string(),
+      _ => keys.join("/"),
+    }
+  };
+  let moves = group(
+    [
+      Action::ChartLeft,
+      Action::ChartRight,
+      Action::ChartUp,
+      Action::ChartDown,
+    ],
+    "",
+  );
+  let sizes = group(
+    [
+      Action::ChartNarrower,
+      Action::ChartWider,
+      Action::ChartShorter,
+      Action::ChartTaller,
+    ],
+    "shift",
+  );
+  format!(
+    "{which}{} x {} at {}  {moves} move  {sizes} size  {} edit  {} delete  {} next  {} done",
+    c.width,
+    c.height,
+    c.anchor,
+    key(Action::ChartEdit),
+    key(Action::ChartDelete),
+    key(Action::ChartNext),
+    key(Action::ChartDone),
+  )
 }
 
 /// Theme cell style with a cell format applied: colors, then attributes (explicit `false`
@@ -1417,6 +1785,50 @@ mod tests {
     (0..h)
       .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
       .collect()
+  }
+
+  #[test]
+  fn charts_float_over_the_table() {
+    let mut app = App::new(crate::config::Settings::default());
+    let mut c = crate::chart::Chart::new(CellAddr::new(0, 0), CellAddr::new(0, 2), |_| {
+      crate::chart::CellKind::Number
+    });
+    c.anchor = CellAddr::new(1, 1); // B2
+    c.width = 34;
+    c.height = 5;
+    app.book.sheets[0].charts = vec![c];
+    // Without graphics: a box with a note.
+    app.chart_images = vec![None];
+    let lines = screen(&mut app, 60, 14);
+    // Table rows start at screen row 3 (menu, edit line, header); B2 is row 4, x 15.
+    assert!(lines[4][..].contains("┌"), "{lines:#?}");
+    assert!(
+      lines[6].contains("Not working in this terminal"),
+      "{lines:#?}"
+    );
+    // With an image: placeholders naming row and column; the cursor cell stays visible.
+    app.chart_images = vec![Some(0x1500_0007)];
+    app.cursor = CellAddr::new(2, 2); // C3
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 14)).unwrap();
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    let first = buf[(15, 4)].symbol().chars().collect::<Vec<_>>();
+    assert_eq!(first[0], '\u{10EEEE}');
+    assert_eq!(buf[(15, 4)].fg, ratatui::style::Color::Rgb(0, 0, 7));
+    assert!(buf[(48, 8)].symbol().starts_with('\u{10EEEE}'), "last cell");
+    assert!(
+      !buf[(49, 8)].symbol().starts_with('\u{10EEEE}'),
+      "past the width"
+    );
+    assert!(
+      !buf[(25, 5)].symbol().starts_with('\u{10EEEE}'),
+      "cursor cell C3"
+    );
+    // Chart mode: a frame around the selected chart, no cursor hole.
+    app.mode = Mode::Chart { item: 0 };
+    let lines = screen(&mut app, 60, 14);
+    let frame: String = lines[3].chars().skip(14).take(2).collect();
+    assert_eq!(frame, "┌─", "{lines:#?}");
   }
 
   #[test]

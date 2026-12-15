@@ -40,6 +40,8 @@ pub struct Config {
   pub number: NumberConfig,
   /// Copy to the system clipboard with the OSC 52 terminal sequence.
   pub system_clipboard: bool,
+  /// Mouse: click cells, wheel, drag charts.
+  pub mouse: bool,
   pub keymap: KeymapConfig,
 }
 
@@ -75,6 +77,7 @@ impl Default for Config {
       leader: DEFAULT_LEADER.into(),
       number: NumberConfig::default(),
       system_clipboard: true,
+      mouse: true,
       keymap: KeymapConfig::default(),
     }
   }
@@ -88,6 +91,7 @@ pub struct Settings {
   pub styles: Styles,
   pub numbers: NumberSettings,
   pub system_clipboard: bool,
+  pub mouse: bool,
   /// Notes and problems from loading, shown in the status line at startup.
   pub messages: Vec<String>,
   /// The config directory the settings came from (where the setup dialog saves them).
@@ -218,6 +222,7 @@ impl Settings {
       styles: theme.resolve(truecolor),
       numbers,
       system_clipboard: config.system_clipboard,
+      mouse: config.mouse,
       messages,
       dir: dir.map(Path::to_path_buf),
     }
@@ -301,6 +306,11 @@ leader: "{leader}"
 # sequence. Works in most modern terminals; in tmux it needs "set -g set-clipboard on".
 system_clipboard: {clip}
 
+# Mouse: click a cell to move there, the wheel scrolls, drag a chart to move it (its
+# bottom-right corner resizes it). While it is on, the terminal's own text selection and
+# middle-click paste need Shift held down.
+mouse: {mouse}
+
 # Separators for displaying and typing numbers. decimal_separator: "." or ",";
 # thousands_separator: ",", ".", " ", "'" or "" (none). Formulas and saved files always use "."
 # as decimal point, so files are the same on every machine.
@@ -315,8 +325,8 @@ number:
   currency_position: {curpos}
   date_format: {datefmt}
 
-# Key bindings per mode (navigate, edit, menu, dialog). Entries here are added to the defaults
-# below; map a key to null to remove a default binding.
+# Key bindings per mode (navigate, edit, menu, dialog, chart). Entries here are added to
+# the defaults below; map a key to null to remove a default binding.
 #
 # Keys: ctrl+, alt+, shift+ combined with a character or a key name (enter, esc, tab, backtab,
 # backspace, delete, insert, home, end, pageup, pagedown, up, down, left, right, space,
@@ -337,6 +347,7 @@ number:
     timeout = d.key_timeout_ms,
     leader = d.leader,
     clip = d.system_clipboard,
+    mouse = d.mouse,
     dec = d.number.decimal_separator,
     thou = d.number.thousands_separator,
     cur = d.number.currency_symbol,
@@ -401,7 +412,7 @@ pub fn check_config(c: &Config) -> Result<(), String> {
 }
 
 /// Store the settings the setup dialog edits (theme, leader, numbers, undo limit, key
-/// timeout, system clipboard) in `config.yaml`, changing only their lines: comments and key
+/// timeout, system clipboard, mouse) in `config.yaml`, changing only their lines: comments and key
 /// bindings stay as they are. A missing file starts from the standard config.
 pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
   let path = dir.join("config.yaml");
@@ -418,6 +429,7 @@ pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
   text = set_top(&text, "undo_limit", &c.undo_limit.to_string());
   text = set_top(&text, "key_timeout_ms", &c.key_timeout_ms.to_string());
   text = set_top(&text, "system_clipboard", &c.system_clipboard.to_string());
+  text = set_top(&text, "mouse", &c.mouse.to_string());
   for (key, value) in [
     ("decimal_separator", &n.decimal_separator),
     ("thousands_separator", &n.thousands_separator),
@@ -435,12 +447,14 @@ pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
       back.undo_limit,
       back.key_timeout_ms,
       back.system_clipboard,
+      back.mouse,
       &back.number,
     ) != (
       &c.theme,
       c.undo_limit,
       c.key_timeout_ms,
       c.system_clipboard,
+      c.mouse,
       &c.number,
     )
   {

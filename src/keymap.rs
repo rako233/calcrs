@@ -174,14 +174,17 @@ pub enum KeyMode {
   Menu,
   /// Format dialog and range manager.
   Dialog,
+  /// A selected chart (move, resize).
+  Chart,
 }
 
 impl KeyMode {
-  pub const ALL: [KeyMode; 4] = [
+  pub const ALL: [KeyMode; 5] = [
     KeyMode::Navigate,
     KeyMode::Edit,
     KeyMode::Menu,
     KeyMode::Dialog,
+    KeyMode::Chart,
   ];
 
   pub fn name(self) -> &'static str {
@@ -190,6 +193,7 @@ impl KeyMode {
       KeyMode::Edit => "edit",
       KeyMode::Menu => "menu",
       KeyMode::Dialog => "dialog",
+      KeyMode::Chart => "chart",
     }
   }
 
@@ -200,6 +204,7 @@ impl KeyMode {
       KeyMode::Edit => DEFAULT_EDIT,
       KeyMode::Menu => DEFAULT_MENU,
       KeyMode::Dialog => DEFAULT_DIALOG,
+      KeyMode::Chart => DEFAULT_CHART,
     }
   }
 }
@@ -213,6 +218,7 @@ pub struct KeymapConfig {
   pub edit: BTreeMap<String, Option<String>>,
   pub menu: BTreeMap<String, Option<String>>,
   pub dialog: BTreeMap<String, Option<String>>,
+  pub chart: BTreeMap<String, Option<String>>,
 }
 
 impl KeymapConfig {
@@ -222,6 +228,7 @@ impl KeymapConfig {
       KeyMode::Edit => &self.edit,
       KeyMode::Menu => &self.menu,
       KeyMode::Dialog => &self.dialog,
+      KeyMode::Chart => &self.chart,
     }
   }
 }
@@ -311,6 +318,25 @@ actions! {
     MenuSheet = "menu_sheet",
     MenuFormat = "menu_format",
     MenuData = "menu_data",
+    NewChart = "new_chart",
+    SelectChart = "select_chart",
+    EditChart = "edit_chart",
+    DeleteChart = "delete_chart",
+  }
+  Chart {
+    ChartLeft = "chart_left",
+    ChartRight = "chart_right",
+    ChartUp = "chart_up",
+    ChartDown = "chart_down",
+    ChartWider = "chart_wider",
+    ChartNarrower = "chart_narrower",
+    ChartTaller = "chart_taller",
+    ChartShorter = "chart_shorter",
+    ChartNext = "chart_next",
+    ChartPrev = "chart_previous",
+    ChartEdit = "chart_edit",
+    ChartDelete = "chart_delete",
+    ChartDone = "chart_done",
   }
   Menu {
     MenuLeft = "menu_left",
@@ -458,6 +484,10 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("<leader> s f", "freeze_panes"),
   ("<leader> s t", "freeze_top_row"),
   ("<leader> s c", "freeze_first_column"),
+  ("<leader> p n", "new_chart"),
+  ("<leader> p s", "select_chart"),
+  ("<leader> p e", "edit_chart"),
+  ("<leader> p d", "delete_chart"),
   ("f10", "menu"),
   ("alt+f", "menu_file"),
   ("alt+e", "menu_edit"),
@@ -490,6 +520,22 @@ const DEFAULT_DIALOG: &[(&str, &str)] = &[
   ("insert", "dialog_new"),
   ("enter", "dialog_ok"),
   ("esc", "dialog_cancel"),
+];
+
+const DEFAULT_CHART: &[(&str, &str)] = &[
+  ("left", "chart_left"),
+  ("right", "chart_right"),
+  ("up", "chart_up"),
+  ("down", "chart_down"),
+  ("shift+right", "chart_wider"),
+  ("shift+left", "chart_narrower"),
+  ("shift+down", "chart_taller"),
+  ("shift+up", "chart_shorter"),
+  ("tab", "chart_next"),
+  ("backtab", "chart_previous"),
+  ("enter", "chart_edit"),
+  ("delete", "chart_delete"),
+  ("esc", "chart_done"),
 ];
 
 const DEFAULT_EDIT: &[(&str, &str)] = &[

@@ -38,7 +38,11 @@ From top to bottom:
   repository `rako233/calcrs`), Rust edition 2024. The workbook extension stays `.sheet.yaml`.
 - Crates: `ratatui` (use its `ratatui::crossterm` re-export, no separate `crossterm` dependency, to
   avoid version mismatches), `serde` + `serde_norway` (YAML), `anyhow` (errors at the app level),
-  `dirs` (XDG config directory), `chrono` (calendar math and local time, default features off).
+  `dirs` (XDG config directory), `chrono` (calendar math and local time, default features off),
+  `plotters` (chart drawing; default features off: `bitmap_backend`, `ab_glyph`,
+  `line_series`, `point_series`, so no system font lookup), `png` (chart images),
+  `ratatui-image` (only its `Picker` for terminal detection: Kitty support, cell size in
+  pixels, tmux; default features off plus `crossterm`). Added 2026-12-15.
 - Formatting: `rustfmt.toml` with 2-space indent and max width 100 (matches the modeline).
 - Modules:
   - `address`: `CellAddr` (0-based col/row internally, `A1` text form)
@@ -58,14 +62,20 @@ From top to bottom:
   - `keymap`: key parsing (`Chord`), named `Action`s, default bindings, sequence lookup
   - `theme`: theme files -> ratatui styles, truecolor fallback
   - `menu`: menu bar content (titles, items -> actions, accelerators)
+  - `chart`: chart model (`Chart`, `ChartKind`), layout guess, data extraction, rendering
+    to PNG with plotters (`RenderJob`)
+  - `graphics`: Kitty graphics protocol (detection, PNG transmission, placeholders, image
+    cache)
 - `assets/themes/`: bundled themes `dark.yaml`, `light.yaml` (dark blue text on white, white on gray headers) and
   `tokyo-night.yaml` (Tokyo Night, night variant; decided 2026-12-09), embedded in the binary
   (`config::BUNDLED_THEMES`). At every start the ones missing in the config dir's `themes/`
   are written (best effort; existing files are never overwritten, so edits survive and new
   versions add new themes). A test loads each, so they must stay valid.
+- `assets/fonts/DejaVuSans.ttf` (+ license): font of chart images, embedded in the binary
+  (matplotlib's default font; no system fonts are used).
 - `doc/`: user documentation in Markdown (`doc/README.md` is the index; one file per topic:
-  getting started, editing, formulas, functions, formatting, conditional formatting, data
-  and files, settings, key reference). Added 2026-12-09. Keep it in sync with the code: a
+  getting started, editing, formulas, functions, formatting, conditional formatting, charts,
+  data and files, settings, key reference). Added 2026-12-09. Keep it in sync with the code: a
   change to keys, menus, functions, dialogs or file format updates the matching page.
 - `dev-config/`: config dir of debug builds (generated, gitignored).
   - `app`: UI state, modes, input; `ui`: rendering
@@ -270,6 +280,7 @@ sheets:
 ```
 
 - `freeze`: first scrolling cell of frozen panes (see "Frozen panes"), e.g. `freeze: B2`.
+- `charts`: charts of the sheet (see "Charts").
 - `column_widths`: column letters -> width in screen columns (including the 1 character gap),
   `2..=200`; only columns that differ from the default (10) are written, in column order.
 
@@ -335,14 +346,16 @@ Opening and saving:
   `COLORTERM` is `truecolor` or `24bit`.
 - Theme elements: `menu`, `menu_key`, `menu_active`, `menu_selected`, `menu_disabled`,
   `edit_address`, `edit_content`, `header`, `header_active`,
-  `cell`, `cell_cursor`, `cell_selected`, `cell_error`, `tabs`, `tab_active`, `status`. Elements missing in a theme
+  `cell`, `cell_cursor`, `cell_selected`, `cell_error`, `tabs`, `tab_active`, `status`,
+  `chart` (chart images: `fg` text/axes, `bg` background, only `#rrggbb` counts; default
+  black on white like matplotlib; `Styles.chart_colors`). Elements missing in a theme
   file use the built-in default. `cell_error` and `cell_cursor` are applied on top of `cell`.
 - The built-in default theme uses only reverse video, bold, underline and basic ANSI colors
   (red for errors, white on blue for the selection), so it works on any terminal.
 - `config.yaml` keys: `theme` (default `default`), `undo_limit` (1000), `key_timeout_ms` (1000),
   `leader` (`ctrl+space`), `number` (`decimal_separator` `.`, `thousands_separator` `,`,
   `currency_symbol` `$`, `currency_position` `before`, `date_format` `yyyy-mm-dd`),
-  `system_clipboard` (`true`), `keymap`.
+  `system_clipboard` (`true`), `mouse` (`true`), `keymap`.
   All optional.
 - Loading config never stops the app: an invalid `config.yaml`, a missing or invalid theme, or bad
   key bindings are reported in the status line at startup, and defaults are used for the broken
@@ -356,7 +369,7 @@ dialog keymap) edits the settings of `config.yaml` except the key bindings: them
 case; refused when it is not a valid key, is a plain character, or is bound on its own in
 navigate mode, e.g. `ctrl+s`; `keymap::check_leader`), decimal and thousands separator, currency
 symbol (text, shown quoted) and position, date format, undo steps, key timeout (100..10000
-ms) and system clipboard. `left`/`right`/`space` change a choice, typed characters go into
+ms), system clipboard and mouse. `left`/`right`/`space` change a choice, typed characters go into
 the text fields (digits only for numbers), `backspace` deletes, `enter` saves, `esc`
 cancels. A preview line shows a number, an amount and a date with the chosen settings (or
 what is wrong with them).
@@ -386,16 +399,18 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   Format, `Alt+D` Data) or `F10` (File). Left/Right switch menus (wrapping), Up/Down move between
   items (skipping separators and disabled items), `Enter` runs the item, a letter runs the item
   with that underlined accelerator, `Esc`/`F10` close. See "Menu".
-- **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE` / `SETTINGS`): the
-  Format dialog, the range manager (see "Formatting"), the Sort dialog (see "Sorting"), the
-  conditional formats manager and rule dialog (see "Conditional formatting"), the Settings
-  dialog.
+- **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE` / `SETTINGS` /
+  `CHART SETUP`): the Format dialog, the range manager (see "Formatting"), the Sort dialog
+  (see "Sorting"), the conditional formats manager and rule dialog (see "Conditional
+  formatting"), the Settings dialog, the Chart dialog (see "Charts").
+- **Chart** (status `CHART`, keymap `chart`): a selected chart is moved and resized (see
+  "Charts").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
   Rename, Go to target, Find text, command line, CSV export file). `Enter` accepts,
   `Esc` cancels.
 
-Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`, `dialog`; prompts use the
-`edit` map), in `config.yaml`, mapping a key or a **key sequence** to a named action. User entries
+Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`, `dialog`,
+`chart`; prompts use the `edit` map), in `config.yaml`, mapping a key or a **key sequence** to a named action. User entries
 are applied on top of the defaults; mapping a key to `null` or `none` removes a binding.
 
 ```yaml
@@ -443,12 +458,15 @@ layer. Current actions:
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`, `freeze_panes`,
   `freeze_top_row`, `freeze_first_column`, `go_to`, `find`, `find_next`, `find_previous`,
   `fill_down`, `fill_right`, `fill_series_down`, `fill_series_right`, `command`, `export_csv`, `settings`, `conditional_formats`,
-  `new_conditional_rule`,
+  `new_conditional_rule`, `new_chart`, `select_chart`, `edit_chart`, `delete_chart`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
   File), `menu_file`, `menu_edit`, `menu_sheet`, `menu_format`, `menu_data`.
 - Menu: `menu_left`, `menu_right`, `menu_up`, `menu_down`, `menu_select`, `menu_close`.
+- Chart: `chart_left`, `chart_right`, `chart_up`, `chart_down`, `chart_wider`,
+  `chart_narrower`, `chart_taller`, `chart_shorter`, `chart_next`, `chart_previous`,
+  `chart_edit`, `chart_delete`, `chart_done`.
 - Dialog: `dialog_next`, `dialog_prev`, `dialog_left`, `dialog_right`, `dialog_delete`,
   `dialog_move_up`, `dialog_move_down`, `dialog_new`, `dialog_ok`, `dialog_cancel`.
 - Edit: `commit_down`, `commit_right`, `cancel`, `cursor_left/right`, `cursor_word_left/right`,
@@ -466,7 +484,10 @@ rows / columns, `d a` / `d d` / `d s` sort ascending / descending / Sort dialog,
 down / right, `v v` / `v c` / `v f` paste / content only /
 format only, `w` save, `e` export CSV, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
-freeze panes / top row / first column, `:` command line. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
+freeze panes / top row / first column, `p n` / `p s` / `p e` / `p d` new / select / edit /
+delete chart, `:` command line. Chart: arrows move, `shift+left/right` narrower/wider,
+`shift+up/down` shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete`
+delete, `esc` done. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
 `backtab`/`up` previous, `left`/`right` change, `delete`/`backspace` inherit (or remove),
 `shift+up/down` move, `insert` new, `enter` OK, `esc` cancel.
@@ -477,7 +498,9 @@ freeze panes / top row / first column, `:` command line. Edit: `enter` / `tab` c
   it; `<leader> - r` / `<leader> - c` delete the selected rows/columns. Edit menu: Insert rows,
   Insert columns, Delete rows, Delete columns. No confirmation (undoable).
 - Everything on the sheet moves: cells, cell formats, range format rectangles (grow when
-  inserting inside them, shrink when partly deleted, removed when fully deleted), column widths.
+  inserting inside them, shrink when partly deleted, removed when fully deleted), column
+  widths, charts (data range like a range format, anchor like a cell, a deleted anchor goes
+  to the deletion point; a chart whose data is deleted completely is removed).
 - References are adjusted like common spreadsheets in all formulas of the workbook that point to the sheet
   (own sheet without prefix, others by name): absolute references move too (they keep pointing
   to the same cells); ranges grow/shrink; a reference to a deleted cell, or a range deleted
@@ -589,6 +612,28 @@ freeze panes / top row / first column, `:` command line. Edit: `enter` / `tab` c
   move by the scrolling rows.
 - File: `freeze: B2` in the sheet (omitted when nothing is frozen); an invalid cell is a load
   error.
+
+### Mouse
+
+Decided 2026-12-15. Setting `mouse` (default `true`, also in the Settings dialog; switched
+on/off at once via the app outbox). Reporting mode: presses/releases (1000) and motion while
+a button is held (1002), SGR encoding (1006); not plain motion (1003, which crossterm's
+`EnableMouseCapture` would add), so moving the mouse causes no redraws. While on, terminal
+text selection and middle-click paste need Shift (terminal behaviour).
+
+- Only in navigate and chart mode; menus, dialogs, prompts and editing ignore the mouse.
+- Hit testing uses the table layout of the last frame (`App.table_layout`, set by the UI:
+  visible columns with screen x and width, visible rows with screen y) and sheet screen x
+  (`Workbook::col_x`, `col_at_x`).
+- Navigate: a left click moves the cursor (clears the selection), dragging selects from the
+  pressed cell, the wheel moves the cursor 3 rows.
+- Charts: pressing on a chart (topmost) selects it (chart mode, frame); dragging moves it,
+  the anchor snaps to the cell under its left edge (`col_at_x`) and keeps the grab offset;
+  pressing on its bottom-right cell, or on the frame's bottom-right corner of the selected
+  chart, resizes it. A drag that started in navigate mode ends chart mode on release and is
+  one undo step (the chart session); in chart mode (keyboard) it stays selected and the
+  session continues. A click beside the chart in chart mode ends chart mode and moves the
+  cursor there. The view does not follow the chart while dragging.
 
 ### Selection
 
@@ -824,6 +869,106 @@ Rule" dialog.
   omitted for rules without a format. Unknown rules, bad ranges, unknown styles and invalid
   values (count, percent, colors, icon set) are load errors.
 
+### Charts
+
+Decided and implemented 2026-12-15. Charts float over a sheet like in common spreadsheets, drawn as images
+with the Kitty graphics protocol in a matplotlib-like style.
+
+- **Model** (`chart::Chart`, `Sheet.charts`, drawn in list order, later on top): type
+  (`line`, `column` = vertical bars, `bar` = horizontal bars, `area`, `scatter`, `pie`;
+  area and pie added 2026-12-15), data range,
+  `by_rows` (series in rows), `header` (series names in the first row / column), `labels`
+  (category labels in the first column / row; x values for scatter), title, legend on/off,
+  axis titles (`x_title`/`y_title`: the horizontal/vertical axis as on screen), `stacking`
+  (`none`/`stacked`/`percent`, column/bar/area only), `markers` (line only), manual axis
+  bounds (`chart::Scale`, see below),
+  anchor cell (top-left) and size in **screen columns x rows** (default 60x18; 10..290 x
+  4..290; the upper limit comes from the placeholder diacritics). Moving keeps the size in
+  screen cells, so changing column widths does not stretch a chart.
+- **Layout guess** (new chart, and when the dialog's data range changes): series run along
+  the longer side (`by_rows` when wider than tall); labels when the first column holds text
+  (numbers shown as date/time count as text) below its first cell; header when the first row
+  holds text; an empty top-left corner with a header means labels too.
+- **Data**: numbers only; other cells are gaps (lines break there). Category labels use the
+  displayed cell text. Without labels the categories are 1, 2, ...; series without header
+  are `Series 1`, ... A chart reads only its own sheet.
+- **Rendering** (`RenderJob`): plotters into an RGB buffer, PNG encoded. Pixel size = chart
+  cells x terminal cell size (from the picker); text is about 3/4 of the cell height. Style
+  like matplotlib: `tab10` series colors, all four spines, no grid, outward ticks, 5%
+  margins (bars start at 0), tick labels without trailing zeros, title on top, legend in the
+  corner with the fewest data points (matplotlib's `best`, approximated). Font: embedded
+  DejaVu Sans. Empty data shows "No numbers to chart".
+- **Types and options** (decided 2026-12-15, after the list of missing charts):
+  - Stacking (`chart::segments`, (base, top) per series and category): bars stack positive
+    values upwards and negative ones downwards from 0 (gaps stay gaps); areas add up like
+    matplotlib's `stackplot` (gaps count as 0); `percent` first divides by the category's
+    total of absolute values, the value axis is labelled with `%` and has no margins.
+    Stacked bars use the full 0.8 category width, side by side ones share it.
+  - Area: filled polygon per contiguous run (unstacked areas are see-through, alpha 0.4,
+    stacked 0.85), top edge stroked; the category axis runs from the first to the last
+    category without margins.
+  - Markers: discs of ~3.2 x the line width at each point (`stroke` with a single point);
+    scatter points are such discs too; the legend shows them on the line sample.
+  - Axis titles: plotters' `x_desc`/`y_desc` with extra label room.
+  - Pie (`draw_pie`): the first series' positive values, from 12 o'clock clockwise (like
+    common spreadsheets), rasterized with 4 x 4 supersampling (`fill_pie`); names outside, percentages
+    inside for slices >= 4% (black or white by slice brightness; integer >= 10%, one
+    decimal below); no legend, axes or bounds. Colors cycle `tab10`; the last slice never
+    gets the first slice's color. Title drawn above it.
+  - The dialog shows only the fields of the type (`ChartDialog::shows`); values of hidden
+    fields are dropped on OK. For pies a hint says that only the first series is used.
+- **Axis scaling** (decided 2026-12-15): automatic by default (data range plus 5% margins;
+  bars include 0). Optional manual bounds per chart: `value_min`/`value_max` for the value
+  axis (y; x of `bar` charts) and `x_min`/`x_max` for scatter charts only (the others have
+  categories there). Each bound may be set alone; a single bound beyond the data keeps
+  min < max by using the data's span (at least 1) on the other side (`chart::bounded`).
+  Both set: min must be below max, finite (dialog and loader refuse otherwise). Data outside
+  is clipped at the plot area. Chart dialog: fields Value min/max (and X min/max, shown
+  only for scatter), empty = automatic (shown dimmed `auto`), number characters only, `.`
+  or `,` as decimal point.
+- **Lines are not drawn by plotters** (decided 2026-12-15): plotters turns a thick path into
+  one polygon of its two offset outlines with whole-pixel vertices and mitred corners, so
+  the width varies. Data lines (width ~ font/8, at least 1.5 px, clipped inside the frame)
+  and legend line samples are stroked by `chart::stroke`: per pixel the distance to the
+  nearest segment gives the coverage (antialiased, constant width, round joins and caps),
+  the maximum over segments is blended once. Order: plotters (background, axes, bars,
+  points, frame) -> strokes -> legend box/names/samples (own code, second plotters pass) ->
+  legend line samples.
+- **Display** (`graphics.rs`): Kitty Unicode placeholders. Each image is transmitted once as
+  PNG (`a=T,U=1,f=100,c=,r=`, 4096-char base64 chunks, wrapped for tmux passthrough) and
+  every covered screen cell gets `U+10EEEE` + row/column/id-high-byte diacritics with the
+  id's low 24 bits as foreground color. So charts clip at the table edges and split at
+  frozen panes without retransmission, and the placeholders go through ratatui's buffer and
+  tmux like text. Images are rendered and transmitted before each frame
+  (`App::prepare_charts`, keyed by a hash of data, settings, pixel size and colors); unused
+  images beyond 16 are deleted (`a=d,d=I`), all of them at exit. Ids carry a per-process
+  high byte so several instances in one terminal do not clash.
+- **Without Kitty graphics** (no answer to the query, or tests) a chart is a box with its
+  title and "Not working in this terminal" (decided 2026-12-15). Sixel/iTerm2 are not used.
+- tmux: `ratatui-image` detects it and sets `allow-passthrough on` for the pane.
+- The cursor cell shows through a chart (outside chart mode), so editing under a chart works.
+- **Mouse**: drag to move, bottom-right corner to resize (see "Mouse").
+- **Chart mode** (`<leader> p s`, Data › Select chart): selects the chart at the cursor, or
+  the first one. Arrows move the anchor by one cell, `shift+left/right` resize by 2
+  columns, `shift+up/down` by 1 row, `tab`/`backtab` switch charts, `enter` opens the Chart
+  dialog, `delete` deletes, `esc` ends. The selected chart gets a frame one cell outside it
+  (`cell_selected` style); the hidden cursor follows its anchor so it stays in view; the
+  status line shows size, anchor and keys. The whole session (moves, resizes) is one undo
+  step (`Op::SetCharts`, old/new list), and the cursor returns where it was.
+- **Chart dialog** (`<leader> p n` new, `<leader> p e` edit, mode `CHART SETUP`, dialog
+  keymap): Type, Data (text), Series in, Names in, Labels in, Title (text), X/Y axis title,
+  Legend, Stacking, Markers, Value min/max, X min/max (as the type allows). New
+  charts take the selection, or the current region around the cursor (an empty cell gives
+  a hint); `enter` places a new chart two columns right of its data and selects it (chart
+  mode). Each OK is one undo step. `<leader> p d` deletes the chart at the cursor.
+- Not moved by sorting, cut/paste or sheet renames (no sheet references in charts).
+- File: per sheet `charts:`, e.g.
+  `- { type: line, data: A1:C13, anchor: E2, size: 60x18, header: true, labels: true,
+  title: Sales }`; `series_in: rows`, `legend: false`, `x_title`, `y_title`, `stacking:
+  stacked|percent`, `markers: true` and the bounds `value_min`, `value_max`, `x_min`,
+  `x_max` only when set. Unknown types, bad
+  ranges/anchors and sizes out of range are load errors.
+
 ### Copy and paste
 
 Concept (2026-12-09), implemented.
@@ -873,8 +1018,8 @@ Concept (2026-12-09), implemented.
     with the OSC 52 terminal sequence (app `outbox`, written by the main loop). Setting
     `system_clipboard: true` in `config.yaml` (default); tmux needs `set -g set-clipboard on`.
     Terminals without OSC 52 ignore it.
-  - Terminal paste (`Ctrl+Shift+V`, middle click) arrives as bracketed paste (enabled at
-    startup). In Navigate mode the text fills cells from the selection's top-left on (one
+  - Terminal paste (`Ctrl+Shift+V`, middle click; Shift+middle click while the mouse is
+    on) arrives as bracketed paste (enabled at startup). In Navigate mode the text fills cells from the selection's top-left on (one
     undo step, pasted area selected), each field read like typed input (numbers with the
     configured separators, `=` formulas, `'` text). In Edit mode and prompts it is typed;
     tabs and inner line ends become spaces, a trailing line end is dropped. `\r\n`, `\n` and a
@@ -892,7 +1037,7 @@ Concept (2026-12-09), implemented.
   **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
   rule…, Conditional formats…,
   Column wider, Column narrower, Fit column width), **Data** (Sort ascending, Sort
-  descending, Sort…). Items without an action are shown disabled (none at the moment).
+  descending, Sort…, New chart…, Select chart, Edit chart…, Delete chart). Items without an action are shown disabled (none at the moment).
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
   confirmation like `Open`/`Quit` when there are unsaved changes.
 - `&` in a label marks the accelerator letter (underlined). Accelerators are unique per menu and
@@ -919,7 +1064,7 @@ Concept (2026-12-09), implemented.
 - History depth configurable in `config.yaml` (default 1000 steps).
 - Default keys: `Ctrl+Z` undo, `Ctrl+Y` redo.
 - Cursor position is restored on undo/redo to the location of the change.
-- Implementation (`history.rs`): `Op` (currently `SetCell`, `AddSheet`) with `apply`/`revert`;
+- Implementation (`history.rs`): `Op` (`SetCell`, `SetCharts`, `AddSheet`, ...) with `apply`/`revert`;
   a `Step` is a group of ops plus the cursor location. Ops refer to sheets by `SheetId`, so they
   stay valid when sheets move; undoing `AddSheet` removes the sheet and redo re-inserts it with
   the same id.

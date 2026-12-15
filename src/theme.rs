@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer};
 
+use crate::chart::ChartColors;
 use crate::format::Color as Color8;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -163,6 +164,8 @@ macro_rules! theme {
       /// Theme palette for the 16 ANSI colors, if defined.
       pub palette: [Option<(u8, u8, u8)>; 16],
       pub truecolor: bool,
+      /// Colors of chart images (from the `chart` element, `#rrggbb` only).
+      pub chart_colors: ChartColors,
     }
 
     impl Theme {
@@ -175,7 +178,21 @@ macro_rules! theme {
             palette[i as usize] = Some((r, g, b));
           }
         }
-        Styles { $( $field: self.$field.to_style(truecolor), )* palette, truecolor }
+        let rgb = |c: &Option<ColorDef>, d| match c {
+          Some(ColorDef::Rgb(r, g, b)) => (*r, *g, *b),
+          _ => d,
+        };
+        let def = ChartColors::default();
+        let chart_colors = ChartColors {
+          fg: rgb(&self.chart.fg, def.fg),
+          bg: rgb(&self.chart.bg, def.bg),
+        };
+        Styles {
+          $( $field: self.$field.to_style(truecolor), )*
+          palette,
+          truecolor,
+          chart_colors,
+        }
       }
 
       /// Check the palette (style elements are checked while parsing).
@@ -227,6 +244,8 @@ theme! {
   tab_active,
   /// Status line.
   status,
+  /// Charts: `fg` text and axes, `bg` background (`#rrggbb`; default black on white).
+  chart,
 }
 
 impl Default for Theme {
@@ -273,6 +292,7 @@ impl Default for Theme {
         ..StyleDef::reverse()
       },
       status: StyleDef::reverse(),
+      chart: StyleDef::default(),
     }
   }
 }
