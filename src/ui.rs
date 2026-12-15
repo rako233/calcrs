@@ -2094,6 +2094,7 @@ fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
   };
   let mut spans = Vec::new();
   let mut used = 0;
+  let mut titles = Vec::new();
   for (i, m) in MENUS.iter().enumerate() {
     let (style, key) = if open == Some(i) {
       (
@@ -2104,8 +2105,10 @@ fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
       (st.menu, st.menu_key)
     };
     spans.extend(label_spans(m.title, style, key));
+    titles.push((area.x + used, area.x + used + title_width(m.title)));
     used += title_width(m.title);
   }
+  *app.menu_titles.borrow_mut() = (area.y, titles);
   let rest = area.width.saturating_sub(used) as usize;
   spans.push(Span::styled(" ".repeat(rest), st.menu));
   f.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -2118,7 +2121,10 @@ fn draw_dropdown(f: &mut Frame, app: &App, bar: Rect, menu: usize, selected: usi
       .iter()
       .map(|m| title_width(m.title))
       .sum::<u16>();
-  draw_menu_box(f, app, &MENUS[menu], menu, (x, bar.y + 1), selected);
+  let (rect, offset) = draw_menu_box(f, app, &MENUS[menu], menu, (x, bar.y + 1), selected);
+  app
+    .menu_box
+    .set(Some((rect.x, rect.y, rect.width, rect.height, offset)));
 }
 
 /// The context menu: below the clicked line, or above it when there is no room (and
@@ -3247,6 +3253,47 @@ mod tests {
     assert!(
       lines[4].starts_with("   2                               "),
       "{lines:#?}"
+    );
+  }
+
+  #[test]
+  fn menus_react_to_clicks() {
+    use ratatui::crossterm::event::{MouseButton as B, MouseEventKind as K};
+    let mut app = App::new(crate::config::Settings::default());
+    app.cursor = CellAddr::new(2, 2);
+    screen(&mut app, 60, 30);
+    // " File  Edit  Sheet ...": Edit spans x 6..12 on line 0.
+    app.handle_mouse(K::Down(B::Left), 8, 0);
+    assert_eq!(app.mode, Mode::Menu { menu: 1, item: 0 });
+    // Clicking the same title closes it, another one switches.
+    app.handle_mouse(K::Down(B::Left), 8, 0);
+    assert_eq!(app.mode, Mode::Navigate);
+    app.handle_mouse(K::Down(B::Left), 2, 0);
+    assert_eq!(app.mode, Mode::Menu { menu: 0, item: 0 });
+    app.handle_mouse(K::Down(B::Left), 8, 0);
+    assert!(matches!(app.mode, Mode::Menu { menu: 1, .. }));
+    // A click on an item runs it: Edit › Go to first cell.
+    let lines = screen(&mut app, 60, 50);
+    let y = lines
+      .iter()
+      .position(|l| l.contains("Go to first cell"))
+      .unwrap() as u16;
+    let line = &lines[y as usize];
+    let x = line[..line.find("Go to first cell").unwrap()]
+      .chars()
+      .count() as u16;
+    app.handle_mouse(K::Down(B::Left), x, y);
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(app.cursor, CellAddr::new(0, 0));
+    // A click elsewhere closes an open menu without doing anything.
+    app.handle_mouse(K::Down(B::Left), 2, 0);
+    screen(&mut app, 60, 30);
+    app.handle_mouse(K::Down(B::Left), 50, 20);
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(
+      app.cursor,
+      CellAddr::new(0, 0),
+      "the click only closed the menu"
     );
   }
 

@@ -16,7 +16,7 @@
 | Undo steps | how many steps are kept |
 | Key timeout (ms) | how long to wait for the next key of a key sequence (100..10000) |
 | System clipboard | on/off: copy also to the system clipboard (OSC 52) |
-| Mouse | on/off: click cells, scroll, drag charts, right-click context menu. While on, the terminal's text selection, middle-click paste and right-click menu need `Shift` |
+| Mouse | on/off: click cells and menus, scroll, drag charts, right-click context menu. While on, the terminal's text selection, middle-click paste and right-click menu need `Shift` |
 
 A preview line shows a number, an amount and a date with your choices. `Enter` saves and
 applies everything immediately, `Esc` cancels (and restores the previous theme).

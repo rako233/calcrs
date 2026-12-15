@@ -869,7 +869,14 @@ a button is held (1002), SGR encoding (1006); not plain motion (1003, which cros
 `EnableMouseCapture` would add), so moving the mouse causes no redraws. While on, terminal
 text selection and middle-click paste need Shift (terminal behaviour).
 
-- Only in navigate and chart mode; menus, dialogs, prompts and editing ignore the mouse.
+- In navigate and chart mode, and for the menus; dialogs, prompts and editing ignore the
+  mouse.
+- Menus (decided 2026-12-15): a left click on a menu bar title opens that menu (in chart
+  mode it ends the chart session), on the open menu's title closes it, beside the titles
+  closes an open menu; with a drop-down open a click on an item runs it (separators and
+  disabled items do nothing), anywhere else closes it. The UI records the title x ranges
+  and the bar's line (`App.menu_titles`) and the drop-down box (`App.menu_box`, like
+  `context_box` of the context menu).
 - Hit testing uses the table layout of the last frame (`App.table_layout`, set by the UI:
   visible columns with screen x and width, visible rows with screen y) and sheet screen x
   (`Workbook::col_x`, `col_at_x`).
