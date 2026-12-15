@@ -216,6 +216,12 @@ struct ChartFile {
   /// Line charts: dots at the data points.
   #[serde(default, skip_serializing_if = "is_false")]
   markers: bool,
+  /// Scatter charts: `linear`, `exponential`, `logarithmic`, `power` or `polynomial`.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  trendline: Option<String>,
+  /// Show the trendline's equation and R² in the legend.
+  #[serde(default, skip_serializing_if = "is_false")]
+  trend_equation: bool,
   /// Manual axis bounds (omitted = automatic); `x_*` for scatter charts.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   value_min: Option<f64>,
@@ -269,6 +275,8 @@ impl ChartFile {
       legend: c.legend,
       stacking: (c.stacking != chart::Stacking::None).then(|| c.stacking.name().to_string()),
       markers: c.markers,
+      trendline: (c.trend != chart::Trend::None).then(|| c.trend.name().to_string()),
+      trend_equation: c.trend_equation,
       value_min: c.scale.value_min,
       value_max: c.scale.value_max,
       value2_min: c.scale.value2_min,
@@ -358,10 +366,21 @@ impl ChartFile {
         Ok(chart::SeriesStyle { line, right })
       })
       .collect::<anyhow::Result<Vec<_>>>()?;
+    let trend = match &self.trendline {
+      None => chart::Trend::None,
+      Some(t) => chart::Trend::parse(t).with_context(|| {
+        format!(
+          "{}: trendline must be linear, exponential, logarithmic, power or polynomial, not '{t}'",
+          what()
+        )
+      })?,
+    };
     Ok(Chart {
       kind,
       scale,
       combo,
+      trend,
+      trend_equation: self.trend_equation,
       y2_title: self.y2_title.clone(),
       stacking,
       markers: self.markers,
@@ -1113,6 +1132,22 @@ mod tests {
     assert!(combo.contains("    value2_min: 0.0\n"), "{combo}");
     assert_eq!(from_yaml(&combo).unwrap().sheets[0].charts, [c.clone()]);
     assert!(from_yaml(&combo.replace("axis: right", "axis: up")).is_err());
+    // Trendline of a scatter chart.
+    let mut wb = Workbook::new();
+    c.kind = ChartKind::Scatter;
+    c.combo.clear();
+    c.y2_title.clear();
+    c.scale = chart::Scale::default();
+    c.trend = chart::Trend::Power;
+    c.trend_equation = true;
+    wb.sheets[0].charts = vec![c.clone()];
+    let scatter = to_yaml(&wb).unwrap();
+    assert!(
+      scatter.contains("    trendline: power\n    trend_equation: true\n"),
+      "{scatter}"
+    );
+    assert_eq!(from_yaml(&scatter).unwrap().sheets[0].charts, [c.clone()]);
+    assert!(from_yaml(&scatter.replace("trendline: power", "trendline: wavy")).is_err());
     let pie = yaml.replace("type: column", "type: pie");
     assert_eq!(
       from_yaml(&pie).unwrap().sheets[0].charts[0].kind,

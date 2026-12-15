@@ -613,6 +613,24 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
       ),
     ),
     (
+      ChartDialog::TREND,
+      choice(
+        "Trendline",
+        ChartDialog::TREND,
+        &[&format!("‹ {} ›", c.trend.name())],
+        0,
+      ),
+    ),
+    (
+      ChartDialog::TREND_EQUATION,
+      choice(
+        "Equation, R²",
+        ChartDialog::TREND_EQUATION,
+        &["no", "yes"],
+        c.trend_equation as usize,
+      ),
+    ),
+    (
       ChartDialog::VALUE_MIN,
       bounds_line(value_axis, ChartDialog::VALUE_MIN),
     ),

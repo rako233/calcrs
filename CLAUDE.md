@@ -917,6 +917,21 @@ with the Kitty graphics protocol in a matplotlib-like style.
     gets the first slice's color. Title drawn above it.
   - The dialog shows only the fields of the type (`ChartDialog::shows`); values of hidden
     fields are dropped on OK. For pies a hint says that only the first series is used.
+- **Trendlines** (decided 2026-12-15, scatter charts only): `Chart.trend` (`chart::Trend`:
+  none, linear, exponential, logarithmic, power, polynomial of order 2) and
+  `trend_equation`. Per series a least-squares fit (`chart::Fit`), like common spreadsheets: exponential,
+  logarithmic and power are linear fits of ln(y) / ln(x) (R² of the transformed fit, as
+  common spreadsheets do); polynomial solves the 3x3 normal equations on x centered at its mean.
+  Data that does not allow the fit (fewer than 2 points, 3 for polynomial; equal x;
+  logarithm of values <= 0) gives no trendline. Drawn dashed (`dashes`, dash 3.7 x and gap
+  1.6 x the line width, like matplotlib's `--`) in the series' color, sampled at 200 x
+  positions across the x axis (values far outside the plot cut off), clipped to the plot.
+  Legend entry named like the usual `Linear (Sales)`, with a dashed sample; with
+  `trend_equation` it adds `: y = ..., R² = 0.1234` (4 significant digits, `chart::sig`;
+  zero terms such as rounding residue are left out) and the legend is shown even when
+  switched off. Dialog: Trendline (cycled, one value shown) and "Equation, R²" (only with a
+  trendline). File: `trendline: linear|...`, `trend_equation: true` (only when set;
+  unknown types are load errors).
 - **Combo charts** (decided 2026-12-15): per series a `chart::SeriesStyle` (`line`:
   column or line, `right`: left or right value axis) in `Chart.combo`; missing entries use
   `SeriesStyle::of`: like the usual "clustered column - line on secondary axis", the last
@@ -976,8 +991,8 @@ with the Kitty graphics protocol in a matplotlib-like style.
   step (`Op::SetCharts`, old/new list), and the cursor returns where it was.
 - **Chart dialog** (`<leader> p n` new, `<leader> p e` edit, mode `CHART SETUP`, dialog
   keymap): Type, Data (text), Series in, Names in, Labels in, Title (text), X/Y axis title,
-  right axis title, Legend, Stacking, Markers, value/right/x axis bounds, series styles (as
-  the type allows). New
+  right axis title, Legend, Stacking, Markers, Trendline, Equation/R², value/right/x axis
+  bounds, series styles (as the type allows). New
   charts take the selection, or the current region around the cursor (an empty cell gives
   a hint); `enter` places a new chart two columns right of its data and selects it (chart
   mode). Each OK is one undo step. `<leader> p d` deletes the chart at the cursor.
@@ -985,7 +1000,7 @@ with the Kitty graphics protocol in a matplotlib-like style.
 - File: per sheet `charts:`, e.g.
   `- { type: line, data: A1:C13, anchor: E2, size: 60x18, header: true, labels: true,
   title: Sales }`; `series_in: rows`, `legend: false`, `x_title`, `y_title`, `y2_title`,
-  `stacking: stacked|percent`, `markers: true`, `series: [{ type: column|line, axis:
+  `stacking: stacked|percent`, `markers: true`, `trendline`, `trend_equation`, `series: [{ type: column|line, axis:
   left|right }, ...]` (combo) and the bounds `value_min`, `value_max`, `value2_min`,
   `value2_max`, `x_min`, `x_max` only when set. Bad series types/axes are load errors. Unknown types, bad
   ranges/anchors and sizes out of range are load errors.
