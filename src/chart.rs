@@ -834,7 +834,7 @@ impl Chart {
   }
 
   /// Cell of series line `s` and item `i` (both counted from the range's corner).
-  pub fn cell(&self, s: u32, i: u32) -> CellAddr {
+  fn cell(&self, s: u32, i: u32) -> CellAddr {
     if self.by_rows {
       CellAddr::new(self.lo.col + i, self.lo.row + s)
     } else {
@@ -1096,7 +1096,7 @@ impl Default for ChartColors {
 }
 
 /// matplotlib's default color cycle (`tab10`).
-pub const TAB10: [(u8, u8, u8); 10] = [
+const TAB10: [(u8, u8, u8); 10] = [
   (0x1f, 0x77, 0xb4),
   (0xff, 0x7f, 0x0e),
   (0x2c, 0xa0, 0x2c),

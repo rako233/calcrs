@@ -24,7 +24,6 @@ mod ui;
 mod validation;
 mod value;
 mod workbook;
-mod xlsx;
 
 use std::io::Write;
 use std::path::Path;

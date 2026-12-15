@@ -872,7 +872,7 @@ fn draw_print_dialog(f: &mut Frame, app: &App) {
     Line::from(vec![label("File", P::FILE), input(&d.file, P::FILE, "")]),
     Line::from(""),
     Line::from(Span::styled(
-      " The page setup is kept with the sheet (and written to .xlsx).",
+      " The page setup is kept with the sheet.",
       st.menu_disabled,
     )),
     Line::from(Span::styled(
