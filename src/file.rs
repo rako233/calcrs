@@ -1106,7 +1106,7 @@ mod tests {
     );
     assert_eq!(from_yaml(&yaml).unwrap().sheets[0].charts, [c.clone()]);
     for (from, to) in [
-      ("type: column", "type: radar"),
+      ("type: column", "type: spider"),
       ("size: 60x18", "size: 3x18"),
       ("anchor: E1", "anchor: E"),
       ("data: A1:C10", "data: A1:"),

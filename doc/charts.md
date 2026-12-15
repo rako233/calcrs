@@ -1,7 +1,8 @@
 # Charts
 
-Charts float over a sheet like in Excel: line, column, bar, area, scatter, histogram, pie
-and combo charts in a matplotlib-like style, drawn as images with the **Kitty graphics protocol**.
+Charts float over a sheet like in Excel: line, column, bar, area, scatter, bubble,
+histogram, box plot, waterfall, pie, doughnut, radar and combo charts in a matplotlib-like
+style, drawn as images with the **Kitty graphics protocol**.
 
 ## Terminal support
 
@@ -37,8 +38,13 @@ set -g allow-passthrough on
 | `column` / `bar` | vertical / horizontal bars, one per series and category |
 | `area` | the area under each line, see-through so the series overlap |
 | `scatter` | points at (x, value); the labels column holds the x values |
+| `bubble` | like `scatter`, with a bubble size per point: the series come in **pairs** of columns (values, then sizes); a bubble's area is proportional to its size |
 | `histogram` | how the values of each series are distributed: counts per bin |
+| `box` | one box per series: median, quartiles (box), whiskers to the furthest values within 1.5 × the box height, outliers as dots |
+| `waterfall` | the **first series** as changes: each bar starts where the previous one ended (increase blue, decrease orange); categories whose name contains "total" show the running total (gray, their own value is ignored) |
 | `pie` | the shares of the **first series** (positive values), names outside, percentages inside |
+| `doughnut` | a pie with a hole; **each series is a ring** (the first inside), a category has the same color on every ring |
+| `radar` | the categories are spokes (at least 3), each series a lightly filled outline; the grid shows the value ticks |
 | `combo` | columns and lines mixed, with a **second value axis** on the right |
 
 The dialog shows only the fields that fit the type:
@@ -60,7 +66,7 @@ The dialog shows only the fields that fit the type:
 - **Stacking** (`column`, `bar`, `area`): `none` (side by side / overlapping), `stacked`
   (on top of each other; negative bars stack downwards), `100%` (shares of each category's
   total, the axis runs to 100%).
-- **Markers** (`line`, and the lines of `combo`): a dot at every data point.
+- **Markers** (`line`, `radar`, and the lines of `combo`): a dot at every data point.
 - **Trendline** (`scatter`): see below.
 - **Value min / max**, **X min / max**: see below.
 
@@ -215,7 +221,8 @@ chart: { fg: "#c0caf5", bg: "#1a1b26" }
 sheets:
   - name: Sales
     charts:
-      - type: line           # line, column, bar, area, scatter, histogram, pie, combo
+      - type: line           # line, column, bar, area, scatter, bubble, histogram, box,
+                             # waterfall, pie, doughnut, radar, combo
         data: A1:C13
         anchor: E2           # top-left cell
         size: 60x18          # screen columns x rows (10..290 x 4..290)
