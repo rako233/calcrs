@@ -26,6 +26,9 @@ struct FileData {
   /// Named cell styles, referenced by `style:` in cells.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   styles: BTreeMap<String, StyleData>,
+  /// Named ranges: name -> `Sheet1!$B$2:$B$13`.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  names: BTreeMap<String, String>,
   sheets: Vec<SheetData>,
 }
 
@@ -172,6 +175,39 @@ struct SeriesFile {
   kind: String,
   /// `left` or `right`.
   axis: String,
+}
+
+/// A data validation rule.
+#[derive(Serialize, Deserialize)]
+struct ValidationFile {
+  range: String,
+  /// `list`, `whole`, `decimal`, `date`, `text_length`, `custom`.
+  #[serde(rename = "type")]
+  kind: String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  value: String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  value2: String,
+  /// `stop` (default) or `warning`.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  error: Option<String>,
+}
+
+/// An AutoFilter: range (first row = header) and the filters by column letters.
+#[derive(Serialize, Deserialize)]
+struct FilterFile {
+  range: String,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  columns: BTreeMap<String, ColumnFilterFile>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ColumnFilterFile {
+  /// Allowed values as shown (omitted = all).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  values: Option<Vec<String>>,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  condition: String,
 }
 
 /// A chart: type, data range and where it floats over the sheet.
@@ -538,6 +574,15 @@ struct SheetData {
   /// Charts floating over the sheet (later ones on top).
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   charts: Vec<ChartFile>,
+  /// Hidden rows (numbers from 1) and columns (letters).
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  hidden_rows: Vec<u32>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  hidden_columns: Vec<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  filter: Option<FilterFile>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  validation: Vec<ValidationFile>,
   #[serde(default)]
   cells: Cells,
 }
@@ -590,6 +635,9 @@ struct CellData {
   value: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   style: Option<String>,
+  /// The cell's note (comment).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  note: Option<String>,
 }
 
 impl Serialize for Cells {
@@ -645,6 +693,7 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
             CellData {
               value: c.raw.clone(),
               style: None,
+              note: None,
             },
           )
         })
@@ -656,8 +705,19 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
           .or_insert(CellData {
             value: String::new(),
             style: None,
+            note: None,
           })
           .style = Some(name);
+      }
+      for (a, n) in &s.notes {
+        cells
+          .entry(*a)
+          .or_insert(CellData {
+            value: String::new(),
+            style: None,
+            note: None,
+          })
+          .note = Some(n.clone());
       }
       let style = (!s.format.is_empty()).then(|| style_ref(&mut styles, &s.format));
       let ranges = s
@@ -694,6 +754,35 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
           })
           .collect(),
         charts: s.charts.iter().map(ChartFile::from).collect(),
+        hidden_rows: s.hidden_rows.iter().map(|r| r + 1).collect(),
+        hidden_columns: s.hidden_cols.iter().map(|c| col_to_letters(*c)).collect(),
+        validation: s
+          .validation
+          .iter()
+          .map(|v| ValidationFile {
+            range: format!("{}:{}", v.lo, v.hi),
+            kind: v.kind.name().into(),
+            value: v.values[0].clone(),
+            value2: v.values[1].clone(),
+            error: (!v.stop).then(|| "warning".into()),
+          })
+          .collect(),
+        filter: s.filter.as_ref().map(|f| FilterFile {
+          range: format!("{}:{}", f.lo, f.hi),
+          columns: f
+            .columns
+            .iter()
+            .map(|(c, cf)| {
+              (
+                col_to_letters(*c),
+                ColumnFilterFile {
+                  values: cf.values.as_ref().map(|v| v.iter().cloned().collect()),
+                  condition: cf.condition.clone(),
+                },
+              )
+            })
+            .collect(),
+        }),
         cells: Cells(cells.into_iter().collect()),
       }
     })
@@ -701,6 +790,11 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
   let data = FileData {
     format_version: FORMAT_VERSION,
     styles,
+    names: wb
+      .names
+      .iter()
+      .map(|n| (n.name.clone(), n.refers_to()))
+      .collect(),
     sheets,
   };
   Ok(serde_norway::to_string(&data)?)
@@ -785,7 +879,11 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       .collect::<anyhow::Result<Vec<_>>>()?;
     let mut cells = Vec::new();
     let mut formats = Vec::new();
+    let mut notes = BTreeMap::new();
     for (addr, c) in s.cells.0 {
+      if let Some(n) = c.note.filter(|n| !n.is_empty()) {
+        notes.insert(addr, n);
+      }
       if let Some(name) = c.style {
         formats.push((
           addr,
@@ -794,7 +892,80 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       }
       cells.push((addr, c.value));
     }
+    let hidden_rows = s
+      .hidden_rows
+      .iter()
+      .map(|r| match r {
+        0 => bail!("sheet '{sheet_name}': hidden row 0 (rows count from 1)"),
+        r => Ok(r - 1),
+      })
+      .collect::<anyhow::Result<_>>()?;
+    let hidden_cols = s
+      .hidden_columns
+      .iter()
+      .map(|c| {
+        CellAddr::parse(&format!("{}1", c.trim().to_ascii_uppercase()))
+          .map(|a| a.col)
+          .with_context(|| format!("sheet '{sheet_name}': invalid hidden column '{c}'"))
+      })
+      .collect::<anyhow::Result<_>>()?;
+    let filter = match &s.filter {
+      None => None,
+      Some(ff) => {
+        let (lo, hi) = parse_range(&ff.range.to_ascii_uppercase())
+          .with_context(|| format!("sheet '{sheet_name}': invalid filter range '{}'", ff.range))?;
+        let mut f = crate::filter::AutoFilter::new(lo, hi);
+        for (letters, cf) in &ff.columns {
+          let col = CellAddr::parse(&format!("{}1", letters.trim().to_ascii_uppercase()))
+            .map(|a| a.col)
+            .filter(|c| f.has_column(*c))
+            .with_context(|| {
+              format!(
+                "sheet '{sheet_name}': filter column '{letters}' is not in {}",
+                ff.range
+              )
+            })?;
+          f.columns.insert(
+            col,
+            crate::filter::ColumnFilter {
+              values: cf.values.as_ref().map(|v| v.iter().cloned().collect()),
+              condition: cf.condition.clone(),
+            },
+          );
+        }
+        Some(f)
+      }
+    };
+    let mut validation = Vec::new();
+    for v in &s.validation {
+      let what = || format!("validation {} in sheet '{sheet_name}'", v.range);
+      let (lo, hi) = parse_range(&v.range.to_ascii_uppercase())
+        .with_context(|| format!("{}: invalid range", what()))?;
+      let kind = crate::validation::ValidationKind::parse(&v.kind)
+        .with_context(|| format!("{}: unknown type '{}'", what(), v.kind))?;
+      let stop = match v.error.as_deref().map(str::trim) {
+        None | Some("stop") => true,
+        Some("warning") => false,
+        Some(o) => bail!("{}: error must be stop or warning, not '{o}'", what()),
+      };
+      let rule = crate::validation::Validation {
+        lo,
+        hi,
+        kind,
+        values: [v.value.clone(), v.value2.clone()],
+        stop,
+      };
+      rule
+        .check()
+        .map_err(|e| anyhow::anyhow!("{}: {e}", what()))?;
+      validation.push(rule);
+    }
     sheets.push(workbook::SheetData {
+      hidden_rows,
+      hidden_cols,
+      filter,
+      validation,
+      notes,
       name: s.name,
       cells,
       formats,
@@ -814,7 +985,29 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
         .unwrap_or_default(),
     });
   }
-  Ok(Workbook::from_sheets(sheets))
+  let mut wb = Workbook::from_sheets(sheets);
+  let mut names: Vec<workbook::NamedRange> = Vec::new();
+  for (name, refers) in &data.names {
+    if !workbook::NamedRange::valid_name(name) {
+      bail!("invalid name '{name}'");
+    }
+    if names.iter().any(|n| n.name.eq_ignore_ascii_case(name)) {
+      bail!("duplicate name '{name}'");
+    }
+    let (sheet, lo, hi) = chart::parse_data_range(refers)
+      .with_context(|| format!("name '{name}': invalid range '{refers}'"))?;
+    let sheet = sheet.with_context(|| format!("name '{name}': '{refers}' needs a sheet"))?;
+    names.push(workbook::NamedRange {
+      name: name.clone(),
+      sheet,
+      lo,
+      hi,
+    });
+  }
+  if !names.is_empty() {
+    wb.set_names(names);
+  }
+  Ok(wb)
 }
 
 /// `A1:C10` or a single cell `B2`.
@@ -1163,6 +1356,34 @@ mod tests {
       panic!("accepted")
     };
     assert!(format!("{e:#}").contains("Two or three colors"), "{e:#}");
+  }
+
+  #[test]
+  fn names_roundtrip() {
+    let mut wb = Workbook::new();
+    wb.set_cell(0, a("A1"), "=SUM(Total)");
+    wb.set_cell(0, a("B1"), "4");
+    wb.set_names(vec![workbook::NamedRange {
+      name: "Total".into(),
+      sheet: "Sheet1".into(),
+      lo: a("B1"),
+      hi: a("B2"),
+    }]);
+    let yaml = to_yaml(&wb).unwrap();
+    assert!(
+      yaml.contains("names:\n  Total: Sheet1!$B$1:$B$2\n"),
+      "{yaml}"
+    );
+    let back = from_yaml(&yaml).unwrap();
+    assert_eq!(back.names, wb.names);
+    assert_eq!(back.value(0, a("A1")).display(), "4");
+    for (from, to) in [
+      ("Total: Sheet1", "1x: Sheet1"),
+      ("Sheet1!$B$1:$B$2", "$B$1:$B$2"),
+      ("Sheet1!$B$1:$B$2", "Sheet1!B"),
+    ] {
+      assert!(from_yaml(&yaml.replace(from, to)).is_err(), "{to}");
+    }
   }
 
   #[test]

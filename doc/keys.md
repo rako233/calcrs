@@ -33,6 +33,8 @@ key bindings and on the command line.
 | `<leader> n d` / `n r` | fill series down / right | `fill_series_down` / `fill_series_right` |
 | `Ctrl+F` | find | `find` |
 | `F3` / `Shift+F3` | find next / previous | `find_next` / `find_previous` |
+| `<leader> /` | find and replace | `replace` |
+| `<leader> k e` / `k d` | edit / delete the cell's note | `edit_note` / `delete_note` |
 | `<leader> + r` / `+ c` | insert rows / columns | `insert_rows` / `insert_columns` |
 | `<leader> - r` / `- c` | delete rows / columns | `delete_rows` / `delete_columns` |
 
@@ -49,6 +51,8 @@ key bindings and on the command line.
 | `<leader> h n` | add conditional rule | `new_conditional_rule` |
 | `<leader> h h` | conditional formats | `conditional_formats` |
 | `<leader> c l` / `c h` / `c f` | column wider / narrower / fit | `widen_column` / `narrow_column` / `fit_column` |
+| `<leader> z r` / `z c` | hide rows / columns | `hide_rows` / `hide_columns` |
+| `<leader> z u` / `z a` | unhide in the selection / all | `unhide` / `unhide_all` |
 
 ### Data, sheets, files
 
@@ -56,6 +60,12 @@ key bindings and on the command line.
 |---|---|---|
 | `<leader> d a` / `d d` | sort ascending / descending | `sort_ascending` / `sort_descending` |
 | `<leader> d s` | Sort dialog | `sort_dialog` |
+| `<leader> a a` | AutoFilter on / off | `autofilter` |
+| `<leader> a f` | filter the cursor's column | `filter_column` |
+| `<leader> a x` | clear all filters | `clear_filters` |
+| `<leader> d v` | data validation of the selection / cell | `validation` |
+| `<leader> d l` | pick from the cell's list of allowed values | `pick_from_list` |
+| `<leader> y n` / `y y` | define a name / list the names | `define_name` / `names` |
 | `Shift+F11`, `<leader> s n` | new sheet | `new_sheet` |
 | `Ctrl+PageDown` / `Ctrl+PageUp`, `<leader> s l` / `s h` | next / previous sheet | `next_sheet` / `prev_sheet` |
 | `<leader> s r` | rename sheet | `rename_sheet` |
@@ -75,6 +85,7 @@ key bindings and on the command line.
 | `Ctrl+N` | new workbook | `new_file` |
 | `<leader> e e` / `e i` | export / import (CSV, YAML, JSON) | `export` / `import` |
 | `<leader> e c` | export the sheet as CSV (quick) | `export_csv` |
+| `<leader> e p` | print to PDF | `print_pdf` |
 | `<leader> o` | settings | `settings` |
 | `<leader> :` | command line | `command` |
 | `Ctrl+Q`, `<leader> q` | quit | `quit` |
@@ -118,17 +129,20 @@ A selected chart (see [Charts](charts.md)).
 | `Enter` or the underlined letter | run the item |
 | `Esc`, `F10` | close |
 
-**File**: New, Open…, Save, Save as…, Import…, Export…, Export CSV…, Command…, Settings…, Quit
+**File**: New, Open…, Save, Save as…, Import…, Export…, Export CSV…, Print to PDF…,
+Command…, Settings…, Quit
 **Edit**: Undo, Redo, Cut, Copy, Paste, Paste content only, Paste format only, Insert rows,
 Insert columns, Delete rows, Delete columns, Edit cell, Clear contents, Fill down, Fill
-right, Fill down by series, Fill right by series, Find…, Find next, Find previous, Go to…,
-Go to first cell
+right, Fill down by series, Fill right by series, Find…, Replace…, Find next, Find
+previous, Go to…, Go to first cell, Edit note…, Delete note
 **Sheet**: New sheet, Rename sheet…, Delete sheet, Move left, Move right, Next sheet,
 Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column
 **Format**: Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
-rule…, Conditional formats…, Column wider, Column narrower, Fit column width
-**Data**: Sort ascending, Sort descending, Sort…, New chart…, Select chart, Edit chart…,
-Delete chart, Copy chart, Paste chart, Duplicate chart, Export chart as PNG…
+rule…, Conditional formats…, Column wider, Column narrower, Fit column width, Hide rows,
+Hide columns, Unhide, Unhide all
+**Data**: Sort ascending, Sort descending, Sort…, AutoFilter on/off, Filter column…, Clear
+filters, Validation…, Pick from list…, New chart…, Select chart, Edit chart…, Delete chart,
+Copy chart, Paste chart, Duplicate chart, Export chart as PNG…, Define name…, Names…
 
 ## Dialogs
 
@@ -156,6 +170,8 @@ Delete chart, Copy chart, Paste chart, Duplicate chart, Export chart as PNG…
 :open budget
 :rename_sheet Summary
 :export_csv out.csv
+:print_pdf report      (.pdf is added; print_pdf! overwrites)
+:edit_note Check this  (the note of the cursor cell)
 :export data.json      (also import data.csv; the format comes from the extension)
 :quit!                (! discards unsaved changes; also open!, new_file!, export_csv! overwrites)
 ```

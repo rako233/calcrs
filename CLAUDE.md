@@ -45,7 +45,9 @@ From top to bottom:
   in chart images, same version as plotters'), `image`
   (Sixel/iTerm2 chart images through ratatui-image, no default features),
   `ratatui-image` (only its `Picker` for terminal detection: Kitty support, cell size in
-  pixels, tmux; default features off plus `crossterm`). Added 2026-12-15.
+  pixels, tmux; default features off plus `crossterm`). Added 2026-12-15. `calamine`
+  (reading `.xlsx`/`.xlsm`/`.xls`/`.ods`), `rust_xlsxwriter` (writing `.xlsx`),
+  `miniz_oxide` (0.8, already in the tree: Flate streams of PDFs). Added 2026-12-15.
 - Formatting: `rustfmt.toml` with 2-space indent and max width 100 (matches the modeline).
 - Modules:
   - `address`: `CellAddr` (0-based col/row internally, `A1` text form)
@@ -70,6 +72,10 @@ From top to bottom:
     to PNG with plotters (`RenderJob`)
   - `graphics`: Kitty graphics protocol (detection, PNG transmission, placeholders, image
     cache)
+  - `filter`: AutoFilter model (`AutoFilter`, `ColumnFilter`, `value_key`)
+  - `validation`: data validation rules (`Validation`, `ValidationKind`)
+  - `xlsx`: office spreadsheet files (read with calamine, write with rust_xlsxwriter)
+  - `pdf`: printing a sheet range to PDF (own writer, base-14 Helvetica)
 - `assets/themes/`: bundled themes `dark.yaml`, `light.yaml` (dark blue text on white, white on gray headers) and
   `tokyo-night.yaml` (Tokyo Night, night variant; decided 2026-12-09), embedded in the binary
   (`config::BUNDLED_THEMES`). At every start the ones missing in the config dir's `themes/`
@@ -216,6 +222,29 @@ Details of the second function set (2026-12-09):
 - **Volatile functions** (`TODAY`, `NOW`, `formula::VOLATILE`): their cells and dependents are
   recalculated on every change (and on load).
 
+Third function set (decided 2026-12-15; the dynamic-array functions `UNIQUE`, `SORT`,
+`FILTER` are left out, spilling results into neighbour cells would need an engine rework):
+
+- Math: `PRODUCT`, `SUMPRODUCT` (same shapes, else `#VALUE!`), `ROUNDUP`, `ROUNDDOWN`,
+  `CEILING`, `FLOOR` (to a multiple, default 1), `SIGN`, `PI`, `EXP`, `LN`, `LOG` (default
+  base 10), `LOG10`
+- Statistics: `MEDIAN`, `STDEV`/`STDEV.S`, `STDEVP`/`STDEV.P`, `VAR`/`VAR.S`,
+  `VARP`/`VAR.P`, `LARGE`, `SMALL` (`#NUM!` for k out of range), `RANK` (descending by
+  default, `#N/A` when missing)
+- Conditional: `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`, `MAXIFS`, `MINIFS` (all criteria; ranges
+  of one shape, else `#VALUE!`; `MAXIFS`/`MINIFS` 0 when nothing matches)
+- Logic: `IFS` (`#N/A` when no condition holds), `SWITCH`, `IFNA`
+- Text: `TEXT` (format codes: `0.00`, `#,##0`, `%`, `E+00`, quoted text; date codes
+  `y m d h s AM/PM` with month/day names; quoted text does not count when telling date codes
+  from number codes), `SUBSTITUTE`, `REPLACE`, `FIND` (case-sensitive), `SEARCH` (wildcards),
+  `REPT`, `PROPER`, `VALUE`, `TEXTJOIN`, `EXACT`
+- Dates: `EDATE` (day clamped), `EOMONTH`, `DAYS`, `DATEDIF` (`Y M D YM MD YD`),
+  `NETWORKDAYS`, `WORKDAY` (Monday..Friday, optional holiday range)
+- Finance (the usual sign convention): `PMT`, `FV`, `PV`, `NPV`
+- Inferred formats: `EDATE`/`EOMONTH`/`WORKDAY` are dates; `ROUNDUP`, `ROUNDDOWN`,
+  `MEDIAN`, `LARGE`, `SMALL`, `CEILING`, `FLOOR`, `PRODUCT` and the first argument of
+  `SUMIFS`/`AVERAGEIFS`/`MAXIFS`/`MINIFS` pass their kind on.
+
 Functions are registered in a table (name -> arity + implementation), so new functions can be
 added without touching the parser. Each also has an argument list in `SIGNATURES` (checked
 by a test) for the formula help.
@@ -231,6 +260,155 @@ shows instead of the key hints:
   `(` instead of committing;
 - otherwise, inside a function call, its argument list `ROUND(number, [digits])` with the
   argument the cursor is in bold (for repeated arguments `...` the last named one).
+
+### Named ranges
+
+Decided 2026-12-15, like the usual workbook-level names.
+
+- `Workbook.names: Vec<NamedRange>` (`name`, `sheet` (empty = deleted), `lo`, `hi`);
+  `refers_to()` gives `Sheet1!$B$2:$B$13` (`#REF!$B$2...` when deleted). Names are
+  case-insensitive and unique; `valid_name`: letter or `_` first, then letters, digits, `_`,
+  `.`; not a cell address, not `TRUE`/`FALSE`.
+- Formulas: an identifier that is not a function call is `Expr::Name`; `Lookup::name`
+  resolves it (`Some(None)` = deleted sheet: `#REF!`, unknown: `#NAME?`). A range name works
+  wherever ranges are taken (`eval_arg`, `grid`), a one-cell name as a value, a larger one
+  where one value is expected is `#VALUE!`. The dependency graph indexes names as ranges;
+  `set_names` rebuilds.
+- Data › Define name… (`<leader> y n`, action `define_name`, mode `NAME`): name plus range
+  (preset with the selection; `B2:B13` = active sheet, parsed by `chart::parse_data_range`).
+  Data › Names… (`<leader> y y`, action `names`, mode `NAMES`): list; `enter` edits, `delete`
+  removes, `n`/`insert` new. Each change is one undo step (`Op::SetNames`).
+- Go to accepts names. Names follow sheet renames, become `#REF!` when their sheet is
+  deleted, move/shrink with inserted/deleted rows and columns (`#REF!` when fully deleted),
+  and follow cut/paste of a block containing them (`App::rewrite_names`).
+- File: top-level `names: { Costs: Budget!$B$2:$B$13 }`; invalid or duplicate names and
+  unknown sheets are load errors.
+
+### Find and replace
+
+Decided 2026-12-15. Edit › Replace… (`<leader> /`, action `replace`, mode `REPLACE`,
+dialog keymap): Find, Replace with (text), Match case (default off), Whole cell, Look in
+(sheet / selection / workbook), Mode (all at once / one by one). Searched in the raw
+content (formula sources), case-insensitively unless matched; the result is stored as raw
+content (`set_cell_op`), so a formula stays a formula. All at once: one undo step, "Replaced in N cell(s)"; nothing
+found keeps the dialog open. One by one: `enter` jumps to the next match (row by row,
+wrapping, sheets in order), the next `enter` replaces it and moves on.
+
+### Hidden rows and columns
+
+Decided 2026-12-15. `Sheet.hidden_rows` / `hidden_cols` (`BTreeSet`). `<leader> z r` /
+`z c` hide the selection's rows/columns, `z u` unhides those inside the selection, `z a`
+all (Format menu: Hide rows, Hide columns, Unhide, Unhide all); one undo step each
+(`Op::SetHidden`). The table leaves them out (width 0, rows skipped; frozen part too),
+`col_x` ignores hidden columns, the cursor skips them (`move_cursor`) and leaves hidden
+cells after hiding. Formulas still read them. `Workbook::row_hidden` also covers rows the
+AutoFilter hides. They move with inserted/deleted rows/columns. File:
+`hidden_rows: [4, 5]` (numbers from 1), `hidden_columns: [D]`.
+
+### AutoFilter
+
+Decided 2026-12-15, like common spreadsheets. `Sheet.filter: Option<AutoFilter>` (range, first row =
+header; per column a `ColumnFilter`: allowed values as shown with default number settings
+(`value_key`, ISO dates; `None` = all) and/or a condition in `*IF` criteria syntax
+(`criterion_matches`); both must hold, all columns must pass).
+
+- Data › AutoFilter on/off (`<leader> a a`, `autofilter`): on for the selection or the
+  current region (needs at least two rows), off again. Data › Filter column… (`<leader> a
+  f`, `filter_column`, mode `FILTER`): condition line plus checklist of the column's
+  distinct values (`filter_values`: numbers < text < booleans, empty last as `(empty)`),
+  *(select all)*; `space`/`left`/`right` toggle, `enter` applies ("N of M rows shown").
+  Data › Clear filters (`<leader> a x`, `clear_filters`). Each is one undo step
+  (`Op::SetFilter`).
+- Hiding is evaluated at display time (`row_hidden` -> `row_passes`), so it follows value
+  changes. Header cells show `▾` in their last character, `▼` when filtered.
+- Moves/grows/shrinks with inserted/deleted rows and columns (column filters follow their
+  columns). File: `filter: { range: A1:C20, columns: { A: { values: [x, ''] }, C:
+  { condition: '>100' } } }`; a column outside the range is a load error.
+
+### Data validation
+
+Decided 2026-12-15, like common spreadsheets. `Sheet.validation: Vec<Validation>` (range, kind, two
+values, `stop`); the first rule containing a cell applies.
+
+- Kinds: `list` (`a, b, c` or `=range`/`=name`; matched case-insensitively, numbers by
+  value), `whole`, `decimal`, `date` (minimum/maximum: literals, ISO dates or `=formulas`;
+  empty = no bound), `text_length`, `custom` (formula for the range's top-left cell,
+  relative references shifted like conditional rules; TRUE or non-zero passes). Empty cells
+  always pass. `Validation::check` refuses empty lists/formulas, parse errors, bounds that
+  are not numbers, min > max (dialog and loader).
+- Checked in `commit_edit` only (not paste, fill, import): `stop` reverts the ops, keeps
+  edit mode and shows "Not allowed here: …"; a warning rule keeps the value with
+  "Warning: …".
+- Data › Validation… (`<leader> d v`, `validation`, mode `VALIDATION`): Range, Allow
+  (`none` removes the rule), values, Invalid (refuse / warn); edits the cursor cell's rule
+  or adds one for the selection (at the top). One undo step (`Op::SetValidation`).
+- Data › Pick from list… (`<leader> d l`, `pick_from_list`, mode `PICK`): the list's values
+  in a popup, `enter` stores the chosen one.
+- On a validated cell the status line shows "Allowed: …" (a note goes first).
+- Rules move with inserted/deleted rows/columns. File: `validation: [{ range, type,
+  value, value2, error: warning }]` (`error` default `stop`).
+
+### Notes
+
+Decided 2026-12-15 (the usual notes, single line). `Sheet.notes: BTreeMap<CellAddr,
+String>`. Edit › Edit note… (`<leader> k e`, `edit_note [text]`, prompt `PromptKind::Note`
+prefilled; empty removes), Edit › Delete note (`<leader> k d`); `Op::SetNote`. A red `◥`
+in the cell's last character marks a note; on the cursor cell the status line shows
+"Note: …". Notes move with inserted/deleted rows/columns; copy/paste/cut/sort leave them.
+File: `note:` in the cell (a cell may have only a note).
+
+### Office spreadsheet files
+
+Decided 2026-12-15 (`xlsx.rs`).
+
+- **Reading** (calamine, `open_workbook_auto`): `.xlsx`, `.xlsm`, `.xls`, `.ods` open via
+  `App::load_document` (command line and `Ctrl+O`). Per sheet the values (numbers in
+  shortest form, booleans, dates as serials, errors and ambiguous text with `'`), formulas
+  (`=` plus the source, `_xlfn.`/`_xlws.` removed), cell styles (`worksheet_style`: bold,
+  italic, underline, strike, non-black font color, fill color, horizontal alignment, number
+  format code -> kind/decimals/thousands, quoted text and `[...]` ignored) and defined names
+  (`Sheet!$A$1:$B$2` forms; `_xlnm.*` skipped). Not read (calamine does not provide them):
+  column widths, frozen panes, hidden rows, comments, charts, conditional formats, filters,
+  validation.
+- **Writing** (rust_xlsxwriter): saving to a path ending in `.xlsx` writes an office file instead of
+  YAML (`App::save`). Cells with content, cell formats, and the empty cells of range
+  formats up to 100 000 cells; each with its `effective_format` (levels and inference
+  resolved; conditional formats not included) as an office format (number codes:
+  `yyyy-mm-dd`, `hh:mm:ss`, `yyyy-mm-dd hh:mm`, `0.00%`, `0.00E+00`, currency with the
+  configured symbol, `#,##0.00`; without fixed decimals as many as the value needs).
+  Formulas are written with their current result (`set_result`; future functions are
+  prefixed by the crate). Also column widths (width - 1), hidden columns, rows hidden by
+  hand or by the filter, frozen panes, notes, the AutoFilter with its value lists or
+  conditions, data validation (stop/warning) and names. Charts and conditional formats are
+  left out and named in the "Saved …" message. Written atomically.
+- A workbook opened from `.xlsx` keeps its path (saves back as `.xlsx`); from `.xls`,
+  `.xlsm`, `.ods` it has no path, so the first save asks for a name.
+
+### Print to PDF
+
+Decided 2026-12-15 (`pdf.rs`). File › Print to PDF… (`<leader> e p`, action `print_pdf`,
+prompt `PromptKind::PrintPdf`, command `print_pdf [file]` / `print_pdf! file`; suggested
+`<stem>-<sheet>.pdf`, `.pdf` added, a second `Enter` overwrites).
+
+- Range: the selection, or `pdf::used_range` (A1 to the last cell with content or under a
+  chart). Hidden and filtered rows and hidden columns are left out.
+- Layout: A4, 36 pt margins, header line (sheet name, bold) and footer `Page n of m`;
+  landscape when the columns are wider than a portrait page; column blocks that fit the
+  width, row chunks of 12 pt rows; pages down first, then across. One screen column is 5 pt
+  (a digit at 9 pt).
+- Cells: background fills, light gray gridlines, text at 9 pt with the `display_format`
+  (conditional formats included) and `display_value`; general alignment like the screen;
+  text spills into empty neighbours (clipped there), numbers that do not fit show `#`s;
+  bold/italic choose the Helvetica face, underline/strikethrough are lines, colors via
+  `conditional::rgb`, default black. Data bars and icons are not printed.
+- Charts anchored in the range: rendered with `chart_job` at 18 x 36 px per cell in the
+  default (black on white) colors, placed at their anchor on its page (clipped to the
+  printable area).
+- Writer: PDF 1.4 by hand; fonts Helvetica, -Bold, -Oblique, -BoldOblique (base-14,
+  `/WinAnsiEncoding`, widths from the AFM tables, accented letters as their base letter,
+  other characters `?`); content streams and RGB image XObjects Flate-compressed
+  (`miniz_oxide`); xref table with byte offsets. Written atomically.
+
 
 ### File format
 
@@ -284,6 +462,9 @@ sheets:
 ```
 
 - `freeze`: first scrolling cell of frozen panes (see "Frozen panes"), e.g. `freeze: B2`.
+- `names` (top level), and per sheet `hidden_rows`, `hidden_columns`, `filter`,
+  `validation`, and `note` per cell: see "Named ranges", "Hidden rows and columns",
+  "AutoFilter", "Data validation", "Notes".
 - `charts`: charts of the sheet (see "Charts").
 - `column_widths`: column letters -> width in screen columns (including the 1 character gap),
   `2..=200`; only columns that differ from the default (10) are written, in column order.
@@ -438,13 +619,17 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   items (skipping separators and disabled items), `Enter` runs the item, a letter runs the item
   with that underlined accelerator, `Esc`/`F10` close. See "Menu".
 - **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE` / `SETTINGS` /
-  `CHART SETUP`): the Format dialog, the range manager (see "Formatting"), the Sort dialog
-  (see "Sorting"), the conditional formats manager and rule dialog (see "Conditional
-  formatting"), the Settings dialog, the Chart dialog (see "Charts").
+  `CHART SETUP` / `EXPORT` / `IMPORT` / `NAMES` / `NAME` / `REPLACE` / `FILTER` /
+  `VALIDATION` / `PICK`): the Format dialog, the range manager (see "Formatting"), the Sort
+  dialog (see "Sorting"), the conditional formats manager and rule dialog (see "Conditional
+  formatting"), the Settings dialog, the Chart dialog (see "Charts"), import/export, the
+  name manager and name dialog, Find & Replace, the AutoFilter column dialog, the
+  validation dialog and the list picker.
 - **Chart** (status `CHART`, keymap `chart`): a selected chart is moved and resized (see
   "Charts").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
-  Rename, Go to target, Find text, command line, CSV export file, chart PNG file). `Enter`
+  Rename, Go to target, Find text, command line, CSV export file, chart PNG file, note,
+  PDF file). `Enter`
   accepts, `Esc` cancels.
 
 Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`, `dialog`,
@@ -496,7 +681,10 @@ layer. Current actions:
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`, `freeze_panes`,
   `freeze_top_row`, `freeze_first_column`, `go_to`, `find`, `find_next`, `find_previous`,
   `fill_down`, `fill_right`, `fill_series_down`, `fill_series_right`, `command`, `export_csv`,
-  `export`, `import`, `settings`, `conditional_formats`,
+  `export`, `import`, `print_pdf`, `settings`, `conditional_formats`, `replace`,
+  `define_name`, `names`, `hide_rows`, `hide_columns`, `unhide`, `unhide_all`,
+  `autofilter`, `filter_column`, `clear_filters`, `validation`, `pick_from_list`,
+  `edit_note`, `delete_note`,
   `new_conditional_rule`, `new_chart`, `select_chart`, `edit_chart`, `delete_chart`,
   `copy_chart`, `paste_chart`, `duplicate_chart`, `export_chart`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
@@ -523,7 +711,11 @@ select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underlin
 format, `f` Format dialog, `r` range manager, `h h` / `h n` conditional formats / new rule, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
 rows / columns, `d a` / `d d` / `d s` sort ascending / descending / Sort dialog, `n d` / `n r` fill series
 down / right, `v v` / `v c` / `v f` paste / content only /
-format only, `w` save, `e e` / `e i` / `e c` export / import / CSV export, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+format only, `w` save, `e e` / `e i` / `e c` / `e p` export / import / CSV export / print
+to PDF, `/` find and replace, `z r` / `z c` / `z u` / `z a` hide rows / hide columns /
+unhide / unhide all, `a a` / `a f` / `a x` AutoFilter / filter column / clear filters,
+`d v` / `d l` validation / pick from list, `y n` / `y y` define name / names, `k e` / `k d`
+edit / delete note, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `p n` / `p s` / `p e` / `p d` new / select / edit /
 delete chart, `p c` / `p v` / `p u` / `p p` copy / paste / duplicate / export chart, `:`
@@ -1234,17 +1426,20 @@ Concept (2026-12-09), implemented.
 ### Menu
 
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Import…, Export…, Export CSV…,
-  Command…, Settings…, Quit), **Edit** (Undo, Redo, Cut, Copy,
+  Print to PDF…, Command…, Settings…, Quit), **Edit** (Undo, Redo, Cut, Copy,
   Paste, Paste content only, Paste format only, Insert rows, Insert columns, Delete rows,
   Delete columns, Edit cell, Clear contents, Fill down, Fill right, Fill down by series, Fill
-  right by series, Find…, Find next, Find
-  previous, Go to…, Go to first cell), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left, Move right,
-  Next sheet, Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column),
-  **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
-  rule…, Conditional formats…,
-  Column wider, Column narrower, Fit column width), **Data** (Sort ascending, Sort
-  descending, Sort…, New chart…, Select chart, Edit chart…, Delete chart, Copy chart,
-  Paste chart, Duplicate chart, Export chart as PNG…). Items without an action are shown disabled (none at the moment).
+  right by series, Find…, Replace…, Find next, Find previous, Go to…, Go to first cell,
+  Edit note…, Delete note), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left,
+  Move right, Next sheet, Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze
+  first column), **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
+  Add conditional rule…, Conditional formats…, Column wider, Column narrower, Fit column
+  width, Hide rows, Hide columns, Unhide, Unhide all), **Data** (Sort ascending, Sort
+  descending, Sort…, AutoFilter on/off, Filter column…, Clear filters, Validation…, Pick
+  from list…, New chart…, Select chart, Edit chart…, Delete chart, Copy chart, Paste chart,
+  Duplicate chart, Export chart as PNG…, Define name…, Names…). Items whose letters are all
+  taken have no accelerator (Replace…, Edit note…, Delete note, Filter column…, Names…).
+  Items without an action are shown disabled (none at the moment).
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
   confirmation like `Open`/`Quit` when there are unsaved changes.
 - `&` in a label marks the accelerator letter (underlined). Accelerators are unique per menu and

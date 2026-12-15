@@ -52,6 +52,7 @@ pub static MENUS: &[Menu] = &[
       item("&Import…", Action::ImportData),
       item("&Export…", Action::ExportData),
       item("Export &CSV…", Action::ExportCsv),
+      item("&Print to PDF…", Action::PrintPdf),
       sep(),
       item("Co&mmand…", Action::Command),
       item("Se&ttings…", Action::Settings),
@@ -84,10 +85,14 @@ pub static MENUS: &[Menu] = &[
       item("Fill right b&y series", Action::FillSeriesRight),
       sep(),
       item("&Find…", Action::Find),
+      item("Replace…", Action::Replace),
       item("Find ne&xt", Action::FindNext),
       item("Find pre&vious", Action::FindPrev),
       item("&Go to…", Action::GoTo),
       item("Go to fir&st cell", Action::FirstCell),
+      sep(),
+      item("Edit note…", Action::EditNote),
+      item("Delete note", Action::DeleteNote),
     ],
   },
   Menu {
@@ -125,6 +130,11 @@ pub static MENUS: &[Menu] = &[
       item("Column &wider", Action::WidenColumn),
       item("Column &narrower", Action::NarrowColumn),
       item("Fi&t column width", Action::FitColumn),
+      sep(),
+      item("&Hide rows", Action::HideRows),
+      item("Hide colu&mns", Action::HideCols),
+      item("Unhid&e", Action::Unhide),
+      item("Unhide a&ll", Action::UnhideAll),
     ],
   },
   Menu {
@@ -133,15 +143,23 @@ pub static MENUS: &[Menu] = &[
       item("Sort &ascending", Action::SortAscending),
       item("Sort &descending", Action::SortDescending),
       item("&Sort…", Action::SortDialog),
+      item("Auto&Filter on/off", Action::AutoFilter),
+      item("Filter column…", Action::FilterColumn),
+      item("Clea&r filters", Action::ClearFilters),
+      item("&Validation…", Action::Validation),
+      item("&Pick from list…", Action::PickFromList),
       sep(),
       item("New &chart…", Action::NewChart),
       item("Se&lect chart", Action::SelectChart),
       item("&Edit chart…", Action::EditChart),
       item("Dele&te chart", Action::DeleteChart),
       item("C&opy chart", Action::CopyChart),
-      item("&Paste chart", Action::PasteChart),
+      item("Paste c&hart", Action::PasteChart),
       item("D&uplicate chart", Action::DuplicateChart),
       item("E&xport chart as PNG…", Action::ExportChart),
+      sep(),
+      item("Define &name…", Action::DefineName),
+      item("Names…", Action::NameManager),
     ],
   },
 ];
@@ -266,8 +284,8 @@ mod tests {
     let file = &MENUS[0];
     assert_eq!(file.first_item(), 0);
     assert_eq!(file.next_item(1, 1), 3, "skips separator");
-    assert_eq!(file.next_item(0, -1), 12, "wraps to Quit");
-    assert_eq!(file.item_for_key('Q'), Some(12));
+    assert_eq!(file.next_item(0, -1), 13, "wraps to Quit");
+    assert_eq!(file.item_for_key('Q'), Some(13));
     static ITEMS: [MenuItem; 3] = [todo("&Later"), sep(), todo("&Never")];
     let disabled = Menu {
       title: "&Test",

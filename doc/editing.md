@@ -98,6 +98,37 @@ Select the start values *and* the empty cells to fill, then use the command.
   shown value, not case-sensitive), searching row by row from the cursor.
 - `F3` / `Shift+F3` find the next / previous match. The status line shows `"text": 2 of 5`.
 
+## Find and replace
+
+`<leader> /` (Edit › Replace…) opens a dialog:
+
+| Field | Meaning |
+|---|---|
+| Find | the text to look for in cell contents (formula sources too) |
+| Replace with | its replacement (may be empty) |
+| Match case | off: `abc` also finds `ABC` |
+| Whole cell | on: only cells whose whole content is the text |
+| Look in | the sheet, the selection, or all sheets of the workbook |
+| Mode | `all at once`, or `one by one` |
+
+`Enter` runs it. *All at once* replaces every occurrence in one undo step and reports how
+many cells changed. *One by one* jumps to the next match; `Enter` again replaces it and
+goes to the next one, `Esc` stops. The replaced text becomes the cell's content as it is
+(a formula stays a formula).
+
+## Notes
+
+A note (comment) is a text attached to a cell. Cells with a note show a red `◥` in their
+right corner; on the cursor cell the status line shows the note.
+
+| Key | Action |
+|---|---|
+| `<leader> k e` (Edit › Edit note…) | add or edit the note of the cursor cell (a prompt; empty removes it) |
+| `<leader> k d` (Edit › Delete note) | delete it |
+
+Notes move with inserted and deleted rows and columns; copy, paste, cut and sort leave them
+where they are. Both are undoable.
+
 ## Rows and columns
 
 | Key | Action |
@@ -106,7 +137,21 @@ Select the start values *and* the empty cells to fill, then use the command.
 | `<leader> - r` / `<leader> - c` | delete the selected rows / columns |
 
 Formulas are adjusted everywhere; a reference to a deleted cell becomes `#REF!`. Formats,
-range formats, conditional rules and column widths move along.
+range formats, conditional rules, notes, validation rules, the AutoFilter, hidden rows and
+columns, and column widths move along.
+
+### Hiding rows and columns
+
+| Key | Action |
+|---|---|
+| `<leader> z r` (Format › Hide rows) | hide the selected rows |
+| `<leader> z c` (Format › Hide columns) | hide the selected columns |
+| `<leader> z u` (Format › Unhide) | show the hidden rows and columns inside the selection (select across them, e.g. rows 3 to 7 to show 4 to 6) |
+| `<leader> z a` (Format › Unhide all) | show all of them |
+
+Hidden rows and columns are left out of the table; the cursor skips them, and the row
+numbers / column letters jump. Formulas still use their cells. They are stored in the file
+and printed without them.
 
 Column widths: see [Formatting](formatting.md#column-widths).
 

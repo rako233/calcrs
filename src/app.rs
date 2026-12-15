@@ -12,9 +12,10 @@ use crate::conditional::{CondFormat, RuleKind};
 use crate::config::{self, Settings};
 use crate::date;
 use crate::dialog::{
-  ChartDialog, FormatDialog, Level, Outcome, RuleDialog, SettingsDialog, SortDialog, SortKey,
-  TransferDialog,
+  ChartDialog, FormatDialog, Level, NameDialog, Outcome, RuleDialog, SettingsDialog, SortDialog,
+  SortKey, TransferDialog,
 };
+use crate::dialog::{FilterDialog, ReplaceDialog, ReplaceScope, ValidationDialog};
 use crate::file;
 use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
 use crate::formula::help;
@@ -26,11 +27,13 @@ use crate::graphics::Graphics;
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
+use crate::pdf;
 use crate::series;
 use crate::theme::Styles;
 use crate::transfer::{self, DataFormat, Item, Layout};
 use crate::value::{Value, compare};
 use crate::workbook::{MAX_COL_WIDTH, MIN_COL_WIDTH, Sheet, SheetId, Workbook};
+use crate::xlsx;
 use ratatui::crossterm::event::{MouseButton, MouseEventKind};
 
 pub const FILE_EXT: &str = ".sheet.yaml";
@@ -109,6 +112,22 @@ pub enum Mode {
   Transfer {
     export: bool,
   },
+  /// The list of named ranges, `item` selected.
+  Names {
+    item: usize,
+  },
+  /// The name dialog (`App::name_dialog`).
+  NameEdit,
+  /// The Find & Replace dialog (`App::replace_dialog`).
+  Replace,
+  /// The AutoFilter dialog of a column (`App::filter_dialog`).
+  Filter,
+  /// The data validation dialog (`App::validation_dialog`).
+  Validation,
+  /// Picking a value of a list rule (`App::pick_items`), `item` selected.
+  Pick {
+    item: usize,
+  },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +141,12 @@ pub enum PromptKind {
   Command,
   /// CSV file name; `overwrite` once the user was told the file exists.
   ExportCsv {
+    overwrite: bool,
+  },
+  /// The note of the cursor cell (empty removes it).
+  Note,
+  /// PDF file name for printing; `overwrite` once the user was told the file exists.
+  PrintPdf {
     overwrite: bool,
   },
   /// PNG file name for chart `item` of the active sheet.
@@ -140,6 +165,9 @@ impl PromptKind {
       PromptKind::GoTo => "Go to: ",
       PromptKind::Find => "Find: ",
       PromptKind::Command => ":",
+      PromptKind::Note => "Note: ",
+      PromptKind::PrintPdf { overwrite: false } => "Print to PDF: ",
+      PromptKind::PrintPdf { overwrite: true } => "File exists, Enter overwrites: ",
       PromptKind::ExportCsv { overwrite: false } => "Export CSV: ",
       PromptKind::ExportCsv { overwrite: true } => "File exists, Enter overwrites: ",
       PromptKind::ExportChart {
@@ -169,6 +197,12 @@ impl Mode {
       Mode::ChartDialog => "CHART SETUP",
       Mode::Transfer { export: true } => "EXPORT",
       Mode::Transfer { export: false } => "IMPORT",
+      Mode::Names { .. } => "NAMES",
+      Mode::NameEdit => "NAME",
+      Mode::Replace => "REPLACE",
+      Mode::Filter => "FILTER",
+      Mode::Validation => "VALIDATION",
+      Mode::Pick { .. } => "PICK",
     }
   }
 
@@ -184,7 +218,13 @@ impl Mode {
       | Mode::Rule
       | Mode::Settings
       | Mode::ChartDialog
-      | Mode::Transfer { .. } => KeyMode::Dialog,
+      | Mode::Transfer { .. }
+      | Mode::Names { .. }
+      | Mode::NameEdit
+      | Mode::Replace
+      | Mode::Filter
+      | Mode::Validation
+      | Mode::Pick { .. } => KeyMode::Dialog,
       Mode::Chart { .. } => KeyMode::Chart,
     }
   }
@@ -361,6 +401,15 @@ pub struct App {
   pub rule_dialog: Option<RuleDialog>,
   /// State of the Sort dialog while it is open.
   pub sort_dialog: Option<SortDialog>,
+  /// State of the validation dialog while it is open; values of the list picker.
+  pub validation_dialog: Option<ValidationDialog>,
+  pub pick_items: Vec<String>,
+  /// State of the AutoFilter dialog while it is open.
+  pub filter_dialog: Option<FilterDialog>,
+  /// State of the Find & Replace dialog while it is open.
+  pub replace_dialog: Option<ReplaceDialog>,
+  /// State of the name dialog while it is open.
+  pub name_dialog: Option<NameDialog>,
   /// State of the Import/Export dialog while it is open.
   pub transfer_dialog: Option<TransferDialog>,
   /// State of the Chart dialog while it is open.
@@ -421,6 +470,11 @@ impl App {
       sort_dialog: None,
       chart_dialog: None,
       transfer_dialog: None,
+      name_dialog: None,
+      replace_dialog: None,
+      filter_dialog: None,
+      validation_dialog: None,
+      pick_items: Vec::new(),
       chart_clip: None,
       chart_session: None,
       mouse: settings.mouse,
@@ -451,7 +505,7 @@ impl App {
   /// Open `path`; a path that does not exist yet starts an empty workbook saved there.
   pub fn open(&mut self, path: &Path) -> anyhow::Result<()> {
     if path.exists() {
-      self.set_document(file::load(path)?, Some(path.to_path_buf()));
+      self.load_document(path)?;
     } else {
       self.set_document(Workbook::new(), Some(path.to_path_buf()));
       self.message = Some(format!("New file {}", path.display()));
@@ -639,6 +693,32 @@ impl App {
           d.type_char(c);
         }
       }
+      Mode::Names { item } => {
+        if c == 'n' {
+          self.run_names(Action::DialogNew, item);
+        }
+      }
+      Mode::NameEdit => {
+        if let Some(d) = self.name_dialog.as_mut() {
+          d.type_char(c);
+        }
+      }
+      Mode::Replace => {
+        if let Some(d) = self.replace_dialog.as_mut() {
+          d.type_char(c);
+        }
+      }
+      Mode::Filter => {
+        if let Some(d) = self.filter_dialog.as_mut() {
+          d.type_char(c);
+        }
+      }
+      Mode::Validation => {
+        if let Some(d) = self.validation_dialog.as_mut() {
+          d.type_char(c);
+        }
+      }
+      Mode::Pick { .. } => {}
     }
   }
 
@@ -648,8 +728,9 @@ impl App {
       Mode::Edit => match a {
         Action::Cancel => self.mode = Mode::Navigate,
         Action::CommitDown => {
-          self.commit_edit();
-          self.move_cursor(0, 1);
+          if self.commit_edit() {
+            self.move_cursor(0, 1);
+          }
         }
         Action::CommitRight => {
           // In a formula, `tab` completes the function name being typed (like common spreadsheets).
@@ -660,8 +741,9 @@ impl App {
             self.edit.cursor = start + n;
             return;
           }
-          self.commit_edit();
-          self.move_cursor(1, 0);
+          if self.commit_edit() {
+            self.move_cursor(1, 0);
+          }
         }
         _ => {
           self.edit.apply(a);
@@ -705,6 +787,12 @@ impl App {
         self.refresh_dialog_series();
       }
       Mode::Transfer { .. } => self.run_transfer(a),
+      Mode::Names { item } => self.run_names(a, item),
+      Mode::NameEdit => self.run_name_dialog(a),
+      Mode::Replace => self.run_replace(a),
+      Mode::Filter => self.run_filter(a),
+      Mode::Validation => self.run_validation(a),
+      Mode::Pick { item } => self.run_pick(a, item),
     }
   }
 
@@ -1171,6 +1259,10 @@ impl App {
       Action::GoTo => self.start_prompt(PromptKind::GoTo, ""),
       Action::Command => self.start_prompt(PromptKind::Command, ""),
       Action::Settings => self.open_settings(),
+      Action::PrintPdf => {
+        let name = self.export_suggestion(".pdf");
+        self.start_prompt(PromptKind::PrintPdf { overwrite: false }, &name);
+      }
       Action::ExportCsv => {
         let name = self.csv_suggestion();
         self.start_prompt(PromptKind::ExportCsv { overwrite: false }, &name);
@@ -1290,6 +1382,84 @@ impl App {
         self.transfer_dialog = Some(TransferDialog::export(path, selection));
         self.mode = Mode::Transfer { export: true };
       }
+      Action::Replace => {
+        let sel = self.has_range().then(|| self.selection());
+        self.replace_dialog = Some(ReplaceDialog::new(self.find_query.clone(), sel));
+        self.mode = Mode::Replace;
+      }
+      Action::EditNote => {
+        let note = self.book.sheets[self.active_sheet]
+          .notes
+          .get(&self.cursor)
+          .cloned()
+          .unwrap_or_default();
+        self.start_prompt(PromptKind::Note, &note);
+      }
+      Action::DeleteNote => self.set_note(""),
+      Action::Validation => {
+        let sheet = self.active_sheet;
+        let rules = &self.book.sheets[sheet].validation;
+        let d = match rules.iter().position(|v| v.contains(self.cursor)) {
+          Some(i) => ValidationDialog::edit(&rules[i], i),
+          None => {
+            let (lo, hi) = self.selection();
+            ValidationDialog::new(format!("{lo}:{hi}"))
+          }
+        };
+        self.validation_dialog = Some(d);
+        self.mode = Mode::Validation;
+      }
+      Action::PickFromList => {
+        let sheet = self.active_sheet;
+        match self.book.validation_at(sheet, self.cursor).cloned() {
+          Some(rule) if rule.kind == crate::validation::ValidationKind::List => {
+            self.pick_items = self.book.validation_items(sheet, &rule);
+            let current = self.book.value(sheet, self.cursor).display();
+            let item = self
+              .pick_items
+              .iter()
+              .position(|i| i.eq_ignore_ascii_case(&current))
+              .unwrap_or(0);
+            if self.pick_items.is_empty() {
+              self.message = Some("The list is empty".into());
+            } else {
+              self.mode = Mode::Pick { item };
+            }
+          }
+          _ => self.message = Some("This cell has no list of allowed values".into()),
+        }
+      }
+      Action::AutoFilter => self.toggle_autofilter(),
+      Action::FilterColumn => {
+        let sheet = self.active_sheet;
+        match self.book.sheets[sheet].filter.clone() {
+          Some(f) if f.has_column(self.cursor.col) => {
+            let col = self.cursor.col;
+            let values = self.book.filter_values(sheet, &f, col);
+            self.filter_dialog = Some(FilterDialog::new(col, values, f.columns.get(&col)));
+            self.mode = Mode::Filter;
+          }
+          Some(_) => self.message = Some("The cursor is not in a column of the AutoFilter".into()),
+          None => {
+            let key = self.hint(Action::AutoFilter).unwrap_or_default();
+            self.message = Some(format!("No AutoFilter on this sheet ({key} adds one)"));
+          }
+        }
+      }
+      Action::ClearFilters => {
+        if let Some(mut f) = self.book.sheets[self.active_sheet].filter.clone()
+          && !f.columns.is_empty()
+        {
+          f.columns.clear();
+          self.change_filter(Some(f));
+          self.message = Some("All rows shown".into());
+        }
+      }
+      Action::HideRows | Action::HideCols | Action::Unhide | Action::UnhideAll => {
+        self.hide(a);
+      }
+      Action::DefineName => self.open_name_dialog(None, false),
+      Action::NameManager => self.mode = Mode::Names { item: 0 },
       Action::ImportData => {
         // Start in the workbook's folder.
         let dir = self
@@ -1309,6 +1479,9 @@ impl App {
   fn accept_prompt(&mut self, kind: PromptKind) {
     self.mode = Mode::Navigate;
     let text = self.prompt.as_string();
+    if kind == PromptKind::Note {
+      return self.set_note(text.trim());
+    }
     if text.trim().is_empty() {
       return;
     }
@@ -1321,6 +1494,7 @@ impl App {
       }
       PromptKind::Command => return self.run_command(text.trim()),
       PromptKind::ExportCsv { overwrite } => return self.export_csv(text.trim(), overwrite),
+      PromptKind::PrintPdf { overwrite } => return self.print_pdf(text.trim(), overwrite),
       PromptKind::ExportChart { item, overwrite } => {
         return self.export_chart(item, text.trim(), overwrite);
       }
@@ -1336,15 +1510,15 @@ impl App {
       | PromptKind::GoTo
       | PromptKind::Find
       | PromptKind::Command
+      | PromptKind::Note
+      | PromptKind::PrintPdf { .. }
       | PromptKind::ExportCsv { .. }
       | PromptKind::ExportChart { .. } => {}
-      PromptKind::Open => match file::load(&path) {
-        Ok(book) => {
-          self.message = Some(format!("Opened {}", path.display()));
-          self.set_document(book, Some(path));
+      PromptKind::Open => {
+        if let Err(e) = self.load_document(&path) {
+          self.message = Some(format!("{e:#}"));
         }
-        Err(e) => self.message = Some(format!("{e:#}")),
-      },
+      }
     }
   }
 
@@ -1353,13 +1527,30 @@ impl App {
     self.mode = Mode::Prompt(kind);
   }
 
-  fn commit_edit(&mut self) {
+  /// Store the edit line in the cursor cell. A value its validation rule refuses (stop) is
+  /// taken back and editing goes on (`false`); with a warning rule it is kept with a message.
+  fn commit_edit(&mut self) -> bool {
     let text = self.edit.as_string();
     let loc = self.location();
     let mut ops = Vec::new();
-    self.store_typed(&mut ops, self.active_sheet, self.cursor, &text);
+    let (sheet, cell) = (self.active_sheet, self.cursor);
+    self.store_typed(&mut ops, sheet, cell, &text);
+    if let Some(rule) = self.book.validation_at(sheet, cell).cloned()
+      && !self.book.validation_ok(sheet, &rule, cell)
+    {
+      let why = format!("Not allowed here: {}", rule.describe());
+      if rule.stop {
+        for op in ops.iter().rev() {
+          op.revert(&mut self.book);
+        }
+        self.message = Some(why);
+        return false;
+      }
+      self.message = Some(format!("Warning: {why}"));
+    }
     self.history.record(ops, loc);
     self.mode = Mode::Navigate;
+    true
   }
 
   /// Store typed (or terminal-pasted) input in a cell. Numbers are stored canonically ('.'
@@ -1690,6 +1881,20 @@ impl App {
     }
 
     if content {
+      // Named ranges inside the block follow it.
+      self.rewrite_names(&mut ops, |n| {
+        let inside = n.sheet.eq_ignore_ascii_case(&from_name)
+          && n.lo.col >= from_lo.col
+          && n.lo.row >= from_lo.row
+          && n.hi.col <= mv.from_hi.col
+          && n.hi.row <= mv.from_hi.row;
+        inside.then(|| crate::workbook::NamedRange {
+          sheet: to_name.clone(),
+          lo: mv.moved(n.lo),
+          hi: mv.moved(n.hi),
+          ..n.clone()
+        })
+      });
       // Charts whose data range lies inside the block follow it, like references.
       let (from_hi, from_id) = (mv.from_hi, self.book.sheets[src].id);
       let dst_id = self.book.sheets[dst].id;
@@ -2131,7 +2336,9 @@ impl App {
       Action::SaveAs => Some(PromptKind::SaveAs),
       Action::Open => Some(PromptKind::Open),
       Action::RenameSheet => Some(PromptKind::RenameSheet),
+      Action::EditNote => Some(PromptKind::Note),
       Action::ExportCsv => Some(PromptKind::ExportCsv { overwrite: force }),
+      Action::PrintPdf => Some(PromptKind::PrintPdf { overwrite: force }),
       Action::ExportChart if !arg.is_empty() => match self.pick_chart() {
         Some(item) => Some(PromptKind::ExportChart {
           item,
@@ -2160,7 +2367,560 @@ impl App {
     }
   }
 
-  /// Suggested CSV file: `<file stem>-<sheet>.csv` next to the workbook, or `<sheet>.csv`.
+  // ---- notes
+
+  /// Set (empty: remove) the note of the cursor cell; one undo step.
+  fn set_note(&mut self, text: &str) {
+    let sheet = self.active_sheet;
+    let new = (!text.is_empty()).then(|| text.to_string());
+    let old = self.book.sheets[sheet].notes.get(&self.cursor).cloned();
+    if old == new {
+      if old.is_none() {
+        self.message = Some(format!("{} has no note", self.cursor));
+      }
+      return;
+    }
+    let loc = self.location();
+    let op = Op::SetNote {
+      sheet: loc.sheet,
+      addr: self.cursor,
+      old,
+      new: new.clone(),
+    };
+    op.apply(&mut self.book);
+    self.history.record(vec![op], loc);
+    if new.is_none() {
+      self.message = Some(format!("Note of {} deleted", self.cursor));
+    }
+  }
+
+  // ---- data validation
+
+  /// Keys of the validation dialog: OK stores the rule (replacing the edited one; type
+  /// `none` removes it) as one undo step.
+  fn run_validation(&mut self, a: Action) {
+    let Some(d) = self.validation_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => d.delete(),
+      Action::DialogCancel => {
+        self.validation_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      Action::DialogOk => {
+        let d = d.clone();
+        let rule = match d.result() {
+          Ok(r) => r,
+          Err(e) => {
+            self.message = Some(e);
+            return;
+          }
+        };
+        let sheet = self.active_sheet;
+        let mut rules = self.book.sheets[sheet].validation.clone();
+        match (d.index, rule) {
+          (Some(i), Some(r)) if i < rules.len() => rules[i] = r,
+          (Some(i), None) if i < rules.len() => {
+            rules.remove(i);
+          }
+          (_, Some(r)) => rules.insert(0, r),
+          (_, None) => {}
+        }
+        let loc = self.location();
+        let old = std::mem::replace(&mut self.book.sheets[sheet].validation, rules.clone());
+        if old != rules {
+          self.history.record(
+            vec![Op::SetValidation {
+              sheet: loc.sheet,
+              old,
+              new: rules,
+            }],
+            loc,
+          );
+        }
+        self.validation_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      _ => {}
+    }
+  }
+
+  /// Keys of the list picker: OK stores the chosen value in the cursor cell.
+  fn run_pick(&mut self, a: Action, item: usize) {
+    let n = self.pick_items.len();
+    match a {
+      Action::DialogNext => {
+        self.mode = Mode::Pick {
+          item: (item + 1) % n.max(1),
+        }
+      }
+      Action::DialogPrev => {
+        self.mode = Mode::Pick {
+          item: (item + n.max(1) - 1) % n.max(1),
+        }
+      }
+      Action::DialogCancel => self.mode = Mode::Navigate,
+      Action::DialogOk => {
+        self.mode = Mode::Navigate;
+        if let Some(v) = self.pick_items.get(item).cloned() {
+          let loc = self.location();
+          let mut ops = Vec::new();
+          self.store_typed(&mut ops, self.active_sheet, self.cursor, &v);
+          self.history.record(ops, loc);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // ---- AutoFilter
+
+  /// Replace the active sheet's AutoFilter as one undo step; the cursor leaves hidden rows.
+  fn change_filter(&mut self, f: Option<crate::filter::AutoFilter>) {
+    let loc = self.location();
+    let sheet = self.active_sheet;
+    let old = std::mem::replace(&mut self.book.sheets[sheet].filter, f.clone());
+    if old != f {
+      self.history.record(
+        vec![Op::SetFilter {
+          sheet: loc.sheet,
+          old,
+          new: f.clone(),
+        }],
+        loc,
+      );
+    }
+    if self.book.row_hidden(sheet, self.cursor.row)
+      && let Some(f) = f
+    {
+      self.anchor = None;
+      self.cursor.row = f.lo.row;
+    }
+  }
+
+  /// AutoFilter on (for the selection, or the region around the cursor) or off.
+  fn toggle_autofilter(&mut self) {
+    let sheet = self.active_sheet;
+    if self.book.sheets[sheet].filter.is_some() {
+      self.change_filter(None);
+      self.message = Some("AutoFilter off".into());
+      return;
+    }
+    let (lo, hi) = if self.has_range() {
+      self.selection()
+    } else {
+      self.current_region(self.cursor)
+    };
+    if lo.row == hi.row {
+      self.message = Some("Select a table with a header row and data below it".into());
+      return;
+    }
+    self.change_filter(Some(crate::filter::AutoFilter::new(lo, hi)));
+    let key = self.hint(Action::FilterColumn).unwrap_or_default();
+    self.message = Some(format!(
+      "AutoFilter on {lo}:{hi}: {key} on a column filters it"
+    ));
+  }
+
+  /// Keys of the AutoFilter dialog.
+  fn run_filter(&mut self, a: Action) {
+    let Some(d) = self.filter_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_cursor(1),
+      Action::DialogPrev => d.move_cursor(-1),
+      Action::DialogLeft | Action::DialogRight => d.toggle(),
+      Action::DialogDelete => d.delete(),
+      Action::DialogCancel => {
+        self.filter_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      Action::DialogOk => {
+        let d = d.clone();
+        self.filter_dialog = None;
+        self.mode = Mode::Navigate;
+        let Some(mut f) = self.book.sheets[self.active_sheet].filter.clone() else {
+          return;
+        };
+        let cf = d.result();
+        if cf.is_empty() {
+          f.columns.remove(&d.col);
+        } else {
+          f.columns.insert(d.col, cf);
+        }
+        self.change_filter(Some(f.clone()));
+        let sheet = self.active_sheet;
+        let shown = (f.lo.row + 1..=f.hi.row)
+          .filter(|r| !self.book.row_hidden(sheet, *r))
+          .count();
+        self.message = Some(format!("{shown} of {} rows shown", f.hi.row - f.lo.row));
+      }
+      _ => {}
+    }
+  }
+
+  // ---- hidden rows and columns
+
+  /// Hide the selected rows or columns, unhide those in the selection, or all of them; one
+  /// undo step. The cursor moves off hidden cells.
+  fn hide(&mut self, a: Action) {
+    let sheet = self.active_sheet;
+    let (lo, hi) = self.selection();
+    let s = &self.book.sheets[sheet];
+    let old = (s.hidden_rows.clone(), s.hidden_cols.clone());
+    let (mut rows, mut cols) = old.clone();
+    match a {
+      Action::HideRows => rows.extend(lo.row..=hi.row),
+      Action::HideCols => cols.extend(lo.col..=hi.col),
+      Action::Unhide => {
+        rows.retain(|r| !(lo.row..=hi.row).contains(r));
+        cols.retain(|c| !(lo.col..=hi.col).contains(c));
+      }
+      _ => {
+        rows.clear();
+        cols.clear();
+      }
+    }
+    if (rows.clone(), cols.clone()) == old {
+      self.message = Some(match a {
+        Action::Unhide => {
+          "Nothing hidden in the selection (select around hidden rows/columns)".into()
+        }
+        _ => "Nothing to change".into(),
+      });
+      return;
+    }
+    let loc = self.location();
+    let s = &mut self.book.sheets[sheet];
+    s.hidden_rows = rows.clone();
+    s.hidden_cols = cols.clone();
+    self.history.record(
+      vec![Op::SetHidden {
+        sheet: loc.sheet,
+        old,
+        new: (rows, cols),
+      }],
+      loc,
+    );
+    // Off hidden cells: the next visible row/column after (or before) the selection.
+    self.anchor = None;
+    let sheet = self.active_sheet;
+    if self.book.row_hidden(sheet, self.cursor.row) {
+      self.cursor.row = hi.row;
+      self.move_cursor(0, 1);
+    }
+    if self.book.col_hidden(sheet, self.cursor.col) {
+      self.cursor.col = hi.col;
+      self.move_cursor(1, 0);
+    }
+  }
+
+  // ---- find & replace
+
+  /// Cells Find & Replace looks at, in order: (sheet index, address) row by row, sheet by
+  /// sheet (the workbook from the active sheet on).
+  fn replace_cells(&self, d: &ReplaceDialog) -> Vec<(usize, CellAddr)> {
+    let n = self.book.sheets.len();
+    let sheets: Vec<usize> = match d.scope {
+      ReplaceScope::Workbook => (0..n).map(|k| (self.active_sheet + k) % n).collect(),
+      _ => vec![self.active_sheet],
+    };
+    let mut out = Vec::new();
+    for s in sheets {
+      let mut cells: Vec<CellAddr> = self.book.sheets[s].cells.keys().copied().collect();
+      if let (ReplaceScope::Selection, Some((lo, hi))) = (d.scope, d.selection) {
+        cells.retain(|a| a.col >= lo.col && a.col <= hi.col && a.row >= lo.row && a.row <= hi.row);
+      }
+      cells.sort_by_key(|a| (a.row, a.col));
+      out.extend(cells.into_iter().map(|a| (s, a)));
+    }
+    out
+  }
+
+  /// Keys of the Find & Replace dialog: OK replaces all, or one by one (find the next
+  /// match; at a match replace it and find the next).
+  fn run_replace(&mut self, a: Action) {
+    let Some(d) = self.replace_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => d.delete(),
+      Action::DialogCancel => {
+        self.replace_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      Action::DialogOk => {
+        let d = d.clone();
+        if d.find.is_empty() {
+          self.message = Some("Type the text to find".into());
+          return;
+        }
+        self.find_query = d.find.clone();
+        if d.one_by_one {
+          self.replace_next(d);
+        } else {
+          self.replace_all(&d);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  fn replace_all(&mut self, d: &ReplaceDialog) {
+    let loc = self.location();
+    let mut ops = Vec::new();
+    let mut cells = 0;
+    for (s, a) in self.replace_cells(d) {
+      let raw = self.book.raw(s, a).to_string();
+      if let Some(new) = d.apply(&raw) {
+        self.set_cell_op(&mut ops, s, a, &new);
+        cells += 1;
+      }
+    }
+    if cells == 0 {
+      self.message = Some(format!("\"{}\" not found", d.find));
+      return;
+    }
+    self.history.record(ops, loc);
+    self.replace_dialog = None;
+    self.mode = Mode::Navigate;
+    let undo = self.hint(Action::Undo).unwrap_or_default();
+    self.message = Some(format!("Replaced in {cells} cell(s) ({undo} undoes)"));
+  }
+
+  /// One by one: at a match (the cursor cell) replace it, then move to the next match after
+  /// the cursor (wrapping); the dialog stays open.
+  fn replace_next(&mut self, mut d: ReplaceDialog) {
+    if d.at_match {
+      let (s, a) = (self.active_sheet, self.cursor);
+      let raw = self.book.raw(s, a).to_string();
+      if let Some(new) = d.apply(&raw) {
+        let loc = self.location();
+        let mut ops = Vec::new();
+        self.set_cell_op(&mut ops, s, a, &new);
+        self.history.record(ops, loc);
+      }
+    }
+    let cells = self.replace_cells(&d);
+    let here = (self.active_sheet, self.cursor);
+    // The next match after the cursor in this order, wrapping around.
+    let start = cells
+      .iter()
+      .position(|c| c.0 == here.0 && (c.1.row, c.1.col) > (here.1.row, here.1.col))
+      .unwrap_or(0);
+    let hit = cells[start..]
+      .iter()
+      .chain(&cells[..start])
+      .find(|(s, a)| d.apply(self.book.raw(*s, *a)).is_some())
+      .copied();
+    match hit {
+      Some((s, a)) => {
+        if s != self.active_sheet {
+          self.switch_sheet(s);
+        }
+        self.anchor = None;
+        self.cursor = a;
+        d.at_match = true;
+        let ok = self
+          .keymap
+          .key_for(KeyMode::Dialog, Action::DialogOk)
+          .unwrap_or_default();
+        self.message = Some(format!("Match in {a}: {ok} replaces it and finds the next"));
+      }
+      None => {
+        d.at_match = false;
+        self.message = Some(format!("\"{}\": no (more) matches", d.find));
+      }
+    }
+    self.replace_dialog = Some(d);
+  }
+
+  // ---- named ranges
+
+  /// Open the name dialog: for name `index`, or a new name for the selection.
+  fn open_name_dialog(&mut self, index: Option<usize>, from_manager: bool) {
+    let (name, refers) = match index.and_then(|i| self.book.names.get(i)) {
+      Some(n) => (n.name.clone(), n.refers_to()),
+      None => {
+        let (lo, hi) = self.selection();
+        let n = crate::workbook::NamedRange {
+          name: String::new(),
+          sheet: self.book.sheets[self.active_sheet].name.clone(),
+          lo,
+          hi,
+        };
+        (String::new(), n.refers_to())
+      }
+    };
+    self.name_dialog = Some(NameDialog {
+      name,
+      refers,
+      field: 0,
+      index,
+      from_manager,
+    });
+    self.mode = Mode::NameEdit;
+  }
+
+  /// Replace the named ranges as one undo step.
+  fn change_names(&mut self, names: Vec<crate::workbook::NamedRange>) {
+    let loc = self.location();
+    let old = self.book.set_names(names.clone());
+    if old != names {
+      self
+        .history
+        .record(vec![Op::SetNames { old, new: names }], loc);
+    }
+  }
+
+  /// Change named ranges inside a larger change: `f` gives a replacement for a name (or
+  /// `None` to keep it). Adds a `SetNames` op when anything changed.
+  fn rewrite_names(
+    &mut self,
+    ops: &mut Vec<Op>,
+    f: impl Fn(&crate::workbook::NamedRange) -> Option<crate::workbook::NamedRange>,
+  ) {
+    let old = self.book.names.clone();
+    let new: Vec<_> = old
+      .iter()
+      .map(|n| f(n).unwrap_or_else(|| n.clone()))
+      .collect();
+    if new != old {
+      self.book.set_names(new.clone());
+      ops.push(Op::SetNames { old, new });
+    }
+  }
+
+  /// Keys of the name list.
+  fn run_names(&mut self, a: Action, item: usize) {
+    let names = self.book.names.clone();
+    let n = names.len();
+    let item = item.min(n.saturating_sub(1));
+    match a {
+      Action::DialogNext | Action::DialogRight => {
+        self.mode = Mode::Names {
+          item: (item + 1).min(n.saturating_sub(1)),
+        }
+      }
+      Action::DialogPrev | Action::DialogLeft => {
+        self.mode = Mode::Names {
+          item: item.saturating_sub(1),
+        }
+      }
+      Action::DialogCancel => self.mode = Mode::Navigate,
+      Action::DialogNew => self.open_name_dialog(None, true),
+      Action::DialogOk if n > 0 => self.open_name_dialog(Some(item), true),
+      Action::DialogDelete if n > 0 => {
+        let mut new = names;
+        new.remove(item);
+        self.change_names(new);
+        self.mode = Mode::Names {
+          item: item.min(n.saturating_sub(2)),
+        };
+      }
+      _ => {}
+    }
+  }
+
+  /// Keys of the name dialog: OK checks the name (valid, unique) and the range (a sheet
+  /// that exists; without one the active sheet).
+  fn run_name_dialog(&mut self, a: Action) {
+    let Some(d) = self.name_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext | Action::DialogPrev => d.field = 1 - d.field,
+      Action::DialogDelete => d.delete(),
+      Action::DialogCancel => {
+        let back = d.from_manager;
+        self.name_dialog = None;
+        self.mode = if back {
+          Mode::Names { item: 0 }
+        } else {
+          Mode::Navigate
+        };
+      }
+      Action::DialogOk => {
+        let d = d.clone();
+        let name = d.name.trim().to_string();
+        if !crate::workbook::NamedRange::valid_name(&name) {
+          self.message = Some(format!(
+            "'{name}' is not a valid name (letters, digits, _ and ., not a cell address)"
+          ));
+          return;
+        }
+        let taken = self
+          .book
+          .names
+          .iter()
+          .enumerate()
+          .any(|(i, n)| Some(i) != d.index && n.name.eq_ignore_ascii_case(&name));
+        if taken {
+          self.message = Some(format!("The name '{name}' already exists"));
+          return;
+        }
+        let Some((sheet, lo, hi)) = chart::parse_data_range(&d.refers) else {
+          self.message = Some(format!("Not a cell or range: {}", d.refers));
+          return;
+        };
+        let sheet = match sheet {
+          None => self.book.sheets[self.active_sheet].name.clone(),
+          Some(s) => match self
+            .book
+            .sheets
+            .iter()
+            .find(|x| x.name.eq_ignore_ascii_case(&s))
+          {
+            Some(x) => x.name.clone(),
+            None => {
+              self.message = Some(format!("No sheet named '{s}'"));
+              return;
+            }
+          },
+        };
+        let named = crate::workbook::NamedRange {
+          name,
+          sheet,
+          lo,
+          hi,
+        };
+        let mut names = self.book.names.clone();
+        let item = match d.index {
+          Some(i) if i < names.len() => {
+            names[i] = named;
+            i
+          }
+          _ => {
+            names.push(named);
+            names.len() - 1
+          }
+        };
+        self.change_names(names);
+        self.name_dialog = None;
+        self.mode = if d.from_manager {
+          Mode::Names { item }
+        } else {
+          Mode::Navigate
+        };
+      }
+      _ => {}
+    }
+  }
+
   /// Keys of the Import/Export dialog.
   fn run_transfer(&mut self, a: Action) {
     let Some(d) = self.transfer_dialog.as_mut() else {
@@ -2389,6 +3149,7 @@ impl App {
     true
   }
 
+  /// Suggested CSV file: `<file stem>-<sheet>.csv` next to the workbook, or `<sheet>.csv`.
   fn csv_suggestion(&self) -> String {
     self.export_suggestion(".csv")
   }
@@ -2415,6 +3176,67 @@ impl App {
 
   /// Export the active sheet's data as CSV. An existing file is only overwritten after the
   /// prompt asked again (`overwrite`).
+  /// Print the selection, or the sheet's used area (with its charts), to a PDF file.
+  fn print_pdf(&mut self, name: &str, overwrite: bool) {
+    let path = expand_path_ext(name, ".pdf");
+    if path.exists() && !overwrite {
+      self.start_prompt(PromptKind::PrintPdf { overwrite: true }, name);
+      return;
+    }
+    let sheet = self.active_sheet;
+    let range = if self.has_range() {
+      Some(self.selection())
+    } else {
+      pdf::used_range(&self.book, sheet)
+    };
+    let Some((lo, hi)) = range else {
+      self.message = Some("Nothing to print on this sheet".into());
+      return;
+    };
+    // Charts anchored in the range, rendered at 2 x 18 x 36 pixels per cell.
+    let charts = self.book.sheets[sheet]
+      .charts
+      .clone()
+      .into_iter()
+      .filter(|c| {
+        (lo.col..=hi.col).contains(&c.anchor.col) && (lo.row..=hi.row).contains(&c.anchor.row)
+      })
+      .filter_map(|c| {
+        let mut job = self.chart_job(&c, (18, 36));
+        job.colors = chart::ChartColors::default();
+        let rgb = job.rgb().ok()?;
+        Some(pdf::ChartImage {
+          anchor: c.anchor,
+          cols: c.width,
+          rows: c.height,
+          image: pdf::Image {
+            px_w: job.px_w,
+            px_h: job.px_h,
+            rgb,
+          },
+        })
+      })
+      .collect();
+    let title = self.book.sheets[sheet].name.clone();
+    let (bytes, pages) = pdf::print(pdf::PrintJob {
+      book: &self.book,
+      sheet,
+      lo,
+      hi,
+      numbers: &self.numbers,
+      title,
+      charts,
+    });
+    self.message = Some(match file::write_bytes_atomic(&path, &bytes) {
+      Ok(()) => format!(
+        "Printed {lo}:{hi} to {} ({pages} page{})",
+        path.display(),
+        if pages == 1 { "" } else { "s" }
+      ),
+      Err(e) => format!("{e:#}"),
+    });
+  }
+
   fn export_csv(&mut self, name: &str, overwrite: bool) {
     let path = expand_path_ext(name, ".csv");
     if path.exists() && !overwrite {
@@ -2466,8 +3288,21 @@ impl App {
     let (sheet, start, end) = match formula::parse(target) {
       Ok(Expr::Ref { sheet, cell }) => (sheet, cell.addr, None),
       Ok(Expr::Range { sheet, start, end }) => (sheet, start.addr, Some(end.addr)),
+      // A named range: its sheet and rectangle.
+      Ok(Expr::Name(n)) => match self
+        .book
+        .names
+        .iter()
+        .find(|x| x.name.eq_ignore_ascii_case(&n))
+      {
+        Some(x) if !x.sheet.is_empty() => (Some(x.sheet.clone()), x.lo, Some(x.hi)),
+        _ => {
+          self.message = Some(format!("Not a cell, range or name: {n}"));
+          return;
+        }
+      },
       _ => {
-        self.message = Some(format!("Not a cell or range: {target}"));
+        self.message = Some(format!("Not a cell, range or name: {target}"));
         return;
       }
     };
@@ -3474,6 +4309,22 @@ impl App {
         adjust_references(src, refers, shift)
       }
     }));
+    // Named ranges on this sheet move (`#REF!` when all of it is deleted).
+    self.rewrite_names(&mut ops, |n| {
+      n.sheet
+        .eq_ignore_ascii_case(&name)
+        .then(|| match shift.rect(n.lo, n.hi) {
+          Some((lo, hi)) => crate::workbook::NamedRange {
+            lo,
+            hi,
+            ..n.clone()
+          },
+          None => crate::workbook::NamedRange {
+            sheet: String::new(),
+            ..n.clone()
+          },
+        })
+    });
     // Charts on other sheets with data on this one: their range moves (removed when all of
     // it is deleted).
     self.rewrite_charts(&mut ops, |_, c| {
@@ -3616,6 +4467,15 @@ impl App {
       new: name.to_string(),
     }];
     ops.extend(self.rewrite_formulas(|_, _, src| rename_sheet_references(src, &old, name)));
+    // Named ranges on this sheet follow the new name.
+    self.rewrite_names(&mut ops, |n| {
+      n.sheet
+        .eq_ignore_ascii_case(&old)
+        .then(|| crate::workbook::NamedRange {
+          sheet: name.to_string(),
+          ..n.clone()
+        })
+    });
     // Charts with data on this sheet follow the new name.
     self.rewrite_charts(&mut ops, |_, c| {
       let on_it = c
@@ -3642,6 +4502,15 @@ impl App {
     let index = self.active_sheet;
     let name = self.book.sheets[index].name.clone();
     let mut ops = self.rewrite_formulas(|_, _, src| remove_sheet_references(src, &name));
+    // Named ranges on it become `#REF!` (not revived by a new sheet of that name).
+    self.rewrite_names(&mut ops, |n| {
+      n.sheet
+        .eq_ignore_ascii_case(&name)
+        .then(|| crate::workbook::NamedRange {
+          sheet: String::new(),
+          ..n.clone()
+        })
+    });
     // Charts with data on it lose their data (like `#REF!`; a new sheet of the same name
     // does not revive them).
     self.rewrite_charts(&mut ops, |_, c| {
@@ -3656,7 +4525,7 @@ impl App {
         })
       })
     });
-    let data = self.book.sheet_data(index);
+    let data = Box::new(self.book.sheet_data(index));
     self.book.remove_sheet(loc.sheet);
     ops.push(Op::RemoveSheet {
       id: loc.sheet,
@@ -3716,15 +4585,51 @@ impl App {
     self.scroll = scroll;
   }
 
+  /// Open a workbook: `.sheet.yaml`, or an office/ODS file (converted). Only `.xlsx` is
+  /// saved back to the same file; other office formats ask for a name on the first save.
+  fn load_document(&mut self, path: &Path) -> anyhow::Result<()> {
+    if xlsx::is_office_file(path) {
+      let book = xlsx::load(path)?;
+      let keep = xlsx::is_xlsx(path);
+      self.set_document(book, keep.then(|| path.to_path_buf()));
+      self.message = Some(if keep {
+        format!("Opened {} (converted from an office file)", path.display())
+      } else {
+        format!(
+          "Opened {} (converted; saving asks for a .sheet.yaml or .xlsx name)",
+          path.display()
+        )
+      });
+    } else {
+      self.set_document(file::load(path)?, Some(path.to_path_buf()));
+      self.message = Some(format!("Opened {}", path.display()));
+    }
+    Ok(())
+  }
+
   fn save(&mut self) {
     let Some(path) = self.path.clone() else {
       self.start_prompt(PromptKind::SaveAs, "");
       return;
     };
-    match file::save(&self.book, &path) {
-      Ok(()) => {
+    let result = if xlsx::is_xlsx(&path) {
+      xlsx::save(&self.book, &path, &self.numbers).map(|left| {
+        if left.is_empty() {
+          String::new()
+        } else {
+          format!(
+            " (without {}: .xlsx keeps only what office spreadsheet files share)",
+            left.join(", ")
+          )
+        }
+      })
+    } else {
+      file::save(&self.book, &path).map(|()| String::new())
+    };
+    match result {
+      Ok(note) => {
         self.history.mark_saved();
-        self.message = Some(format!("Saved {}", path.display()));
+        self.message = Some(format!("Saved {}{note}", path.display()));
       }
       Err(e) => self.message = Some(format!("{e:#}")),
     }
@@ -3740,9 +4645,31 @@ impl App {
     self.move_cursor(dc, dr);
   }
 
+  /// Move by `dc` columns and `dr` rows, counting only visible ones (hidden rows and
+  /// columns are skipped); stops at row/column 1 (or the last visible one before it).
   fn move_cursor(&mut self, dc: i64, dr: i64) {
-    self.cursor.col = (self.cursor.col as i64 + dc).max(0) as u32;
-    self.cursor.row = (self.cursor.row as i64 + dr).max(0) as u32;
+    let sheet = self.active_sheet;
+    let step = |mut pos: u32, d: i64, hidden: &dyn Fn(u32) -> bool| -> u32 {
+      let mut left = d.unsigned_abs();
+      let mut last_visible = pos;
+      while left > 0 {
+        if d < 0 && pos == 0 {
+          break;
+        }
+        pos = if d < 0 { pos - 1 } else { pos + 1 };
+        if !hidden(pos) {
+          left -= 1;
+          last_visible = pos;
+        }
+        // Beyond everything hidden at the top: stay at the last visible one.
+        if d < 0 && pos == 0 && hidden(0) {
+          return last_visible;
+        }
+      }
+      pos
+    };
+    self.cursor.col = step(self.cursor.col, dc, &|c| self.book.col_hidden(sheet, c));
+    self.cursor.row = step(self.cursor.row, dr, &|r| self.book.row_hidden(sheet, r));
   }
 }
 
@@ -4533,6 +5460,458 @@ mod tests {
   }
 
   #[test]
+  fn print_to_pdf() {
+    let mut app = app();
+    let dir = std::env::temp_dir().join(format!("calcrs-pdf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    app.path = Some(dir.join("book.sheet.yaml"));
+    press(&mut app, "ctrl+space e p");
+    assert_eq!(
+      app.prompt.as_string(),
+      dir.join("book-Sheet1.pdf").display().to_string()
+    );
+    press(&mut app, "enter");
+    assert_eq!(
+      app.message.as_deref(),
+      Some("Nothing to print on this sheet")
+    );
+    fill(&mut app, "A", &["x", "1"]);
+    command(
+      &mut app,
+      &format!("print_pdf {}", dir.join("out").display()),
+    );
+    let pdf = dir.join("out.pdf");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Printed A1:A2 to"),
+      "{:?}",
+      app.message
+    );
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
+    // An existing file needs a second Enter (or `!`).
+    command(&mut app, &format!("print_pdf {}", pdf.display()));
+    assert_eq!(
+      app.mode,
+      Mode::Prompt(PromptKind::PrintPdf { overwrite: true })
+    );
+    press(&mut app, "esc");
+    command(&mut app, &format!("print_pdf! {}", pdf.display()));
+    assert_eq!(app.mode, Mode::Navigate);
+    std::fs::remove_dir_all(&dir).ok();
+  }
+
+  #[test]
+  fn cell_notes() {
+    let mut app = app();
+    app.cursor = addr("B2");
+    press(&mut app, "ctrl+space k e");
+    assert_eq!(app.mode, Mode::Prompt(PromptKind::Note));
+    chars(&mut app, "check this");
+    press(&mut app, "enter");
+    assert_eq!(
+      app.book.sheets[0].notes.get(&addr("B2")).unwrap(),
+      "check this"
+    );
+    // Edit prefills; rows inserted above move it; undo.
+    press(&mut app, "ctrl+space k e");
+    assert_eq!(app.prompt.as_string(), "check this");
+    press(&mut app, "esc");
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space + r");
+    assert!(app.book.sheets[0].notes.contains_key(&addr("B3")));
+    press(&mut app, "ctrl+z");
+    // File round trip: a note-only cell.
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(yaml.contains("    B2:\n      note: check this\n"), "{yaml}");
+    let back = file::from_yaml(&yaml).unwrap();
+    assert_eq!(back.sheets[0].notes, app.book.sheets[0].notes);
+    assert_eq!(back.raw(0, addr("B2")), "");
+    // Delete, undo, delete through an empty prompt.
+    app.cursor = addr("B2");
+    press(&mut app, "ctrl+space k d");
+    assert!(app.book.sheets[0].notes.is_empty());
+    press(&mut app, "ctrl+z");
+    assert!(!app.book.sheets[0].notes.is_empty());
+    press(&mut app, "ctrl+space k e");
+    app.prompt.start("");
+    press(&mut app, "enter");
+    assert!(app.book.sheets[0].notes.is_empty());
+  }
+
+  #[test]
+  fn data_validation() {
+    use crate::validation::{Validation, ValidationKind};
+    let mut app = app();
+    fill(&mut app, "E", &["red", "green", "blue"]);
+    // A list from a range on B2:B9, through the dialog.
+    app.anchor = Some(addr("B2"));
+    app.cursor = addr("B9");
+    press(&mut app, "ctrl+space d v");
+    assert_eq!(app.mode, Mode::Validation);
+    press(&mut app, "down");
+    chars(&mut app, "=$E$1:$E$3");
+    press(&mut app, "enter");
+    assert_eq!(app.book.sheets[0].validation.len(), 1);
+    // Typing a value not in the list is refused; editing goes on.
+    app.anchor = None;
+    app.cursor = addr("B3");
+    type_str(&mut app, "pink");
+    assert_eq!(app.mode, Mode::Edit, "refused");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Not allowed here: one of")
+    );
+    assert_eq!(app.book.raw(0, addr("B3")), "", "taken back");
+    press(&mut app, "esc");
+    type_str(&mut app, "GREEN");
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(app.cursor, addr("B4"));
+    // The picker.
+    app.cursor = addr("B3");
+    press(&mut app, "ctrl+space d l");
+    assert_eq!(
+      app.mode,
+      Mode::Pick { item: 1 },
+      "starts at the current value"
+    );
+    press(&mut app, "down enter");
+    assert_eq!(app.book.raw(0, addr("B3")), "blue");
+    // Whole numbers 1..10 as a warning rule: kept with a message.
+    app.book.sheets[0].validation.insert(
+      0,
+      Validation {
+        lo: addr("C1"),
+        hi: addr("C9"),
+        kind: ValidationKind::Whole,
+        values: ["1".into(), "10".into()],
+        stop: false,
+      },
+    );
+    app.cursor = addr("C1");
+    type_str(&mut app, "2.5");
+    assert_eq!(app.book.raw(0, addr("C1")), "2.5");
+    assert!(app.message.as_deref().unwrap().starts_with("Warning:"));
+    type_str(&mut app, "7");
+    assert!(app.message.is_none());
+    // A custom formula for the first cell: D must be greater than C of its row.
+    app.book.sheets[0].validation.insert(
+      0,
+      Validation {
+        lo: addr("D1"),
+        hi: addr("D9"),
+        kind: ValidationKind::Custom,
+        values: ["=D1>C1".into(), String::new()],
+        stop: true,
+      },
+    );
+    app.cursor = addr("D2");
+    type_str(&mut app, "3");
+    assert_eq!(app.mode, Mode::Edit, "3 > 7 is false");
+    press(&mut app, "esc");
+    type_str(&mut app, "9");
+    assert_eq!(app.book.raw(0, addr("D2")), "9");
+    // Invalid rules are refused in the dialog; type none removes; undo.
+    app.cursor = addr("C1");
+    press(&mut app, "ctrl+space d v down");
+    let d = app.validation_dialog.as_mut().unwrap();
+    d.values = ["9".into(), "1".into()];
+    press(&mut app, "enter");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("above the maximum")
+    );
+    app.validation_dialog.as_mut().unwrap().kind = None;
+    press(&mut app, "enter");
+    assert_eq!(app.book.sheets[0].validation.len(), 2);
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[0].validation.len(), 3);
+    // File round trip.
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(
+      yaml.contains("    type: whole\n    value: '1'\n    value2: '10'\n    error: warning\n"),
+      "{yaml}"
+    );
+    let back = file::from_yaml(&yaml).unwrap();
+    assert_eq!(back.sheets[0].validation, app.book.sheets[0].validation);
+    assert!(file::from_yaml(&yaml.replace("type: whole", "type: odd")).is_err());
+  }
+
+  #[test]
+  fn autofilter() {
+    let mut app = app();
+    fill(
+      &mut app,
+      "A",
+      &["Fruit", "apple", "pear", "apple", "fig", ""],
+    );
+    fill(&mut app, "B", &["Qty", "5", "12", "3", "20", "7"]);
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space a a");
+    let f = app.book.sheets[0].filter.clone().unwrap();
+    assert_eq!((f.lo, f.hi), (addr("A1"), addr("B6")));
+    // Filter column A: only "apple" (select all off, then apple on).
+    press(&mut app, "ctrl+space a f");
+    assert_eq!(app.mode, Mode::Filter);
+    let d = app.filter_dialog.as_ref().unwrap();
+    let values: Vec<&str> = d.items.iter().map(|i| i.0.as_str()).collect();
+    assert_eq!(values, ["apple", "fig", "pear", ""], "sorted, empty last");
+    press(&mut app, "space down space enter");
+    assert_eq!(app.message.as_deref(), Some("2 of 5 rows shown"));
+    let hidden: Vec<u32> = (0..7).filter(|r| app.book.row_hidden(0, *r)).collect();
+    assert_eq!(hidden, [2, 4, 5], "pear, fig and the empty one");
+    // Moving down skips the hidden rows.
+    app.cursor = addr("A2");
+    press(&mut app, "down");
+    assert_eq!(app.cursor, addr("A4"));
+    // A condition on column B as well: > 4.
+    app.cursor = addr("B1");
+    press(&mut app, "ctrl+space a f up");
+    chars(&mut app, ">4");
+    press(&mut app, "enter");
+    let hidden: Vec<u32> = (0..7).filter(|r| app.book.row_hidden(0, *r)).collect();
+    assert_eq!(hidden, [2, 3, 4, 5], "only apple with 5 is left");
+    // The header shows the markers.
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(
+      yaml.contains("  filter:\n    range: A1:B6\n    columns:\n      A:\n        values:\n        - apple\n      B:\n        condition: '>4'\n"),
+      "{yaml}"
+    );
+    let back = file::from_yaml(&yaml).unwrap();
+    assert_eq!(back.sheets[0].filter, app.book.sheets[0].filter);
+    // Clear filters, undo, filter off.
+    press(&mut app, "ctrl+space a x");
+    assert!((0..7).all(|r| !app.book.row_hidden(0, r)));
+    press(&mut app, "ctrl+z");
+    assert!(app.book.row_hidden(0, 2));
+    press(&mut app, "ctrl+space a a");
+    assert!(app.book.sheets[0].filter.is_none());
+    assert!(!app.book.row_hidden(0, 2));
+    // Not in a filter column / no filter: a message.
+    press(&mut app, "ctrl+space a f");
+    assert!(app.message.as_deref().unwrap().contains("No AutoFilter"));
+  }
+
+  #[test]
+  fn hide_rows_and_columns() {
+    let mut app = app();
+    fill(&mut app, "A", &["1", "2", "3", "4"]);
+    // Hide rows 2-3: moving down from row 1 lands on row 4 and back.
+    app.anchor = Some(addr("A2"));
+    app.cursor = addr("A3");
+    press(&mut app, "ctrl+space z r");
+    assert_eq!(app.cursor, addr("A4"), "off the hidden rows");
+    press(&mut app, "up");
+    assert_eq!(app.cursor, addr("A1"));
+    press(&mut app, "down");
+    assert_eq!(app.cursor, addr("A4"));
+    // Formulas still see hidden cells.
+    app.book.set_cell(0, addr("B1"), "=SUM(A1:A4)");
+    assert_eq!(app.book.value(0, addr("B1")).display(), "10");
+    // Hide column B: moving right from A lands on C.
+    app.cursor = addr("B1");
+    press(&mut app, "ctrl+space z c");
+    assert_eq!(app.cursor, addr("C1"));
+    press(&mut app, "left");
+    assert_eq!(app.cursor, addr("A1"));
+    // Rows inserted above move the hidden rows.
+    press(&mut app, "ctrl+space + r");
+    assert_eq!(
+      app.book.sheets[0]
+        .hidden_rows
+        .iter()
+        .copied()
+        .collect::<Vec<_>>(),
+      [2, 3]
+    );
+    press(&mut app, "ctrl+z");
+    // Unhide what the selection covers; then everything; undo.
+    app.anchor = Some(addr("A1"));
+    app.cursor = addr("A4");
+    press(&mut app, "ctrl+space z u");
+    assert!(app.book.sheets[0].hidden_rows.is_empty());
+    assert!(
+      app.book.sheets[0].hidden_cols.contains(&1),
+      "B not in A1:A4"
+    );
+    press(&mut app, "ctrl+space z a");
+    assert!(app.book.sheets[0].hidden_cols.is_empty());
+    press(&mut app, "ctrl+z ctrl+z");
+    assert_eq!(app.book.sheets[0].hidden_rows.len(), 2);
+    // A round trip through the file.
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(
+      yaml.contains("  hidden_rows:\n  - 2\n  - 3\n  hidden_columns:\n  - B\n"),
+      "{yaml}"
+    );
+    let back = file::from_yaml(&yaml).unwrap();
+    assert_eq!(back.sheets[0].hidden_rows, app.book.sheets[0].hidden_rows);
+    assert_eq!(back.sheets[0].hidden_cols, app.book.sheets[0].hidden_cols);
+  }
+
+  #[test]
+  fn find_and_replace() {
+    let mut app = app();
+    fill(
+      &mut app,
+      "A",
+      &["Apple pie", "apple", "pear", "=UPPER(\"apple\")"],
+    );
+    press(&mut app, "shift+f11");
+    app.book.set_cell(1, addr("B2"), "apple");
+    press(&mut app, "ctrl+pageup");
+    // All at once on the sheet, case-insensitive, also inside formulas.
+    press(&mut app, "ctrl+space /");
+    assert_eq!(app.mode, Mode::Replace);
+    chars(&mut app, "apple");
+    press(&mut app, "down");
+    chars(&mut app, "plum");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(
+      column(&app, "A", 1..=4),
+      ["plum pie", "plum", "pear", "=UPPER(\"plum\")"]
+    );
+    assert_eq!(app.book.value(0, addr("A4")).display(), "PLUM");
+    assert_eq!(
+      app.book.raw(1, addr("B2")),
+      "apple",
+      "other sheet untouched"
+    );
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Replaced in 3 cell(s)")
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.raw(0, addr("A1")), "Apple pie", "one undo step");
+    // Whole cell + match case, all sheets.
+    let mut d = ReplaceDialog::new("apple".into(), None);
+    d.with = "X".into();
+    d.whole_cell = true;
+    d.match_case = true;
+    d.scope = ReplaceScope::Workbook;
+    app.replace_dialog = Some(d);
+    app.mode = Mode::Replace;
+    press(&mut app, "enter");
+    assert_eq!(app.book.raw(0, addr("A2")), "X");
+    assert_eq!(
+      app.book.raw(0, addr("A1")),
+      "Apple pie",
+      "not the whole cell"
+    );
+    assert_eq!(app.book.raw(1, addr("B2")), "X");
+    press(&mut app, "ctrl+z");
+    // One by one: find, replace and go on, then no more.
+    let mut d = ReplaceDialog::new("pie".into(), None);
+    d.with = "tart".into();
+    d.one_by_one = true;
+    app.cursor = addr("A1");
+    app.replace_dialog = Some(d);
+    app.mode = Mode::Replace;
+    press(&mut app, "enter");
+    assert_eq!(app.cursor, addr("A1"), "wraps around to the first match");
+    assert_eq!(
+      app.book.raw(0, addr("A1")),
+      "Apple pie",
+      "found, not yet replaced"
+    );
+    press(&mut app, "enter");
+    assert_eq!(app.book.raw(0, addr("A1")), "Apple tart");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("no (more) matches")
+    );
+    press(&mut app, "esc");
+    // Nothing found keeps the dialog open.
+    press(&mut app, "ctrl+space /");
+    app.replace_dialog.as_mut().unwrap().find = "zzz".into();
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Replace);
+    assert!(app.message.as_deref().unwrap().contains("not found"));
+  }
+
+  #[test]
+  fn named_ranges() {
+    let mut app = app();
+    fill(&mut app, "B", &["Sales", "10", "20", "30"]);
+    app.book.set_cell(0, addr("D1"), "=SUM(Sales)");
+    app.book.set_cell(0, addr("D2"), "=Sales*2");
+    assert_eq!(app.book.value(0, addr("D1")).display(), "#NAME?");
+    // Define a name for the selection through the dialog.
+    app.anchor = Some(addr("B2"));
+    app.cursor = addr("B4");
+    press(&mut app, "ctrl+space y n");
+    assert_eq!(app.name_dialog.as_ref().unwrap().refers, "Sheet1!$B$2:$B$4");
+    chars(&mut app, "Sales");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(app.book.value(0, addr("D1")).display(), "60");
+    assert_eq!(
+      app.book.value(0, addr("D2")).display(),
+      "#VALUE!",
+      "a range as one value"
+    );
+    // Dependencies: changing a cell in the range recalculates.
+    app.book.set_cell(0, addr("B3"), "25");
+    assert_eq!(app.book.value(0, addr("D1")).display(), "65");
+    // Invalid and duplicate names are refused.
+    press(&mut app, "ctrl+space y n");
+    chars(&mut app, "A1");
+    press(&mut app, "enter");
+    assert!(app.message.as_deref().unwrap().contains("not a valid name"));
+    for _ in 0..2 {
+      press(&mut app, "backspace");
+    }
+    chars(&mut app, "sales");
+    press(&mut app, "enter");
+    assert!(app.message.as_deref().unwrap().contains("already exists"));
+    press(&mut app, "esc");
+    // Rows inserted above move it; renaming the sheet renames it; go to selects it.
+    app.anchor = None;
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space + r");
+    assert_eq!(app.book.names[0].refers_to(), "Sheet1!$B$3:$B$5");
+    assert_eq!(app.book.value(0, addr("D2")).display(), "65");
+    rename_to(&mut app, "Data");
+    assert_eq!(app.book.names[0].refers_to(), "Data!$B$3:$B$5");
+    press(&mut app, "ctrl+g");
+    type_str(&mut app, "sales");
+    assert_eq!(app.selection(), (addr("B3"), addr("B5")));
+    // Undo restores the old range.
+    press(&mut app, "ctrl+z ctrl+z");
+    assert_eq!(app.book.names[0].refers_to(), "Sheet1!$B$2:$B$4");
+    // A formula on another sheet; deleting the data sheet makes it #REF!.
+    press(&mut app, "shift+f11");
+    app.book.set_cell(1, addr("A1"), "=SUM(Sales)");
+    assert_eq!(app.book.value(1, addr("A1")).display(), "65");
+    press(&mut app, "ctrl+pageup ctrl+space s d");
+    assert_eq!(app.book.value(0, addr("A1")).display(), "#REF!");
+    assert!(app.book.names[0].refers_to().starts_with("#REF!"));
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.value(1, addr("A1")).display(), "65");
+    // The name list: delete it.
+    press(&mut app, "ctrl+space y y");
+    assert_eq!(app.mode, Mode::Names { item: 0 });
+    press(&mut app, "delete esc");
+    assert!(app.book.names.is_empty());
+    assert_eq!(app.book.value(1, addr("A1")).display(), "#NAME?");
+  }
+
+  #[test]
   fn export_csv_asks_before_overwriting() {
     let dir = std::env::temp_dir().join(format!("calcrs-csv-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -4706,7 +6085,10 @@ mod tests {
     press(&mut app, "ctrl+g");
     chars(&mut app, "hello");
     press(&mut app, "enter");
-    assert_eq!(app.message.as_deref(), Some("Not a cell or range: hello"));
+    assert_eq!(
+      app.message.as_deref(),
+      Some("Not a cell, range or name: hello")
+    );
     assert_eq!(app.cursor, addr("B9"));
   }
 

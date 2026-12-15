@@ -21,6 +21,54 @@ each a column and ascending/descending. Later keys decide between rows that are 
 earlier ones; `none` switches a key off (`Delete` removes it). `Left`/`Right`/`Space` change,
 `Tab`/arrows move, `Enter` sorts.
 
+## AutoFilter
+
+An AutoFilter hides the rows of a table that do not match, like the usual filter buttons.
+
+| Key | Action |
+|---|---|
+| `<leader> a a` (Data › AutoFilter on/off) | switch it on for the selection, or the table around the cursor; again switches it off |
+| `<leader> a f` (Data › Filter column…) | filter the column the cursor is in |
+| `<leader> a x` (Data › Clear filters) | show all rows again (the filter stays on) |
+
+- The first row of the range is the header; its cells show `▾`, a filtered column `▼`.
+- The column dialog lists the column's values (numbers first, then text, empty cells as
+  `(empty)`), each with a check box: `Space` (or `Left`/`Right`) toggles, *(select all)*
+  toggles all. The *Condition* line on top takes a comparison like the `COUNTIF` criteria:
+  `>100`, `<=2026-06-30`, `<>done`, `app*`. A row is shown when its value is checked *and*
+  meets the condition; `Enter` applies, and the status line says how many rows are shown.
+- Several filtered columns all have to match. Filtered rows behave like hidden rows: the
+  cursor skips them, formulas still use them.
+- The filter is re-applied whenever values change. It moves with inserted/deleted rows and
+  columns, is undoable and stored in the file.
+
+## Data validation
+
+Rules for what may be entered into cells.
+
+`<leader> d v` (Data › Validation…) opens the rule of the cursor cell, or a new rule for the
+selection:
+
+| Allow | Values |
+|---|---|
+| list | `red, green, blue`, or `=$E$1:$E$9` / `=Colors` (a range or name) |
+| whole number | minimum and/or maximum |
+| decimal | minimum and/or maximum |
+| date | minimum and/or maximum date (`2026-01-01`) |
+| text length | minimum and/or maximum number of characters |
+| custom formula | a formula for the range's first cell that must be TRUE, e.g. `=B2>A2` (relative references move with the cell, like in conditional formatting) |
+| none | removes the rule |
+
+Bounds are numbers, dates or `=formulas`; an empty bound means no limit. *Invalid* chooses
+what happens to a wrong entry: *refuse* (the value is not taken and editing goes on, with a
+message saying what is allowed) or *warn* (the value is taken, the status line warns).
+
+- Checked when a cell is edited; empty cells are always allowed. Pasting and importing are
+  not checked.
+- On a cell with a rule the status line shows what is allowed. For a list, `<leader> d l`
+  (Data › Pick from list…) opens the values to choose from (`Up`/`Down`, `Enter`).
+- Rules move with inserted/deleted rows and columns, are undoable and stored in the file.
+
 ## Saving and opening
 
 | Key | Action |
@@ -32,10 +80,49 @@ earlier ones; `none` switches a key off (`Delete` removes it). `Left`/`Right`/`S
 | `Ctrl+Q` | quit |
 
 - File names: `~/` is understood, a name without extension gets `.sheet.yaml`.
+- **Office spreadsheet files**: `.xlsx`, `.xlsm`, `.xls` and `.ods` (LibreOffice) files open directly
+  (`calcrs report.xlsx`, `Ctrl+O`), see [office spreadsheet files](#office-spreadsheet-files).
 - With unsaved changes, quit, open and new warn first; pressing the same key again directly
   afterwards discards the changes.
 - Saving is safe: the file is written to a temporary file first and then renamed, so a
   crash never leaves a half-written file.
+
+## Office spreadsheet files
+
+Opening an `.xlsx`, `.xlsm`, `.xls` or `.ods` file converts it:
+
+- all sheets with their values and formulas (the usual `_xlfn.` prefixes are removed);
+  functions calcrs does not know give `#NAME?`;
+- cell formats: bold, italic, underline, strikethrough, text and fill color, alignment, and
+  the number format (decimals, thousands, percent, currency, scientific, date, time);
+- named ranges.
+
+Column widths, frozen panes, hidden rows, comments, charts, conditional formats, filters and
+validation are not read from office spreadsheet files.
+
+Saving to a name ending in `.xlsx` (`F12`, `report.xlsx`) writes an office spreadsheet workbook: sheets,
+contents, formulas (with their current results, so common spreadsheets show them right away), cell,
+range and sheet formats, column widths, frozen panes, hidden rows and columns, notes, the
+AutoFilter, data validation and named ranges. Charts and conditional formats are not
+written; the status line says when something was left out. A workbook opened from `.xlsx`
+saves back to the same file; one opened from `.xls`, `.xlsm` or `.ods` asks for a new name.
+Keep the `.sheet.yaml` file when you need everything.
+
+## Printing to PDF
+
+File › Print to PDF… (`<leader> e p`, command `print_pdf [file]`) prints the selection, or
+the whole used area of the sheet with its charts, to a PDF file:
+
+- A4 pages, portrait, or landscape when the columns are wider than a portrait page; columns
+  that still do not fit continue on further pages (down first, then across).
+- Each page has the sheet name on top and `Page 1 of 3` at the bottom; cells have light
+  gridlines.
+- Values look as on screen: number formats, bold, italic, underline, strikethrough, colors
+  (also from conditional formatting), alignment, text spilling into empty cells, `###` for
+  numbers that do not fit. Hidden and filtered rows and hidden columns are left out.
+- Charts are printed as images where they are anchored (in black on white).
+- The suggested name is `<workbook>-<sheet>.pdf`; an existing file needs a second `Enter`
+  (`print_pdf! file` overwrites directly).
 
 ## Import and export
 
@@ -136,3 +223,26 @@ sheets:
 - Dates are always stored as ISO dates and numbers with `.`, so files are the same on every
   machine regardless of the configured formats.
 - Charts are stored per sheet under `charts:` (see [Charts](charts.md#in-the-file)).
+- Further optional parts:
+
+```yaml
+names:                                  # named ranges of the workbook
+  Costs: Budget!$B$2:$B$13
+sheets:
+  - name: Budget
+    hidden_rows: [4, 5]                 # row numbers
+    hidden_columns: [D]
+    filter:                             # AutoFilter: range, then filters by column
+      range: A1:C20
+      columns:
+        A: { values: [Food, Rent] }     # shown values ('' = empty cells)
+        C: { condition: '>100' }
+    validation:
+      - { range: B2:B20, type: list, value: 'red, green, blue' }
+      - { range: C2:C20, type: whole, value: '1', value2: '10', error: warning }
+    cells:
+      A2: { value: Rent, note: Paid on the 1st }
+```
+
+  Validation types: `list`, `whole`, `decimal`, `date`, `text_length`, `custom`; `error` is
+  `stop` (default) or `warning`.

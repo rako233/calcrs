@@ -44,11 +44,39 @@ static FUNCTIONS: &[Def] = &[
   def("MOD",     2, Some(2), modulo),
   def("SQRT",    1, Some(1), sqrt),
   def("POWER",   2, Some(2), power),
+  def("PRODUCT", 1, N,       product),
+  def("SUMPRODUCT", 1, N,    sumproduct),
+  def("ROUNDUP",   1, Some(2), roundup),
+  def("ROUNDDOWN", 1, Some(2), rounddown),
+  def("CEILING", 1, Some(2), ceiling),
+  def("FLOOR",   1, Some(2), floor),
+  def("SIGN",    1, Some(1), sign),
+  def("PI",      0, Some(0), pi),
+  def("EXP",     1, Some(1), exp),
+  def("LN",      1, Some(1), ln),
+  def("LOG",     1, Some(2), log),
+  def("LOG10",   1, Some(1), log10),
+  // Statistics
+  def("MEDIAN",   1, N,       median),
+  def("STDEV",    1, N,       stdev),
+  def("STDEV.S",  1, N,       stdev),
+  def("STDEVP",   1, N,       stdevp),
+  def("STDEV.P",  1, N,       stdevp),
+  def("VAR",      1, N,       var),
+  def("VAR.S",    1, N,       var),
+  def("VARP",     1, N,       varp),
+  def("VAR.P",    1, N,       varp),
+  def("LARGE",    2, Some(2), large),
+  def("SMALL",    2, Some(2), small),
+  def("RANK",     2, Some(3), rank),
   // Logic
   def("IF",      2, Some(3), if_),
   def("AND",     1, N,       and),
   def("OR",      1, N,       or),
   def("NOT",     1, Some(1), not),
+  def("IFS",     2, N,       ifs),
+  def("SWITCH",  3, N,       switch),
+  def("IFNA",    2, Some(2), ifna),
   // Text
   def("CONCAT",  1, N,       concat),
   def("LEN",     1, Some(1), len),
@@ -58,11 +86,26 @@ static FUNCTIONS: &[Def] = &[
   def("LEFT",    1, Some(2), left),
   def("RIGHT",   1, Some(2), right),
   def("MID",     3, Some(3), mid),
+  def("TEXT",       2, Some(2), text_fn),
+  def("SUBSTITUTE", 3, Some(4), substitute),
+  def("REPLACE",    4, Some(4), replace),
+  def("FIND",       2, Some(3), find_fn),
+  def("SEARCH",     2, Some(3), search),
+  def("REPT",       2, Some(2), rept),
+  def("PROPER",     1, Some(1), proper),
+  def("VALUE",      1, Some(1), value_fn),
+  def("TEXTJOIN",   3, N,       textjoin),
+  def("EXACT",      2, Some(2), exact),
   // Conditional aggregates
   def("SUMIF",     2, Some(3), sumif),
   def("COUNTIF",   2, Some(2), countif),
   def("AVERAGEIF", 2, Some(3), averageif),
   def("COUNTA",    1, N,       counta),
+  def("SUMIFS",     3, N,       sumifs),
+  def("COUNTIFS",   2, N,       countifs),
+  def("AVERAGEIFS", 3, N,       averageifs),
+  def("MAXIFS",     3, N,       maxifs),
+  def("MINIFS",     3, N,       minifs),
   // Lookup
   def("VLOOKUP", 3, Some(4), vlookup),
   def("HLOOKUP", 3, Some(4), hlookup),
@@ -91,6 +134,17 @@ static FUNCTIONS: &[Def] = &[
   def("HOUR",    1, Some(1), hour),
   def("MINUTE",  1, Some(1), minute),
   def("SECOND",  1, Some(1), second),
+  def("EDATE",   2, Some(2), edate),
+  def("EOMONTH", 2, Some(2), eomonth),
+  def("DAYS",    2, Some(2), days),
+  def("DATEDIF", 3, Some(3), datedif),
+  def("NETWORKDAYS", 2, Some(3), networkdays),
+  def("WORKDAY", 2, Some(3), workday),
+  // Finance (the usual sign convention: money paid out is negative)
+  def("PMT",     3, Some(5), pmt),
+  def("FV",      3, Some(5), fv),
+  def("PV",      3, Some(5), pv),
+  def("NPV",     2, N,       npv),
 ];
 
 /// Argument lists shown while typing a formula (`[x]` optional, `...` repeats).
@@ -107,10 +161,37 @@ static SIGNATURES: &[(&str, &str)] = &[
   ("MOD", "number, divisor"),
   ("SQRT", "number"),
   ("POWER", "number, power"),
+  ("PRODUCT", "number1, [number2], ..."),
+  ("SUMPRODUCT", "array1, [array2], ..."),
+  ("ROUNDUP", "number, [digits]"),
+  ("ROUNDDOWN", "number, [digits]"),
+  ("CEILING", "number, [significance]"),
+  ("FLOOR", "number, [significance]"),
+  ("SIGN", "number"),
+  ("PI", ""),
+  ("EXP", "number"),
+  ("LN", "number"),
+  ("LOG", "number, [base]"),
+  ("LOG10", "number"),
+  ("MEDIAN", "number1, [number2], ..."),
+  ("STDEV", "number1, [number2], ..."),
+  ("STDEV.S", "number1, [number2], ..."),
+  ("STDEVP", "number1, [number2], ..."),
+  ("STDEV.P", "number1, [number2], ..."),
+  ("VAR", "number1, [number2], ..."),
+  ("VAR.S", "number1, [number2], ..."),
+  ("VARP", "number1, [number2], ..."),
+  ("VAR.P", "number1, [number2], ..."),
+  ("LARGE", "range, k"),
+  ("SMALL", "range, k"),
+  ("RANK", "number, range, [ascending]"),
   ("IF", "condition, if_true, [if_false]"),
   ("AND", "logical1, [logical2], ..."),
   ("OR", "logical1, [logical2], ..."),
   ("NOT", "logical"),
+  ("IFS", "condition1, value1, [condition2, value2], ..."),
+  ("SWITCH", "expression, value1, result1, ..., [default]"),
+  ("IFNA", "value, value_if_na"),
   ("CONCAT", "text1, [text2], ..."),
   ("LEN", "text"),
   ("UPPER", "text"),
@@ -119,10 +200,25 @@ static SIGNATURES: &[(&str, &str)] = &[
   ("LEFT", "text, [count]"),
   ("RIGHT", "text, [count]"),
   ("MID", "text, start, count"),
+  ("TEXT", "value, format"),
+  ("SUBSTITUTE", "text, old, new, [instance]"),
+  ("REPLACE", "text, start, count, new"),
+  ("FIND", "find, within, [start]"),
+  ("SEARCH", "find, within, [start]"),
+  ("REPT", "text, times"),
+  ("PROPER", "text"),
+  ("VALUE", "text"),
+  ("TEXTJOIN", "delimiter, ignore_empty, text1, ..."),
+  ("EXACT", "text1, text2"),
   ("SUMIF", "range, criteria, [sum_range]"),
   ("COUNTIF", "range, criteria"),
   ("AVERAGEIF", "range, criteria, [average_range]"),
   ("COUNTA", "value1, [value2], ..."),
+  ("SUMIFS", "sum_range, criteria_range1, criteria1, ..."),
+  ("COUNTIFS", "criteria_range1, criteria1, ..."),
+  ("AVERAGEIFS", "average_range, criteria_range1, criteria1, ..."),
+  ("MAXIFS", "max_range, criteria_range1, criteria1, ..."),
+  ("MINIFS", "min_range, criteria_range1, criteria1, ..."),
   ("VLOOKUP", "value, table, column, [approximate]"),
   ("HLOOKUP", "value, table, row, [approximate]"),
   ("XLOOKUP", "value, lookup_range, return_range, [if_not_found]"),
@@ -148,6 +244,16 @@ static SIGNATURES: &[(&str, &str)] = &[
   ("HOUR", "time"),
   ("MINUTE", "time"),
   ("SECOND", "time"),
+  ("EDATE", "start, months"),
+  ("EOMONTH", "start, months"),
+  ("DAYS", "end, start"),
+  ("DATEDIF", "start, end, unit"),
+  ("NETWORKDAYS", "start, end, [holidays]"),
+  ("WORKDAY", "start, days, [holidays]"),
+  ("PMT", "rate, periods, present_value, [future_value], [type]"),
+  ("FV", "rate, periods, payment, [present_value], [type]"),
+  ("PV", "rate, periods, payment, [future_value], [type]"),
+  ("NPV", "rate, value1, [value2], ..."),
 ];
 
 /// Names of all functions, in table order.
@@ -489,6 +595,12 @@ impl Criterion {
       Ordering2::Ge => ord().is_some_and(|o| o.is_ge()),
     }
   }
+}
+
+/// Whether a value meets a criterion written like the `*IF` functions' (`>10`, `<>x`,
+/// `a*`, `5`); used by the AutoFilter.
+pub fn criterion_matches(criterion: &str, v: &Value) -> bool {
+  Criterion::new(Value::Text(criterion.to_string())).matches(v)
 }
 
 /// Case-insensitive match with `*` (any text), `?` (one character), `~` (escape).
@@ -911,6 +1023,886 @@ fn isnumber(ctx: &Ctx, args: &[Expr]) -> R {
 
 fn istext(ctx: &Ctx, args: &[Expr]) -> R {
   Ok(Value::Bool(matches!(ctx.eval(&args[0]), Value::Text(_))))
+}
+
+// ---- added functions: math
+
+fn product(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(numbers(ctx, args)?.iter().product()))
+}
+
+/// SUMPRODUCT(a, b, ...): ranges of the same shape multiplied element-wise and summed;
+/// non-numbers count as 0.
+fn sumproduct(ctx: &Ctx, args: &[Expr]) -> R {
+  let grids = args
+    .iter()
+    .map(|a| ctx.grid(a))
+    .collect::<Result<Vec<_>, _>>()?;
+  let (rows, cols) = (grids[0].rows, grids[0].cols);
+  if grids.iter().any(|g| g.rows != rows || g.cols != cols) {
+    return Err(ErrorKind::Value);
+  }
+  let mut total = 0.0;
+  for i in 0..rows * cols {
+    let mut p = 1.0;
+    for g in &grids {
+      match &g.values[i] {
+        Value::Number(n) => p *= n,
+        Value::Error(e) => return Err(*e),
+        _ => p = 0.0,
+      }
+    }
+    total += p;
+  }
+  Ok(Value::number(total))
+}
+
+fn digits_arg(ctx: &Ctx, args: &[Expr]) -> Result<i32, ErrorKind> {
+  Ok(match args.get(1) {
+    Some(e) => num(ctx, e)?.trunc() as i32,
+    None => 0,
+  })
+}
+
+/// Round away from zero (`up`) or towards zero at `digits` decimals (negative: left of the
+/// point), on 15 significant digits like ROUND.
+fn round_dir(x: f64, digits: i32, up: bool) -> f64 {
+  let f = 10f64.powi(digits);
+  // Remove binary noise first (2.675 * 100 = 267.49999...).
+  let scaled: f64 = format!("{:.9}", x * f).parse().unwrap_or(x * f);
+  let r = if up {
+    scaled.abs().ceil()
+  } else {
+    scaled.abs().floor()
+  };
+  r.copysign(x) / f
+}
+
+fn roundup(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(round_dir(
+    num(ctx, &args[0])?,
+    digits_arg(ctx, args)?,
+    true,
+  )))
+}
+
+fn rounddown(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(round_dir(
+    num(ctx, &args[0])?,
+    digits_arg(ctx, args)?,
+    false,
+  )))
+}
+
+/// CEILING / FLOOR to a multiple of `significance` (default 1); like common spreadsheets, a positive
+/// number with a negative significance is `#NUM!`.
+fn to_multiple(ctx: &Ctx, args: &[Expr], up: bool) -> R {
+  let x = num(ctx, &args[0])?;
+  let s = match args.get(1) {
+    Some(e) => num(ctx, e)?,
+    None => 1.0,
+  };
+  if s == 0.0 {
+    return Ok(Value::Number(0.0));
+  }
+  if x > 0.0 && s < 0.0 {
+    return Err(ErrorKind::Num);
+  }
+  let q = x / s;
+  let q: f64 = format!("{q:.9}").parse().unwrap_or(q);
+  Ok(Value::number(if up { q.ceil() } else { q.floor() } * s))
+}
+
+fn ceiling(ctx: &Ctx, args: &[Expr]) -> R {
+  to_multiple(ctx, args, true)
+}
+
+fn floor(ctx: &Ctx, args: &[Expr]) -> R {
+  to_multiple(ctx, args, false)
+}
+
+fn sign(ctx: &Ctx, args: &[Expr]) -> R {
+  let x = num(ctx, &args[0])?;
+  Ok(Value::Number(if x > 0.0 {
+    1.0
+  } else if x < 0.0 {
+    -1.0
+  } else {
+    0.0
+  }))
+}
+
+fn pi(_: &Ctx, _: &[Expr]) -> R {
+  Ok(Value::Number(std::f64::consts::PI))
+}
+
+fn exp(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(num(ctx, &args[0])?.exp()))
+}
+
+fn positive(x: f64) -> Result<f64, ErrorKind> {
+  if x > 0.0 { Ok(x) } else { Err(ErrorKind::Num) }
+}
+
+fn ln(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(positive(num(ctx, &args[0])?)?.ln()))
+}
+
+fn log(ctx: &Ctx, args: &[Expr]) -> R {
+  let x = positive(num(ctx, &args[0])?)?;
+  let base = match args.get(1) {
+    Some(e) => positive(num(ctx, e)?)?,
+    None => 10.0,
+  };
+  if base == 1.0 {
+    return Err(ErrorKind::Div0);
+  }
+  Ok(Value::number(x.ln() / base.ln()))
+}
+
+fn log10(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(positive(num(ctx, &args[0])?)?.log10()))
+}
+
+// ---- added functions: statistics
+
+fn sorted_numbers(ctx: &Ctx, args: &[Expr]) -> Result<Vec<f64>, ErrorKind> {
+  let mut v = numbers(ctx, args)?;
+  v.sort_by(f64::total_cmp);
+  Ok(v)
+}
+
+fn median(ctx: &Ctx, args: &[Expr]) -> R {
+  let v = sorted_numbers(ctx, args)?;
+  if v.is_empty() {
+    return Err(ErrorKind::Num);
+  }
+  let m = v.len() / 2;
+  Ok(Value::number(if v.len() % 2 == 1 {
+    v[m]
+  } else {
+    (v[m - 1] + v[m]) / 2.0
+  }))
+}
+
+/// Variance of the numbers: of a sample (n - 1) or of the population (n).
+fn variance(ctx: &Ctx, args: &[Expr], sample: bool) -> Result<f64, ErrorKind> {
+  let v = numbers(ctx, args)?;
+  let n = v.len() as f64;
+  let d = if sample { n - 1.0 } else { n };
+  if d <= 0.0 {
+    return Err(ErrorKind::Div0);
+  }
+  let mean = v.iter().sum::<f64>() / n;
+  Ok(v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / d)
+}
+
+fn stdev(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(variance(ctx, args, true)?.sqrt()))
+}
+
+fn stdevp(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(variance(ctx, args, false)?.sqrt()))
+}
+
+fn var(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(variance(ctx, args, true)?))
+}
+
+fn varp(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(variance(ctx, args, false)?))
+}
+
+/// The k-th largest (smallest) number, k from 1.
+fn kth(ctx: &Ctx, args: &[Expr], largest: bool) -> R {
+  let mut v = sorted_numbers(ctx, &args[..1])?;
+  if largest {
+    v.reverse();
+  }
+  let k = num(ctx, &args[1])?.ceil();
+  if k < 1.0 || k as usize > v.len() {
+    return Err(ErrorKind::Num);
+  }
+  Ok(Value::number(v[k as usize - 1]))
+}
+
+fn large(ctx: &Ctx, args: &[Expr]) -> R {
+  kth(ctx, args, true)
+}
+
+fn small(ctx: &Ctx, args: &[Expr]) -> R {
+  kth(ctx, args, false)
+}
+
+/// RANK(number, range, [ascending]): 1 for the largest (smallest when ascending), ties share
+/// a rank; `#N/A` when the number is not in the range.
+fn rank(ctx: &Ctx, args: &[Expr]) -> R {
+  let x = num(ctx, &args[0])?;
+  let v = numbers(ctx, &args[1..2])?;
+  let asc = bool_arg(ctx, args, 2, false)?;
+  if !v.contains(&x) {
+    return Err(ErrorKind::NA);
+  }
+  let better = v
+    .iter()
+    .filter(|y| if asc { **y < x } else { **y > x })
+    .count();
+  Ok(Value::Number((better + 1) as f64))
+}
+
+// ---- added functions: conditional aggregates with several criteria
+
+/// Pairs (range, criterion) from `args[from..]`; every range must have the shape of `shape`.
+/// Returns, per position, whether all criteria hold.
+fn all_criteria(
+  ctx: &Ctx,
+  args: &[Expr],
+  from: usize,
+  shape: (usize, usize),
+) -> Result<Vec<bool>, ErrorKind> {
+  let pairs = &args[from..];
+  if pairs.is_empty() || !pairs.len().is_multiple_of(2) {
+    return Err(ErrorKind::Value);
+  }
+  let mut ok = vec![true; shape.0 * shape.1];
+  for pair in pairs.chunks(2) {
+    let g = ctx.grid(&pair[0])?;
+    if (g.rows, g.cols) != shape {
+      return Err(ErrorKind::Value);
+    }
+    let crit = Criterion::new(ctx.eval(&pair[1]));
+    if let Value::Error(e) = crit.target {
+      return Err(e);
+    }
+    for (i, v) in g.values.iter().enumerate() {
+      ok[i] &= crit.matches(v);
+    }
+  }
+  Ok(ok)
+}
+
+/// Numbers of the first range at the positions where all criteria hold.
+fn numbers_if(ctx: &Ctx, args: &[Expr]) -> Result<Vec<f64>, ErrorKind> {
+  let target = ctx.grid(&args[0])?;
+  let ok = all_criteria(ctx, args, 1, (target.rows, target.cols))?;
+  let picked: Vec<Value> = target
+    .values
+    .into_iter()
+    .zip(ok)
+    .filter_map(|(v, ok)| ok.then_some(v))
+    .collect();
+  matched_numbers(picked)
+}
+
+fn sumifs(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(numbers_if(ctx, args)?.iter().sum()))
+}
+
+fn countifs(ctx: &Ctx, args: &[Expr]) -> R {
+  let first = ctx.grid(&args[0])?;
+  let ok = all_criteria(ctx, args, 0, (first.rows, first.cols))?;
+  Ok(Value::Number(ok.iter().filter(|b| **b).count() as f64))
+}
+
+fn averageifs(ctx: &Ctx, args: &[Expr]) -> R {
+  let v = numbers_if(ctx, args)?;
+  if v.is_empty() {
+    return Err(ErrorKind::Div0);
+  }
+  Ok(Value::number(v.iter().sum::<f64>() / v.len() as f64))
+}
+
+fn maxifs(ctx: &Ctx, args: &[Expr]) -> R {
+  let v = numbers_if(ctx, args)?;
+  Ok(Value::number(if v.is_empty() {
+    0.0
+  } else {
+    v.into_iter().fold(f64::NEG_INFINITY, f64::max)
+  }))
+}
+
+fn minifs(ctx: &Ctx, args: &[Expr]) -> R {
+  let v = numbers_if(ctx, args)?;
+  Ok(Value::number(if v.is_empty() {
+    0.0
+  } else {
+    v.into_iter().fold(f64::INFINITY, f64::min)
+  }))
+}
+
+// ---- added functions: logic
+
+/// IFS(cond1, value1, ...): the value of the first true condition; `#N/A` if none is.
+fn ifs(ctx: &Ctx, args: &[Expr]) -> R {
+  if !args.len().is_multiple_of(2) {
+    return Err(ErrorKind::Value);
+  }
+  for pair in args.chunks(2) {
+    if ctx.eval(&pair[0]).as_bool()? {
+      return Ok(ctx.eval(&pair[1]));
+    }
+  }
+  Err(ErrorKind::NA)
+}
+
+/// SWITCH(expr, value1, result1, ..., [default]): the result of the first equal value.
+fn switch(ctx: &Ctx, args: &[Expr]) -> R {
+  let x = ctx.eval(&args[0]);
+  if let Value::Error(e) = x {
+    return Err(e);
+  }
+  let rest = &args[1..];
+  for pair in rest.chunks(2) {
+    match pair {
+      [v, r] => {
+        if compare(&x, &ctx.eval(v)).is_ok_and(|o| o.is_eq()) {
+          return Ok(ctx.eval(r));
+        }
+      }
+      [default] => return Ok(ctx.eval(default)),
+      _ => {}
+    }
+  }
+  Err(ErrorKind::NA)
+}
+
+fn ifna(ctx: &Ctx, args: &[Expr]) -> R {
+  match ctx.eval(&args[0]) {
+    Value::Error(ErrorKind::NA) => Ok(ctx.eval(&args[1])),
+    v => Ok(v),
+  }
+}
+
+// ---- added functions: text
+
+/// TEXT(value, format) with format codes: numbers `0`, `#`, `,` (grouping), `.`,
+/// `%`, literal text in quotes; dates and times `yyyy`, `yy`, `mmmm`, `mmm`, `mm`, `m`,
+/// `dddd`, `ddd`, `dd`, `d`, `hh`, `h`, `mm` (minutes after h or before s), `ss`, `AM/PM`.
+fn text_fn(ctx: &Ctx, args: &[Expr]) -> R {
+  let v = ctx.eval(&args[0]);
+  let fmt = text(ctx, &args[1])?;
+  let Ok(n) = v.as_number() else {
+    // Text stays text.
+    return Ok(Value::Text(v.as_text()?));
+  };
+  // Literal text in quotes does not count when telling date codes from number codes.
+  let codes: String = fmt.split('"').step_by(2).collect::<String>().to_lowercase();
+  let is_date = codes.chars().any(|c| matches!(c, 'y' | 'd' | 'h' | 's'))
+    || (codes.contains('m') && !codes.contains('0') && !codes.contains('#'));
+  Ok(Value::Text(if is_date {
+    date_text(n, &fmt).ok_or(ErrorKind::Value)?
+  } else {
+    number_text(n, &fmt)
+  }))
+}
+
+/// A number in a number format code (first section only).
+fn number_text(n: f64, fmt: &str) -> String {
+  let fmt = fmt.split(';').next().unwrap_or("");
+  let percent = fmt.contains('%');
+  let x = if percent { n * 100.0 } else { n };
+  // The digit pattern: from the first 0/#/. to the last.
+  let is_digit = |c: char| matches!(c, '0' | '#' | ',' | '.');
+  let (Some(start), Some(end)) = (fmt.find(is_digit), fmt.rfind(is_digit)) else {
+    return fmt.replace('"', "");
+  };
+  let pat = &fmt[start..=end];
+  let (int_pat, dec_pat) = pat.split_once('.').unwrap_or((pat, ""));
+  let decimals = dec_pat.chars().filter(|c| matches!(c, '0' | '#')).count();
+  let min_int = int_pat.chars().filter(|c| *c == '0').count();
+  let grouping = int_pat.contains(',');
+  let s = crate::format::fixed(x.abs(), decimals);
+  let (int_part, dec_part) = s.split_once('.').unwrap_or((&s, ""));
+  let mut int_part = int_part.trim_start_matches('0').to_string();
+  while int_part.len() < min_int {
+    int_part.insert(0, '0');
+  }
+  if grouping {
+    let digits: Vec<char> = int_part.chars().collect();
+    let mut g = String::new();
+    for (i, c) in digits.iter().enumerate() {
+      if i > 0 && (digits.len() - i).is_multiple_of(3) {
+        g.push(',');
+      }
+      g.push(*c);
+    }
+    int_part = g;
+  }
+  // Optional decimals (#) drop trailing zeros.
+  let required = dec_pat.chars().filter(|c| *c == '0').count();
+  let mut dec = dec_part.to_string();
+  while dec.len() > required && dec.ends_with('0') {
+    dec.pop();
+  }
+  let mut out = int_part;
+  if !dec.is_empty() {
+    out.push('.');
+    out.push_str(&dec);
+  }
+  if n < 0.0 && out.chars().any(|c| c.is_ascii_digit() && c != '0') {
+    out.insert(0, '-');
+  }
+  let lit = |t: &str| t.replace('"', "");
+  format!("{}{out}{}", lit(&fmt[..start]), lit(&fmt[end + 1..]))
+}
+
+/// A serial number in a date/time format code.
+fn date_text(n: f64, fmt: &str) -> Option<String> {
+  const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+  ];
+  const DAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+  ];
+  let p = date::parts(n)?;
+  let (y, mo, d) = p.ymd;
+  let (h, mi, s) = p.hms;
+  let wd = date::weekday_from_monday(n)? as usize;
+  let ampm = fmt.to_lowercase().contains("am/pm");
+  let chars: Vec<char> = fmt.chars().collect();
+  let mut out = String::new();
+  let mut i = 0;
+  let mut last_was_hour = false;
+  while i < chars.len() {
+    let c = chars[i];
+    let lc = c.to_ascii_lowercase();
+    let run = chars[i..]
+      .iter()
+      .take_while(|x| x.to_ascii_lowercase() == lc)
+      .count();
+    match lc {
+      '"' => {
+        let close = chars[i + 1..]
+          .iter()
+          .position(|x| *x == '"')
+          .map_or(chars.len(), |p| i + 1 + p);
+        out.extend(&chars[i + 1..close]);
+        i = close + 1;
+        continue;
+      }
+      'y' => out.push_str(&if run <= 2 {
+        format!("{:02}", y % 100)
+      } else {
+        format!("{y:04}")
+      }),
+      'd' => out.push_str(&match run {
+        1 => d.to_string(),
+        2 => format!("{d:02}"),
+        3 => DAYS[wd][..3].to_string(),
+        _ => DAYS[wd].to_string(),
+      }),
+      'h' => {
+        let hh = if ampm { (h + 11) % 12 + 1 } else { h };
+        out.push_str(&if run >= 2 {
+          format!("{hh:02}")
+        } else {
+          hh.to_string()
+        });
+        last_was_hour = true;
+        i += run;
+        continue;
+      }
+      'm' => {
+        // Minutes right after hours or right before seconds; months otherwise.
+        let next_s = chars[i + run..]
+          .iter()
+          .find(|x| x.is_ascii_alphabetic())
+          .is_some_and(|x| x.eq_ignore_ascii_case(&'s'));
+        if last_was_hour || next_s {
+          out.push_str(&if run >= 2 {
+            format!("{mi:02}")
+          } else {
+            mi.to_string()
+          });
+        } else {
+          let m = mo as usize - 1;
+          out.push_str(&match run {
+            1 => mo.to_string(),
+            2 => format!("{mo:02}"),
+            3 => MONTHS[m][..3].to_string(),
+            _ => MONTHS[m].to_string(),
+          });
+        }
+      }
+      's' => out.push_str(&if run >= 2 {
+        format!("{s:02}")
+      } else {
+        s.to_string()
+      }),
+      'a'
+        if fmt[fmt.char_indices().nth(i).map_or(0, |(b, _)| b)..]
+          .to_lowercase()
+          .starts_with("am/pm") =>
+      {
+        out.push_str(if h < 12 { "AM" } else { "PM" });
+        i += 5;
+        continue;
+      }
+      _ => {
+        out.push(c);
+        i += 1;
+        continue;
+      }
+    }
+    if lc.is_ascii_alphabetic() {
+      last_was_hour = false;
+    }
+    i += run;
+  }
+  Some(out)
+}
+
+/// SUBSTITUTE(text, old, new, [instance]): every occurrence, or only the n-th.
+fn substitute(ctx: &Ctx, args: &[Expr]) -> R {
+  let (t, old, new) = (
+    text(ctx, &args[0])?,
+    text(ctx, &args[1])?,
+    text(ctx, &args[2])?,
+  );
+  if old.is_empty() {
+    return Ok(Value::Text(t));
+  }
+  let Some(e) = args.get(3) else {
+    return Ok(Value::Text(t.replace(&old, &new)));
+  };
+  let n = num(ctx, e)?.trunc();
+  if n < 1.0 {
+    return Err(ErrorKind::Value);
+  }
+  match t.match_indices(&old).nth(n as usize - 1) {
+    Some((i, _)) => Ok(Value::Text(format!(
+      "{}{new}{}",
+      &t[..i],
+      &t[i + old.len()..]
+    ))),
+    None => Ok(Value::Text(t)),
+  }
+}
+
+/// REPLACE(text, start, count, new): characters `start..start+count` (from 1) replaced.
+fn replace(ctx: &Ctx, args: &[Expr]) -> R {
+  let t: Vec<char> = text(ctx, &args[0])?.chars().collect();
+  let start = num(ctx, &args[1])?.trunc();
+  let count = num(ctx, &args[2])?.trunc();
+  if start < 1.0 || count < 0.0 {
+    return Err(ErrorKind::Value);
+  }
+  let a = (start as usize - 1).min(t.len());
+  let b = (a + count as usize).min(t.len());
+  let mut out: String = t[..a].iter().collect();
+  out.push_str(&text(ctx, &args[3])?);
+  out.extend(&t[b..]);
+  Ok(Value::Text(out))
+}
+
+/// Position (from 1) of `find` in `within` from character `start`; FIND is case-sensitive,
+/// SEARCH not and allows wildcards. Not found: `#VALUE!`.
+fn locate(ctx: &Ctx, args: &[Expr], search: bool) -> R {
+  let needle = text(ctx, &args[0])?;
+  let hay: Vec<char> = text(ctx, &args[1])?.chars().collect();
+  let start = match args.get(2) {
+    Some(e) => num(ctx, e)?.trunc(),
+    None => 1.0,
+  };
+  if start < 1.0 || start as usize > hay.len() + 1 {
+    return Err(ErrorKind::Value);
+  }
+  let n = needle.chars().count();
+  for i in (start as usize - 1)..=hay.len() {
+    let found = if search {
+      // A wildcard pattern matched at position i (any length).
+      (i..=hay.len()).any(|j| wildcard(&needle, &hay[i..j].iter().collect::<String>()))
+    } else {
+      i + n <= hay.len() && hay[i..i + n].iter().collect::<String>() == needle
+    };
+    if found {
+      return Ok(Value::Number((i + 1) as f64));
+    }
+  }
+  Err(ErrorKind::Value)
+}
+
+fn find_fn(ctx: &Ctx, args: &[Expr]) -> R {
+  locate(ctx, args, false)
+}
+
+fn search(ctx: &Ctx, args: &[Expr]) -> R {
+  locate(ctx, args, true)
+}
+
+fn rept(ctx: &Ctx, args: &[Expr]) -> R {
+  let t = text(ctx, &args[0])?;
+  let n = num(ctx, &args[1])?.trunc();
+  if !(0.0..=32767.0).contains(&n) {
+    return Err(ErrorKind::Value);
+  }
+  Ok(Value::Text(t.repeat(n as usize)))
+}
+
+/// PROPER: the first letter of each word upper case, the others lower case.
+fn proper(ctx: &Ctx, args: &[Expr]) -> R {
+  map_text(ctx, args, |t| {
+    let mut out = String::new();
+    let mut start = true;
+    for c in t.chars() {
+      if c.is_alphabetic() {
+        if start {
+          out.extend(c.to_uppercase());
+        } else {
+          out.extend(c.to_lowercase());
+        }
+        start = false;
+      } else {
+        out.push(c);
+        start = true;
+      }
+    }
+    out
+  })
+}
+
+/// VALUE(text): a number from text (also dates, times, percentages like typed input).
+fn value_fn(ctx: &Ctx, args: &[Expr]) -> R {
+  match ctx.eval(&args[0]) {
+    Value::Number(n) => Ok(Value::Number(n)),
+    Value::Text(t) => match Value::from_literal(t.trim()) {
+      Value::Number(n) => Ok(Value::Number(n)),
+      _ => Err(ErrorKind::Value),
+    },
+    Value::Error(e) => Err(e),
+    _ => Err(ErrorKind::Value),
+  }
+}
+
+/// TEXTJOIN(delimiter, ignore_empty, text1, ...): ranges are joined cell by cell.
+fn textjoin(ctx: &Ctx, args: &[Expr]) -> R {
+  let delim = text(ctx, &args[0])?;
+  let ignore = ctx.eval(&args[1]).as_bool()?;
+  let mut parts = Vec::new();
+  for a in &args[2..] {
+    let vals = match ctx.eval_arg(a) {
+      Arg::Scalar(v) => vec![v],
+      Arg::Refs(vs) => vs,
+    };
+    for v in vals {
+      if let Value::Error(e) = v {
+        return Err(e);
+      }
+      let t = v.as_text()?;
+      if !(ignore && t.is_empty()) {
+        parts.push(t);
+      }
+    }
+  }
+  Ok(Value::Text(parts.join(&delim)))
+}
+
+fn exact(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::Bool(text(ctx, &args[0])? == text(ctx, &args[1])?))
+}
+
+// ---- added functions: dates
+
+/// The date `months` months after `start`, the day clamped to the month's length.
+fn add_months(start: f64, months: i64) -> Option<f64> {
+  let (y, m, d) = date::ymd(start)?;
+  let total = y as i64 * 12 + (m as i64 - 1) + months;
+  let (ny, nm) = (total.div_euclid(12), total.rem_euclid(12) + 1);
+  let last = date::ymd(date::from_ymd(ny, nm + 1, 0)?)?.2;
+  date::from_ymd(ny, nm, (d.min(last)) as i64)
+}
+
+fn edate(ctx: &Ctx, args: &[Expr]) -> R {
+  let start = num(ctx, &args[0])?.floor();
+  let months = num(ctx, &args[1])?.trunc() as i64;
+  add_months(start, months)
+    .map(Value::Number)
+    .ok_or(ErrorKind::Num)
+}
+
+fn eomonth(ctx: &Ctx, args: &[Expr]) -> R {
+  let start = num(ctx, &args[0])?.floor();
+  let months = num(ctx, &args[1])?.trunc() as i64;
+  let (y, m, _) = date::ymd(start).ok_or(ErrorKind::Num)?;
+  date::from_ymd(y as i64, m as i64 + months + 1, 0)
+    .map(Value::Number)
+    .ok_or(ErrorKind::Num)
+}
+
+fn days(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::Number(
+    num(ctx, &args[0])?.floor() - num(ctx, &args[1])?.floor(),
+  ))
+}
+
+/// DATEDIF(start, end, unit): whole years "Y", months "M", days "D", months ignoring years
+/// "YM", days ignoring years "YD", days ignoring months and years "MD".
+fn datedif(ctx: &Ctx, args: &[Expr]) -> R {
+  let (a, b) = (num(ctx, &args[0])?.floor(), num(ctx, &args[1])?.floor());
+  if a > b {
+    return Err(ErrorKind::Num);
+  }
+  let unit = text(ctx, &args[2])?.to_uppercase();
+  let (ya, ma, da) = date::ymd(a).ok_or(ErrorKind::Num)?;
+  let (yb, mb, db) = date::ymd(b).ok_or(ErrorKind::Num)?;
+  let mut months = (yb as i64 - ya as i64) * 12 + (mb as i64 - ma as i64);
+  if db < da {
+    months -= 1;
+  }
+  let v = match unit.as_str() {
+    "Y" => months / 12,
+    "M" => months,
+    "D" => (b - a) as i64,
+    "YM" => months % 12,
+    "MD" => {
+      let anchor = add_months(a, months).ok_or(ErrorKind::Num)?;
+      (b - anchor) as i64
+    }
+    "YD" => {
+      let anchor = add_months(a, months / 12 * 12).ok_or(ErrorKind::Num)?;
+      (b - anchor) as i64
+    }
+    _ => return Err(ErrorKind::Num),
+  };
+  Ok(Value::Number(v as f64))
+}
+
+fn holidays(ctx: &Ctx, args: &[Expr], i: usize) -> Result<Vec<f64>, ErrorKind> {
+  match args.get(i) {
+    Some(e) => Ok(
+      numbers(ctx, std::slice::from_ref(e))?
+        .into_iter()
+        .map(f64::floor)
+        .collect(),
+    ),
+    None => Ok(Vec::new()),
+  }
+}
+
+fn is_workday(d: f64, hol: &[f64]) -> bool {
+  date::weekday_from_monday(d).is_some_and(|w| w < 5) && !hol.contains(&d)
+}
+
+/// NETWORKDAYS(start, end, [holidays]): working days (Monday to Friday) from start to end,
+/// both included; negative when end is before start.
+fn networkdays(ctx: &Ctx, args: &[Expr]) -> R {
+  let (a, b) = (num(ctx, &args[0])?.floor(), num(ctx, &args[1])?.floor());
+  let hol = holidays(ctx, args, 2)?;
+  let (lo, hi, sign) = if a <= b { (a, b, 1.0) } else { (b, a, -1.0) };
+  if hi - lo > 1e6 {
+    return Err(ErrorKind::Num);
+  }
+  let mut n = 0.0;
+  let mut d = lo;
+  while d <= hi {
+    if is_workday(d, &hol) {
+      n += 1.0;
+    }
+    d += 1.0;
+  }
+  Ok(Value::Number(n * sign))
+}
+
+/// WORKDAY(start, days, [holidays]): the date `days` working days after (before) start.
+fn workday(ctx: &Ctx, args: &[Expr]) -> R {
+  let mut d = num(ctx, &args[0])?.floor();
+  let n = num(ctx, &args[1])?.trunc();
+  let hol = holidays(ctx, args, 2)?;
+  if n.abs() > 1e6 {
+    return Err(ErrorKind::Num);
+  }
+  let step = if n >= 0.0 { 1.0 } else { -1.0 };
+  let mut left = n.abs();
+  while left > 0.0 {
+    d += step;
+    if is_workday(d, &hol) {
+      left -= 1.0;
+    }
+  }
+  Ok(Value::Number(d))
+}
+
+// ---- added functions: finance
+
+/// Rate, periods, payment/present value, optional future value and type (0 = end, 1 = start).
+fn finance_args(ctx: &Ctx, args: &[Expr]) -> Result<(f64, f64, f64, f64, f64), ErrorKind> {
+  let opt = |i: usize| -> Result<f64, ErrorKind> {
+    match args.get(i) {
+      Some(e) => num(ctx, e),
+      None => Ok(0.0),
+    }
+  };
+  Ok((
+    num(ctx, &args[0])?,
+    num(ctx, &args[1])?,
+    num(ctx, &args[2])?,
+    opt(3)?,
+    if opt(4)? != 0.0 { 1.0 } else { 0.0 },
+  ))
+}
+
+/// PMT(rate, nper, pv, [fv], [type]): the payment per period (negative: paid out).
+fn pmt(ctx: &Ctx, args: &[Expr]) -> R {
+  let (r, n, pv, fv, t) = finance_args(ctx, args)?;
+  if n == 0.0 {
+    return Err(ErrorKind::Num);
+  }
+  if r == 0.0 {
+    return Ok(Value::number(-(pv + fv) / n));
+  }
+  let f = (1.0 + r).powf(n);
+  Ok(Value::number(
+    -(r * (pv * f + fv)) / ((1.0 + r * t) * (f - 1.0)),
+  ))
+}
+
+/// FV(rate, nper, pmt, [pv], [type]): the value after `nper` periods.
+fn fv(ctx: &Ctx, args: &[Expr]) -> R {
+  let (r, n, p, pv, t) = finance_args(ctx, args)?;
+  if r == 0.0 {
+    return Ok(Value::number(-(pv + p * n)));
+  }
+  let f = (1.0 + r).powf(n);
+  Ok(Value::number(-(pv * f + p * (1.0 + r * t) * (f - 1.0) / r)))
+}
+
+/// PV(rate, nper, pmt, [fv], [type]): the value now of the payments.
+fn pv(ctx: &Ctx, args: &[Expr]) -> R {
+  let (r, n, p, fv, t) = finance_args(ctx, args)?;
+  if r == 0.0 {
+    return Ok(Value::number(-(fv + p * n)));
+  }
+  let f = (1.0 + r).powf(n);
+  Ok(Value::number(-(fv + p * (1.0 + r * t) * (f - 1.0) / r) / f))
+}
+
+/// NPV(rate, value1, ...): values at the end of periods 1, 2, ... discounted.
+fn npv(ctx: &Ctx, args: &[Expr]) -> R {
+  let r = num(ctx, &args[0])?;
+  let v = numbers(ctx, &args[1..])?;
+  Ok(Value::number(
+    v.iter()
+      .enumerate()
+      .map(|(i, x)| x / (1.0 + r).powi(i as i32 + 1))
+      .sum(),
+  ))
 }
 
 #[cfg(test)]
