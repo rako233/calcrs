@@ -667,7 +667,7 @@ No vim-style text editing. There are distinct modes, shown in the status line:
 - **Edit**: ordinary line editing in the edit line (arrows, Home/End, Ctrl+Left/Right word jump,
   Backspace/Delete). `Enter` commits and moves down, `Tab` commits and moves right (in a
   formula it first completes a function name, see "Formula help"), `Esc` cancels.
-- **Menu**: entered via `Alt+<letter>` (`Alt+F` File, `Alt+E` Edit, `Alt+S` Sheet, `Alt+O`
+- **Menu** (also the context menu, see "Context menu"): entered via `Alt+<letter>` (`Alt+F` File, `Alt+E` Edit, `Alt+S` Sheet, `Alt+O`
   Format, `Alt+D` Data) or `F10` (File). Left/Right switch menus (wrapping), Up/Down move between
   items (skipping separators and disabled items), `Enter` runs the item, a letter runs the item
   with that underlined accelerator, `Esc`/`F10` close. See "Menu".
@@ -739,7 +739,7 @@ layer. Current actions:
   `autofilter`, `filter_column`, `clear_filters`, `validation`, `pick_from_list`,
   `edit_note`, `delete_note`, `border_outline`, `border_all`, `border_bottom`, `border_top`,
   `border_left`, `border_right`, `border_none`, `toggle_wrap`, `row_taller`, `row_shorter`,
-  `row_auto`, `new_pivot`, `edit_pivot`, `refresh_pivots`, `delete_pivot`,
+  `row_auto`, `new_pivot`, `edit_pivot`, `refresh_pivots`, `delete_pivot`, `context_menu`,
   `new_conditional_rule`, `new_chart`, `select_chart`, `edit_chart`, `delete_chart`,
   `copy_chart`, `paste_chart`, `duplicate_chart`, `export_chart`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
@@ -761,7 +761,7 @@ Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f1
 `ctrl+shift+pageup/pagedown` move sheet, arrows, `tab` /
 `backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell, `ctrl+g` go to, `ctrl+f` find, `f3` / `shift+f3` find next / previous,
 `ctrl+d` / `ctrl+r` fill down / right,
-`shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+c/x/v` copy/cut/paste, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus. Menu: arrows, `enter`
+`shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+c/x/v` copy/cut/paste, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus, `shift+f10` context menu. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
 format, `f` Format dialog, `r` range manager, `h h` / `h n` conditional formats / new rule, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
 rows / columns, `d a` / `d d` / `d s` sort ascending / descending / Sort dialog, `n d` / `n r` fill series
@@ -772,7 +772,8 @@ unhide / unhide all, `a a` / `a f` / `a x` AutoFilter / filter column / clear fi
 `d v` / `d l` validation / pick from list, `y n` / `y y` define name / names, `k e` / `k d`
 edit / delete note, `t o` / `t a` / `t b` / `t t` / `t l` / `t r` / `t n` border outline /
 all / bottom / top / left / right / none, `c w` / `c t` / `c s` / `c a` wrap / row taller /
-shorter / automatic, `j n` / `j e` / `j r` / `j d` new / edit / refresh / delete pivot table, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+shorter / automatic, `j n` / `j e` / `j r` / `j d` new / edit / refresh / delete pivot table,
+`.` context menu (also `shift+f10`), `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `p n` / `p s` / `p e` / `p d` new / select / edit /
 delete chart, `p c` / `p v` / `p u` / `p p` copy / paste / duplicate / export chart, `:`
@@ -918,7 +919,33 @@ text selection and middle-click paste need Shift (terminal behaviour).
   visible columns with screen x and width, visible rows with screen y) and sheet screen x
   (`Workbook::col_x`, `col_at_x`).
 - Navigate: a left click moves the cursor (clears the selection), dragging selects from the
-  pressed cell, the wheel moves the cursor 3 rows.
+  pressed cell, the wheel moves the cursor 3 rows. A right click opens the context menu
+  (see "Context menu"; also from chart mode, which it ends).
+
+### Context menu
+
+Decided 2026-12-15. A pop-up menu (`menu::CONTEXT`, same `Menu`/`MenuItem` model as the
+bar) for the selection or the clicked cell, mode `Mode::Context { item, x, y }` (status
+`MENU`, menu keymap).
+
+- Opening: right click in navigate or chart mode (inside the selection it stays, outside
+  the cursor moves to the clicked cell and the selection is cleared, like common spreadsheets), or the
+  action `context_menu` (`shift+f10`, `<leader> .`) at the cursor cell's screen position
+  (from `TableLayout`).
+- Items, each a navigate action: Cut, Copy, Paste, Paste format only | Bold, Italic,
+  Underline, Wrap text | Border outline, Borders all, Border bottom, No borders | Format…,
+  Clear formatting, Add conditional rule… | Insert rows, Insert columns, Delete rows,
+  Delete columns | Edit note…. Accelerators unique (checked with the bar menus); items
+  whose letters are taken have none.
+- Keys: `up`/`down` (skipping separators), `enter`, the accelerator letter, `esc`/`f10`,
+  `left`/`right` close. Mouse: a left click on an item runs it (on a separator nothing),
+  elsewhere closes; a right click closes and opens it again there. Other mouse events are
+  ignored while it is open.
+- Drawing: `ui::draw_menu_box` (shared with the bar's drop-downs; scroll offset per menu,
+  the context menu has key `usize::MAX`) one line below the clicked line, or above it when
+  it does not fit above the status line; moved left at the right edge. The UI stores the
+  box (`App.context_box`, `MenuBox`) for mouse hit tests. While the mouse is on, the
+  terminal's own right-click menu needs Shift.
 - Charts: pressing on a chart (topmost) selects it (chart mode, frame); dragging moves it,
   the anchor snaps to the cell under its left edge (`col_at_x`) and keeps the grab offset;
   pressing on its bottom-right cell, or on the frame's bottom-right corner of the selected

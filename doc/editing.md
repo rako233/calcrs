@@ -21,6 +21,22 @@ work on the selection; the address box shows its range. With the mouse, drag ove
 While the mouse is on (setting `mouse`, default on), the terminal's own text selection and
 middle-click paste work with `Shift` held down.
 
+## Context menu
+
+A right click on a cell opens a menu with the common commands. Clicked inside the
+selection, they work on the whole selection; clicked elsewhere, the cursor moves to that
+cell first (like common spreadsheets). Without the mouse: `Shift+F10` or `<leader> .` opens it at the
+cursor.
+
+Cut, Copy, Paste, Paste format only · Bold, Italic, Underline, Wrap text · Border outline,
+Borders all, Border bottom, No borders · Format…, Clear formatting, Add conditional rule… ·
+Insert rows, Insert columns, Delete rows, Delete columns · Edit note…
+
+Click an item, or use `Up`/`Down` and `Enter`, or its underlined letter; `Esc` or a click
+elsewhere closes it. *Format…* opens the Format dialog, where *Apply to* chooses cells, a
+range or the sheet. While the mouse is on, the terminal's own right-click menu needs
+`Shift` (e.g. `Shift`+right click).
+
 ## Editing a cell
 
 - Just **type**: the content is replaced by what you type (like common spreadsheets).

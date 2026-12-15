@@ -97,6 +97,7 @@ key bindings and on the command line.
 | `<leader> :` | command line | `command` |
 | `Ctrl+Q`, `<leader> q` | quit | `quit` |
 | `F10`, `<leader> m` | menu | `menu` |
+| `Shift+F10`, `<leader> .` | context menu at the cursor | `context_menu` |
 | `Alt+F` / `E` / `S` / `O` / `D` | File / Edit / Sheet / Format / Data menu | `menu_file` … `menu_data` |
 
 ## Chart mode
@@ -135,6 +136,12 @@ A selected chart (see [Charts](charts.md)).
 | `Up` / `Down` | choose item |
 | `Enter` or the underlined letter | run the item |
 | `Esc`, `F10` | close |
+
+**Context menu** (right click on a cell, `Shift+F10` or `<leader> .`, action
+`context_menu`): Cut, Copy, Paste, Paste format only, Bold, Italic, Underline, Wrap text,
+Border outline, Borders all, Border bottom, No borders, Format…, Clear formatting, Add
+conditional rule…, Insert rows, Insert columns, Delete rows, Delete columns, Edit note…
+(`Left`/`Right` close it).
 
 **File**: New, Open…, Save, Save as…, Import…, Export…, Export CSV…, Print to PDF…,
 Command…, Settings…, Quit
