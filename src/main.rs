@@ -15,6 +15,7 @@ mod keymap;
 mod menu;
 mod series;
 mod theme;
+mod transfer;
 mod ui;
 mod value;
 mod workbook;

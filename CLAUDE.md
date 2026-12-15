@@ -41,7 +41,8 @@ From top to bottom:
   `dirs` (XDG config directory), `chrono` (calendar math and local time, default features off),
   `plotters` (chart drawing; default features off: `bitmap_backend`, `ab_glyph`,
   `line_series`, `point_series`, so no system font lookup), `png` (chart images),
-  `ab_glyph` (own text rasterizing in chart images, same version as plotters'), `image`
+  `serde_json` (import/export, feature `preserve_order`), `ab_glyph` (own text rasterizing
+  in chart images, same version as plotters'), `image`
   (Sixel/iTerm2 chart images through ratatui-image, no default features),
   `ratatui-image` (only its `Picker` for terminal detection: Kitty support, cell size in
   pixels, tmux; default features off plus `crossterm`). Added 2026-12-15.
@@ -55,6 +56,7 @@ From top to bottom:
   - `history`: undo/redo operations
   - `series`: fill series (continuing start values)
   - `file`: YAML load/save
+  - `transfer`: import/export of ranges and sheets (CSV, YAML, JSON)
   - `config`: `config.yaml` -> `Settings` (keymap, styles, number separators, undo limit, key
     timeout, warnings)
   - `format`: format attributes, levels, number display with separators
@@ -301,7 +303,7 @@ Opening and saving:
 
 ### CSV export
 
-- File › Export CSV… (`<leader> e`, command `export_csv [file]`) writes the **data only** of
+- File › Export CSV… (`<leader> e c`, command `export_csv [file]`) writes the **data only** of
   the active sheet (decided 2026-12-09): computed values, no formulas, no formats. Rectangle
   from A1 to the last row/column with content (format-only cells do not count; an empty
   sheet gives an empty file).
@@ -315,6 +317,40 @@ Opening and saving:
   without a file); `~/` is expanded, `.csv` added when there is no extension. An existing
   file is overwritten only after the prompt asked again ("File exists, Enter overwrites");
   on the command line `export_csv! file` overwrites directly.
+
+### Import and export
+
+Decided 2026-12-15. A dedicated import/export of ranges and sheets as CSV, YAML or JSON
+(`transfer.rs`: text <-> grid of `Item`s; the app reads/stores cells). JSON via
+`serde_json` (feature `preserve_order`, keys stay in order), YAML via `serde_norway`.
+
+- **Export** (File › Export…, `<leader> e e`, action `export`, dialog mode `EXPORT`):
+  Format (csv/yaml/json; changing it changes the file name's extension), Export (the
+  selection when there is one, or the whole sheet = A1 to the last filled cell, like CSV
+  export), Content (`values`: computed, date/time cells as ISO text, errors as text;
+  `formulas`: the raw content, literal numbers as numbers, `TRUE`/`FALSE` as booleans),
+  Layout for YAML/JSON (`rows`: list of lists; `records`: the first row gives the keys,
+  empty ones `Column N`, repeated ones ` 2`, ` 3`; one object per further row), File
+  (suggested `<stem>-<sheet>.<ext>`). Empty cells are `null` (YAML/JSON) or empty fields;
+  numbers shortest exact form; CSV like the CSV export (`,`, quoting, `\n`). An existing
+  file needs a second `Enter` (message). Written atomically.
+- **Import** (File › Import…, `<leader> e i`, action `import`, dialog mode `IMPORT`): File
+  (starts in the workbook's folder), Format (`auto` by extension `.csv`/`.yaml`/`.yml`/
+  `.json`, or chosen), Into (at the cursor, or a new sheet named after the file stem, made
+  unique), Delimiter for CSV (`auto`: the most frequent of `,` `;` tab in the first line
+  outside quotes). CSV per RFC 4180 (quotes, `""`, line ends in quotes, `\r\n`/`\n`/`\r`,
+  BOM skipped). YAML/JSON: a list of lists, or a list of objects (header row of all keys
+  in order of first appearance), or a list of scalars (one column); nested values as JSON
+  text; anything else is an error. Every text field is read like typed input
+  (`store_typed`: configured separators, dates, %, currency, formulas, `'`), except that
+  a plain `.` number always becomes a number; JSON numbers/booleans/null directly. The
+  rectangle (widest row) replaces the target (empty fields clear cells), one undo step
+  (including the new sheet), the imported area is selected.
+- Command line: `export file` / `import file` run directly (format by extension, else an
+  error; export: selection or sheet, values, rows; import at the cursor);
+  `export! file` overwrites, `export file` refuses an existing file.
+- Keys: `<leader> e` is a group: `e e` export, `e i` import, `e c` the quick CSV export.
+- Modes: the dialog modes list gains `EXPORT` / `IMPORT` (`Mode::Transfer`).
 
 ### Configuration and themes
 
@@ -459,7 +495,8 @@ layer. Current actions:
   `paste_content`, `paste_format`, `quit`, `new_file`, `save`, `save_as`, `open`, `undo`, `redo`, `new_sheet`,
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`, `freeze_panes`,
   `freeze_top_row`, `freeze_first_column`, `go_to`, `find`, `find_next`, `find_previous`,
-  `fill_down`, `fill_right`, `fill_series_down`, `fill_series_right`, `command`, `export_csv`, `settings`, `conditional_formats`,
+  `fill_down`, `fill_right`, `fill_series_down`, `fill_series_right`, `command`, `export_csv`,
+  `export`, `import`, `settings`, `conditional_formats`,
   `new_conditional_rule`, `new_chart`, `select_chart`, `edit_chart`, `delete_chart`,
   `copy_chart`, `paste_chart`, `duplicate_chart`, `export_chart`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
@@ -486,7 +523,7 @@ select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underlin
 format, `f` Format dialog, `r` range manager, `h h` / `h n` conditional formats / new rule, `c l` / `c h` / `c f` column wider / narrower / fit, `+ r` / `+ c` / `- r` / `- c` insert / delete
 rows / columns, `d a` / `d d` / `d s` sort ascending / descending / Sort dialog, `n d` / `n r` fill series
 down / right, `v v` / `v c` / `v f` paste / content only /
-format only, `w` save, `e` export CSV, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+format only, `w` save, `e e` / `e i` / `e c` export / import / CSV export, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `p n` / `p s` / `p e` / `p d` new / select / edit /
 delete chart, `p c` / `p v` / `p u` / `p p` copy / paste / duplicate / export chart, `:`
@@ -562,7 +599,8 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
   (the names of the keymap): `freeze_top_row`, `sort-descending`, `UNDO`. `-` counts as `_`,
   case is ignored, a unique prefix is enough; an ambiguous prefix lists the candidates.
 - Actions that ask for input take it as argument: `go_to B7`, `find text`, `save_as file`,
-  `open file`, `rename_sheet name`, `export_csv file`; without an argument they open their prompt as usual.
+  `open file`, `rename_sheet name`, `export_csv file`, `export file`, `import file`; without an
+  argument they open their prompt (dialog) as usual.
   Other actions with an argument are an error.
 - `quit`, `new_file`, `open` with unsaved changes refuse with a hint; a `!` after the name
   (`quit!`, `open! file`) discards the changes.
@@ -1195,7 +1233,8 @@ Concept (2026-12-09), implemented.
 
 ### Menu
 
-- Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Export CSV…, Command…, Settings…, Quit), **Edit** (Undo, Redo, Cut, Copy,
+- Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Import…, Export…, Export CSV…,
+  Command…, Settings…, Quit), **Edit** (Undo, Redo, Cut, Copy,
   Paste, Paste content only, Paste format only, Insert rows, Insert columns, Delete rows,
   Delete columns, Edit cell, Clear contents, Fill down, Fill right, Fill down by series, Fill
   right by series, Find…, Find next, Find

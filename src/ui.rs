@@ -23,6 +23,7 @@ use crate::{
   keymap::{Action, KeyMode},
   menu::{MENUS, SEPARATOR, plain_label, split_label},
   theme::Styles,
+  transfer::DataFormat,
   value::Value,
 };
 
@@ -62,6 +63,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Rule => draw_rule_dialog(f, app),
     Mode::Settings => draw_settings_dialog(f, app),
     Mode::ChartDialog => draw_chart_dialog(f, app),
+    Mode::Transfer { .. } => draw_transfer_dialog(f, app),
     _ => {}
   }
 }
@@ -460,6 +462,114 @@ fn draw_settings_dialog(f: &mut Frame, app: &App) {
     st.menu_disabled,
   )));
   let inner = popup(f, "Settings", 70, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_transfer_dialog(f: &mut Frame, app: &App) {
+  use crate::dialog::TransferField as F;
+  let Some(d) = &app.transfer_dialog else {
+    return;
+  };
+  let st = &app.styles;
+  let current = d.current();
+  let style = |focused: bool| if focused { st.menu_selected } else { st.menu };
+  let label = |text: &str, field: F| Span::styled(format!(" {text:<10}"), style(current == field));
+  let choice = |name: &str, field: F, opts: &[&str], sel: usize| {
+    let opts: Vec<String> = opts.iter().map(|o| o.to_string()).collect();
+    let mut spans = vec![label(name, field)];
+    spans.extend(choice_spans(&opts, sel, current == field, st));
+    Line::from(spans)
+  };
+  let mut lines = Vec::new();
+  for field in d.fields() {
+    lines.push(match field {
+      F::Format if d.export => {
+        let sel = DataFormat::ALL
+          .iter()
+          .position(|x| Some(*x) == d.format)
+          .unwrap_or(0);
+        choice("Format", field, &["csv", "yaml", "json"], sel)
+      }
+      F::Format => {
+        let auto = match DataFormat::of_path(&d.path) {
+          Some(x) => format!("auto ({})", x.name()),
+          None => "auto".into(),
+        };
+        let sel = match d.format {
+          None => 0,
+          Some(x) => 1 + DataFormat::ALL.iter().position(|y| *y == x).unwrap_or(0),
+        };
+        choice("Format", field, &[&auto, "csv", "yaml", "json"], sel)
+      }
+      F::Scope => {
+        let sel = format!("selection {}", d.selection.clone().unwrap_or_default());
+        choice(
+          "Export",
+          field,
+          &[&sel, "whole sheet"],
+          (!d.scope_selection) as usize,
+        )
+      }
+      F::Content => choice(
+        "Content",
+        field,
+        &["values", "formulas"],
+        d.formulas as usize,
+      ),
+      F::Layout => choice(
+        "Layout",
+        field,
+        &["rows (lists)", "records (1st row = keys)"],
+        d.records as usize,
+      ),
+      F::File => {
+        let focused = current == field;
+        let shown = if focused {
+          format!(" {}█", d.path)
+        } else {
+          format!(" {}", d.path)
+        };
+        Line::from(vec![
+          label("File", field),
+          Span::styled(shown, style(focused)),
+        ])
+      }
+      F::Into => {
+        let at = format!("at the cursor ({})", d.at);
+        choice("Into", field, &[&at, "a new sheet"], d.new_sheet as usize)
+      }
+      F::Delimiter => {
+        let sel = crate::dialog::DELIMITERS
+          .iter()
+          .position(|x| *x == d.delimiter)
+          .unwrap_or(0);
+        choice("Delimiter", field, &["auto", ",", ";", "tab"], sel)
+      }
+    });
+  }
+  lines.push(Line::from(""));
+  let hint = if d.export {
+    " Values: numbers, text, TRUE/FALSE; dates as ISO text; empty cells as null"
+  } else {
+    " Fields are read like typed input; YAML/JSON: a list of rows or of objects"
+  };
+  lines.push(Line::from(Span::styled(hint, st.menu_disabled)));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  lines.push(Line::from(Span::styled(
+    format!(
+      " {} {}  {} cancel  {}/{} change  {}/{} field",
+      key(Action::DialogOk),
+      if d.export { "export" } else { "import" },
+      key(Action::DialogCancel),
+      key(Action::DialogLeft),
+      key(Action::DialogRight),
+      key(Action::DialogPrev),
+      key(Action::DialogNext),
+    ),
+    st.menu_disabled,
+  )));
+  let title = if d.export { "Export" } else { "Import" };
+  let inner = popup(f, title, 76, lines.len() as u16 + 2, st.menu);
   f.render_widget(Paragraph::new(lines).style(st.menu), inner);
 }
 
