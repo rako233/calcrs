@@ -46,6 +46,12 @@ pub enum Op {
     old: (BTreeSet<u32>, BTreeSet<u32>),
     new: (BTreeSet<u32>, BTreeSet<u32>),
   },
+  /// The page setup of a sheet.
+  SetPrint {
+    sheet: SheetId,
+    old: crate::pdf::PrintSettings,
+    new: crate::pdf::PrintSettings,
+  },
   /// The note of a cell (`None` = no note).
   SetNote {
     sheet: SheetId,
@@ -138,6 +144,7 @@ impl Op {
       Op::SetHidden { sheet, new, .. } => set_hidden(wb, *sheet, new),
       Op::SetFilter { sheet, new, .. } => set_filter(wb, *sheet, new),
       Op::SetValidation { sheet, new, .. } => set_validation(wb, *sheet, new),
+      Op::SetPrint { sheet, new, .. } => set_print(wb, *sheet, *new),
       Op::SetNote {
         sheet, addr, new, ..
       } => set_note(wb, *sheet, *addr, new),
@@ -173,6 +180,7 @@ impl Op {
       Op::SetHidden { sheet, old, .. } => set_hidden(wb, *sheet, old),
       Op::SetFilter { sheet, old, .. } => set_filter(wb, *sheet, old),
       Op::SetValidation { sheet, old, .. } => set_validation(wb, *sheet, old),
+      Op::SetPrint { sheet, old, .. } => set_print(wb, *sheet, *old),
       Op::SetNote {
         sheet, addr, old, ..
       } => set_note(wb, *sheet, *addr, old),
@@ -230,6 +238,12 @@ fn set_hidden(wb: &mut Workbook, id: SheetId, (rows, cols): &(BTreeSet<u32>, BTr
 fn set_filter(wb: &mut Workbook, id: SheetId, f: &Option<crate::filter::AutoFilter>) {
   if let Some(i) = wb.index_of(id) {
     wb.sheets[i].filter = f.clone();
+  }
+}
+
+fn set_print(wb: &mut Workbook, id: SheetId, p: crate::pdf::PrintSettings) {
+  if let Some(i) = wb.index_of(id) {
+    wb.sheets[i].print = p;
   }
 }
 

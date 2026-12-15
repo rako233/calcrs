@@ -4,6 +4,7 @@
 
 use crate::address::CellAddr;
 use crate::date::{self, DateStyle, LiteralKind};
+use crate::numfmt::Code;
 use crate::value::{self, Value};
 
 /// Names of the 16 ANSI colors, in palette order (index = ANSI color number).
@@ -110,6 +111,61 @@ pub struct Format {
   /// How numbers are shown: general, percent, currency, scientific, date, time, date and
   /// time.
   pub number: Option<NumberKind>,
+  /// A number format code; it and `number` are resolved together (the level that
+  /// sets either wins), and a code replaces `number`/`decimals`/`thousands` when shown.
+  pub code: Option<Code>,
+  /// Cell borders: the sides in `border::*` bits (`Some(0)` = none, overriding lower
+  /// levels).
+  pub border: Option<u8>,
+}
+
+/// Border sides (bits of `Format::border`).
+pub mod border {
+  pub const TOP: u8 = 1;
+  pub const BOTTOM: u8 = 2;
+  pub const LEFT: u8 = 4;
+  pub const RIGHT: u8 = 8;
+  pub const ALL: u8 = 15;
+
+  /// `top+bottom`, `all`, `none`.
+  pub fn name(mask: u8) -> String {
+    if mask == 0 {
+      return "none".into();
+    }
+    if mask == ALL {
+      return "all".into();
+    }
+    [
+      (TOP, "top"),
+      (BOTTOM, "bottom"),
+      (LEFT, "left"),
+      (RIGHT, "right"),
+    ]
+    .iter()
+    .filter(|(b, _)| mask & b != 0)
+    .map(|(_, n)| *n)
+    .collect::<Vec<_>>()
+    .join("+")
+  }
+
+  pub fn parse(s: &str) -> Option<u8> {
+    let s = s.trim().to_ascii_lowercase();
+    match s.as_str() {
+      "none" => return Some(0),
+      "all" => return Some(ALL),
+      _ => {}
+    }
+    s.split(['+', ' ', ','])
+      .filter(|w| !w.is_empty())
+      .map(|w| match w {
+        "top" => Some(TOP),
+        "bottom" => Some(BOTTOM),
+        "left" => Some(LEFT),
+        "right" => Some(RIGHT),
+        _ => None,
+      })
+      .try_fold(0, |m, b| Some(m | b?))
+  }
 }
 
 /// Number display kind. Dates and times are serial numbers (see `date`).
@@ -183,7 +239,17 @@ impl Format {
       align: self.align.or(lower.align),
       decimals: self.decimals.or(lower.decimals),
       thousands: self.thousands.or(lower.thousands),
-      number: self.number.or(lower.number),
+      number: if self.number.is_some() || self.code.is_some() {
+        self.number
+      } else {
+        lower.number
+      },
+      code: if self.number.is_some() || self.code.is_some() {
+        self.code
+      } else {
+        lower.code
+      },
+      border: self.border.or(lower.border),
     }
   }
 
@@ -208,6 +274,8 @@ impl Format {
       decimals: pick(self.decimals, initial.decimals, edited.decimals),
       thousands: pick(self.thousands, initial.thousands, edited.thousands),
       number: pick(self.number, initial.number, edited.number),
+      code: pick(self.code, initial.code, edited.code),
+      border: pick(self.border, initial.border, edited.border),
     }
   }
 
@@ -232,8 +300,14 @@ impl Format {
       decimals: o(self.decimals, inherited.decimals),
       thousands: b(self.thousands, inherited.thousands),
       number: match self.number {
-        Some(NumberKind::General) if inherited.number.is_none() => None,
+        Some(NumberKind::General) if inherited.number.is_none() && self.code.is_none() => None,
+        n if self.code.is_some() => n,
         n => o(n, inherited.number),
+      },
+      code: o(self.code, inherited.code),
+      border: match self.border {
+        Some(0) if inherited.border.unwrap_or(0) == 0 => None,
+        b => o(b, inherited.border),
       },
     }
   }
@@ -483,6 +557,11 @@ impl NumberSettings {
 /// decimals, grouping and the configured separators; everything else as is. A date out of
 /// range shows `#####`.
 pub fn display_value(v: &Value, f: &Format, numbers: &NumberSettings) -> String {
+  if let Some(code) = f.code
+    && let Some((s, _)) = crate::numfmt::render(&code.text(), v, numbers)
+  {
+    return s;
+  }
   let Value::Number(n) = v else {
     return v.display();
   };

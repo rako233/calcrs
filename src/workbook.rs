@@ -12,6 +12,7 @@ use crate::format::{Color, Format, NumberKind, RangeFormat};
 use crate::formula::{
   self, Axis, Ctx, Expr, Lookup, ParseError, Shift, VOLATILE, adjust_references,
 };
+use crate::pdf::PrintSettings;
 use crate::validation::{Validation, ValidationKind};
 use crate::value::{self, ErrorKind, Value};
 
@@ -77,6 +78,8 @@ pub struct Sheet {
   pub validation: Vec<Validation>,
   /// Notes (comments) on cells.
   pub notes: BTreeMap<CellAddr, String>,
+  /// Page setup for printing.
+  pub print: PrintSettings,
 }
 
 /// How deep number kinds are inferred through chains of formulas.
@@ -106,6 +109,8 @@ pub struct SheetData {
   pub validation: Vec<Validation>,
   /// Notes (comments) on cells.
   pub notes: BTreeMap<CellAddr, String>,
+  /// Page setup for printing.
+  pub print: PrintSettings,
 }
 
 impl SheetData {
@@ -204,6 +209,17 @@ impl SheetData {
         };
         Some(AutoFilter { lo, hi, columns })
       }),
+      print: PrintSettings {
+        area: self.print.area.and_then(|(lo, hi)| shift.rect(lo, hi)),
+        repeat_rows: match shift.axis {
+          Axis::Col => self.print.repeat_rows,
+          Axis::Row => self.print.repeat_rows.and_then(|(a, b)| {
+            let (lo, hi) = shift.rect(CellAddr::new(0, a), CellAddr::new(0, b))?;
+            Some((lo.row, hi.row))
+          }),
+        },
+        ..self.print
+      },
       notes: self
         .notes
         .iter()
@@ -394,6 +410,7 @@ impl Workbook {
         filter: data.filter,
         validation: data.validation,
         notes: data.notes,
+        print: data.print,
       });
     }
     wb.rebuild();
@@ -429,6 +446,7 @@ impl Workbook {
         filter: None,
         validation: Vec::new(),
         notes: BTreeMap::new(),
+        print: PrintSettings::default(),
       },
     );
     // References to this name may have been dangling until now.
@@ -467,6 +485,7 @@ impl Workbook {
       filter: s.filter.clone(),
       validation: s.validation.clone(),
       notes: s.notes.clone(),
+      print: s.print,
     }
   }
 
@@ -497,6 +516,7 @@ impl Workbook {
         filter: data.filter.clone(),
         validation: data.validation.clone(),
         notes: data.notes.clone(),
+        print: data.print,
       },
     );
     self.rebuild();
@@ -535,6 +555,16 @@ impl Workbook {
         .filter
         .as_ref()
         .is_some_and(|f| !self.row_passes(sheet, f, row))
+  }
+
+  /// Whether any level of a sheet sets a border (the table skips the border pass if not).
+  pub fn has_borders(&self, sheet: usize) -> bool {
+    let s = &self.sheets[sheet];
+    let on = |f: &Format| f.border.unwrap_or(0) != 0;
+    on(&s.format)
+      || s.ranges.iter().any(|r| on(&r.format))
+      || s.formats.values().any(on)
+      || s.conditional.iter().any(|c| on(&c.format))
   }
 
   /// The validation rule of a cell, if any.
@@ -741,6 +771,7 @@ impl Workbook {
     s.filter = data.filter.clone();
     s.validation = data.validation.clone();
     s.notes = data.notes.clone();
+    s.print = data.print;
     self.rebuild();
   }
 
@@ -813,7 +844,18 @@ impl Workbook {
   /// Format a cell is shown with: the formats of the conditional rules that hold for it
   /// (first rule wins per attribute) over the effective format. Not used for copying.
   pub fn display_format(&self, sheet: usize, addr: CellAddr) -> Format {
-    let base = self.effective_format(sheet, addr);
+    let mut base = self.effective_format(sheet, addr);
+    // A format code's section color (`[Red]`) beats the cell's text color, like common spreadsheets;
+    // conditional formats beat both.
+    if let Some(code) = base.code
+      && let Some((_, Some(c))) = crate::numfmt::render(
+        &code.text(),
+        self.value(sheet, addr),
+        &crate::format::NumberSettings::default(),
+      )
+    {
+      base.fg = Some(c);
+    }
     self.sheets[sheet]
       .conditional
       .iter()
@@ -1108,7 +1150,8 @@ impl Workbook {
         }
       }
       Expr::Call(name, args) => match name.as_str() {
-        "TODAY" | "DATE" | "EDATE" | "EOMONTH" | "WORKDAY" => Some(Date),
+        "TODAY" | "DATE" | "EDATE" | "EOMONTH" | "WORKDAY" | "DATEVALUE" => Some(Date),
+        "TIME" | "TIMEVALUE" => Some(Time),
         "NOW" => Some(DateTime),
         "MIN" | "MAX" | "SUM" | "AVERAGE" | "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "MEDIAN"
         | "LARGE" | "SMALL" | "CEILING" | "FLOOR" | "PRODUCT" => args.first().and_then(arg),
@@ -1511,6 +1554,91 @@ mod tests {
       ("Z1", formula),
     ]);
     val(&wb, "Z1")
+  }
+
+  #[test]
+  fn fourth_functions() {
+    let wb = book(&[
+      ("A1", "apple"),
+      ("B1", "1"),
+      ("B2", "5"),
+      ("B3", "3"),
+      ("B4", "8"),
+      ("E1", "3"),
+      ("E2", "9"),
+      ("E3", "4"),
+      ("E4", "12"),
+      ("F1", "-100"),
+      ("F2", "30"),
+      ("F3", "40"),
+      ("F4", "50"),
+      ("G1", "2026-01-01"),
+      ("G2", "2026-07-01"),
+      ("G3", "2027-01-01"),
+      ("G4", "2027-07-01"),
+    ]);
+    let ev = |f: &str| {
+      let mut w = Workbook::from_sheets(vec![wb.sheet_data(0)]);
+      w.set_cell(0, a("Z9"), f);
+      w.value(0, a("Z9")).display()
+    };
+    for (f, want) in [
+      // References
+      ("=SUM(OFFSET(B1,1,0,2,1))", "8"),
+      ("=OFFSET(B1,3,0)", "8"),
+      ("=OFFSET(B1,-1,0)", "#REF!"),
+      ("=OFFSET(B1,0,0,2,1)", "#VALUE!"),
+      ("=SUM(INDIRECT(\"B1:B4\"))", "17"),
+      ("=INDIRECT(\"B\"&2)", "5"),
+      ("=INDIRECT(\"nope!\")", "#REF!"),
+      ("=CHOOSE(2,\"a\",\"b\",\"c\")", "b"),
+      ("=SUM(CHOOSE(1,B1:B2,B3:B4))", "6"),
+      ("=CHOOSE(4,1,2)", "#VALUE!"),
+      ("=ROWS(A1:C4)", "4"),
+      ("=COLUMNS(A1:C4)", "3"),
+      ("=ROW(OFFSET(A1,2,1))", "3"),
+      ("=COLUMN(INDIRECT(\"C5\"))", "3"),
+      ("=COUNTIF(OFFSET(B1,0,0,4,1),\">2\")", "3"),
+      // Statistics
+      ("=COUNTBLANK(A1:B4)", "3"),
+      ("=SUMSQ(B1:B4)", "99"),
+      ("=SLOPE(E1:E4,B1:B4)", "1.3831775701"),
+      ("=INTERCEPT(E1:E4,B1:B4)", "1.1214953271"),
+      ("=CORREL(B1:B4,E1:E4)", "0.9735156802"),
+      ("=RSQ(E1:E4,B1:B4)", "0.9477327795"),
+      ("=FORECAST(10,E1:E4,B1:B4)", "14.953271028"),
+      ("=FORECAST.LINEAR(10,E1:E4,B1:B4)", "14.953271028"),
+      ("=SLOPE(E1:E4,B1:B3)", "#N/A"),
+      // Dates and times
+      ("=TIME(14,30,0)", "0.6041666667"),
+      ("=TIME(25,0,0)", "0.0416666667"),
+      ("=DATEVALUE(\"2026-12-24\")", "46380"),
+      ("=DATEVALUE(\"x\")", "#VALUE!"),
+      ("=TIMEVALUE(\"2026-12-24 06:00\")", "0.25"),
+      ("=WEEKNUM(DATE(2026,1,4))", "2"),
+      ("=WEEKNUM(DATE(2026,1,4),2)", "1"),
+      ("=ISOWEEKNUM(DATE(2026,1,1))", "1"),
+      ("=WEEKNUM(DATE(2027,1,1),21)", "53"),
+      // Text
+      ("=CHAR(65)&CHAR(128)", "A€"),
+      ("=CODE(\"€\")+CODE(\"A\")", "193"),
+      ("=UNICHAR(9731)", "☃"),
+      ("=UNICODE(\"☃\")", "9731"),
+      ("=CLEAN(CHAR(9)&\"a\")", "a"),
+      // Finance
+      ("=ROUND(RATE(360,-1073.64,200000)*12,4)", "0.05"),
+      ("=ROUND(NPER(5%/12,-1073.64,200000),1)", "360"),
+      ("=ROUND(IRR(F1:F4),6)", "0.088963"),
+      ("=ROUND(XNPV(0.1,F1:F4,G1:G4),6)", "8.334907"),
+      ("=IRR(B1:B4)", "#NUM!"),
+    ] {
+      assert_eq!(ev(f), want, "{f}");
+    }
+    // OFFSET and INDIRECT are volatile: they follow changes they do not name.
+    let mut w = Workbook::from_sheets(vec![wb.sheet_data(0)]);
+    w.set_cell(0, a("Z1"), "=INDIRECT(\"B4\")*2");
+    w.set_cell(0, a("B4"), "10");
+    assert_eq!(w.value(0, a("Z1")).display(), "20");
   }
 
   #[test]

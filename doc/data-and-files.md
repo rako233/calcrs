@@ -93,8 +93,9 @@ Opening an `.xlsx`, `.xlsm`, `.xls` or `.ods` file converts it:
 
 - all sheets with their values and formulas (the usual `_xlfn.` prefixes are removed);
   functions calcrs does not know give `#NAME?`;
-- cell formats: bold, italic, underline, strikethrough, text and fill color, alignment, and
-  the number format (decimals, thousands, percent, currency, scientific, date, time);
+- cell formats: bold, italic, underline, strikethrough, text and fill color, alignment,
+  borders, and the number format (as decimals, thousands, percent, currency, scientific,
+  date, time where those fit, otherwise kept as its [format code](formatting.md#format-codes));
 - named ranges.
 
 Column widths, frozen panes, hidden rows, comments, charts, conditional formats, filters and
@@ -102,25 +103,50 @@ validation are not read from office spreadsheet files.
 
 Saving to a name ending in `.xlsx` (`F12`, `report.xlsx`) writes an office spreadsheet workbook: sheets,
 contents, formulas (with their current results, so common spreadsheets show them right away), cell,
-range and sheet formats, column widths, frozen panes, hidden rows and columns, notes, the
-AutoFilter, data validation and named ranges. Charts and conditional formats are not
-written; the status line says when something was left out. A workbook opened from `.xlsx`
+range and sheet formats (borders and format codes included), column widths, frozen panes,
+hidden rows and columns, notes, the AutoFilter, data validation, named ranges, the page
+setup, conditional formats and charts.
+
+- Conditional formats: all rule kinds have a spreadsheet counterpart (banding becomes a
+  `MOD(ROW()…)` formula, icon sets the nearest office set).
+- Charts: line, column, bar, area (with stacking), scatter, pie, doughnut, radar and combo
+  charts, with titles, axis titles, legend, gridlines, bounds, log scales, data labels,
+  markers, colors and scatter trendlines. Common spreadsheets draw them in their own style. Histogram,
+  box plot, waterfall and bubble charts cannot be written (office spreadsheet files have no such charts
+  for this writer); error bars, steps and moving averages are dropped.
+
+The status line says when something was left out. A workbook opened from `.xlsx`
 saves back to the same file; one opened from `.xls`, `.xlsm` or `.ods` asks for a new name.
 Keep the `.sheet.yaml` file when you need everything.
 
 ## Printing to PDF
 
-File › Print to PDF… (`<leader> e p`, command `print_pdf [file]`) prints the selection, or
-the whole used area of the sheet with its charts, to a PDF file:
+File › Print to PDF… (`<leader> e p`) opens the Print dialog:
 
-- A4 pages, portrait, or landscape when the columns are wider than a portrait page; columns
-  that still do not fit continue on further pages (down first, then across).
-- Each page has the sheet name on top and `Page 1 of 3` at the bottom; cells have light
-  gridlines.
+| Field | Meaning |
+|---|---|
+| Area | what to print, e.g. `A1:F40` (preset with the selection); empty = the used area of the sheet with its charts |
+| Paper | A4, Letter, Legal, A3 |
+| Orientation | auto (landscape when the columns are wider than a portrait page), portrait, landscape |
+| Fit to width | scale the page down so all columns fit its width |
+| Repeat rows | rows printed on top of every page, e.g. `1` or `1:2` |
+| Headings | row numbers and column letters |
+| Gridlines | light lines between the cells |
+| File | the PDF file |
+
+`Enter` prints. The settings (all but the file) are kept with the sheet, saved in the
+workbook and written to `.xlsx` as its page setup; changing them is one undo step. The
+command `print_pdf file` prints right away: the selection, else the sheet's area, else the
+used area, with the sheet's settings.
+
+- Columns that do not fit the page width continue on further pages (down first, then
+  across).
+- Each page has the sheet name on top and `Page 1 of 3` at the bottom.
 - Values look as on screen: number formats, bold, italic, underline, strikethrough, colors
   (also from conditional formatting), alignment, text spilling into empty cells, `###` for
   numbers that do not fit. Hidden and filtered rows and hidden columns are left out.
 - Charts are printed as images where they are anchored (in black on white).
+- Borders are printed as lines.
 - The suggested name is `<workbook>-<sheet>.pdf`; an existing file needs a second `Enter`
   (`print_pdf! file` overwrites directly).
 
@@ -197,6 +223,7 @@ format_version: 1
 styles:
   bold: { bold: true }
   money: { number: currency }
+  weight: { format: '0.0 "kg"', border: all }    # a format code, borders
 sheets:
   - name: Budget
     freeze: A2
@@ -237,6 +264,8 @@ sheets:
       columns:
         A: { values: [Food, Rent] }     # shown values ('' = empty cells)
         C: { condition: '>100' }
+    print: { paper: letter, orientation: landscape, fit_width: true, repeat_rows: '1',
+             headings: true, gridlines: false, area: A1:F40 }
     validation:
       - { range: B2:B20, type: list, value: 'red, green, blue' }
       - { range: C2:C20, type: whole, value: '1', value2: '10', error: warning }

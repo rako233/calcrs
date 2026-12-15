@@ -9,6 +9,9 @@
 | `Ctrl+U` or `<leader> u` | underline on/off |
 | `<leader> x` | clear the formatting of the selected cells |
 | `<leader> f` | the Format dialog |
+| `<leader> t o` / `t a` | border around the selection / around every cell |
+| `<leader> t b` / `t t` / `t l` / `t r` | border on the bottom / top / left / right edge of the selection |
+| `<leader> t n` | remove the borders of the selected cells |
 
 They work on every selected cell. A toggle looks at the cursor cell: if it is bold, all
 selected cells become not bold, and the other way round.
@@ -26,6 +29,8 @@ selected cells become not bold, and the other way round.
 | Number | inherit, general, percent, currency, scientific, date, time, datetime |
 | Decimals | inherit, 0 … 15 |
 | Thousands | inherit, on, off (digit grouping) |
+| Format code | a number format code (see below); typed characters go into it |
+| Border | inherit, none, all, bottom, top, left, right, top+bottom, left+right |
 
 Keys: `Tab`/`Down` and `Shift+Tab`/`Up` move between fields, `Left`/`Right`/`Space` change
 the value, the underlined letter jumps to a field, `Delete` sets a field back to *inherit*,
@@ -78,6 +83,52 @@ A number that does not fit its column shows `###`, a date out of range `#####`.
 
 Typing a date, time, percentage or amount with currency symbol gives the cell the matching
 format automatically.
+
+### Format codes
+
+For anything the kinds above cannot show, the Format dialog's *Format code* takes a spreadsheet
+number format code. It replaces Number, Decimals and Thousands.
+
+| Code | 1234.5 | −3 | 0 |
+|---|---|---|---|
+| `0.00` | 1234.50 | -3.00 | 0.00 |
+| `#,##0` | 1,235 | -3 | 0 |
+| `0.0 "kg"` | 1234.5 kg | -3.0 kg | 0.0 kg |
+| `#,##0.00;[Red](#,##0.00);"–"` | 1,234.50 | (3.00) in red | – |
+| `0%` | 123450% | -300% | 0% |
+| `0.00E+00` | 1.23E+03 | -3.00E+00 | 0.00E+00 |
+| `#,##0,"k"` | 1k | 0k | 0k |
+| `000-000` | 001-235 | -000-003 | 000-000 |
+
+- Placeholders: `0` a digit (padded with 0), `#` a digit if needed, `?` a digit or a space;
+  `.` the decimal point and `,` grouping (shown with the separators from the settings); a
+  `,` after the last digit divides by 1000; `%` multiplies by 100; `E+00` scientific (`##0.0E+0`
+  engineering).
+- Text: `"in quotes"`, `\x` for one character, `_x` a space as wide as x; `*x` is ignored.
+  `[$€-407]` writes `€`.
+- Up to four sections `positive;negative;zero;text`: the negative section gets the number
+  without sign; `@` in the text section is the text (`;;;"<"@">"`). Without a text section,
+  text is shown as usual.
+- Colors `[Black]`, `[Red]`, `[Green]`, `[Yellow]`, `[Blue]`, `[Magenta]`, `[Cyan]`,
+  `[White]` color the value (conditional formats still win); conditions like
+  `[>=1000][Green]0;[<0][Red]0;0` choose the section.
+- Dates and times: `yyyy` `yy` `m` `mm` `mmm` `mmmm` `d` `dd` `ddd` `dddd` `h` `hh` `mm`
+  (minutes after `h` or before `s`) `ss` `AM/PM`: `ddd, d mmm yyyy` gives `Wed, 9 Dec 2026`.
+  `[h]` is shown like `h` (no elapsed hours).
+- A code that is not valid (an open quote, an unknown `[...]`, more than four sections) is
+  refused with a message.
+
+## Borders
+
+Borders are a format attribute like the others (cell, range, sheet level, or from a
+conditional rule): each cell can have a line on its top, bottom, left and right side.
+
+- In the terminal a right or left border is drawn as `│` in the space between the
+  columns, a bottom border underlines the cell and a top border underlines the row above.
+  So a bottom border and underlined text look the same on screen.
+- In PDFs and `.xlsx` files they are real thin lines.
+- The quick commands add sides to what the cells already show (outline: only the outer
+  edges of the selection); `<leader> t n` removes all of them.
 
 ## Column widths
 

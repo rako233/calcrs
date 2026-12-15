@@ -75,7 +75,8 @@ From top to bottom:
   - `filter`: AutoFilter model (`AutoFilter`, `ColumnFilter`, `value_key`)
   - `validation`: data validation rules (`Validation`, `ValidationKind`)
   - `xlsx`: office spreadsheet files (read with calamine, write with rust_xlsxwriter)
-  - `pdf`: printing a sheet range to PDF (own writer, base-14 Helvetica)
+  - `pdf`: printing a sheet range to PDF (own writer, base-14 Helvetica), page setup
+  - `numfmt`: number format codes (interned `Code`, rendering, `TEXT`)
 - `assets/themes/`: bundled themes `dark.yaml`, `light.yaml` (dark blue text on white, white on gray headers) and
   `tokyo-night.yaml` (Tokyo Night, night variant; decided 2026-12-09), embedded in the binary
   (`config::BUNDLED_THEMES`). At every start the ones missing in the config dir's `themes/`
@@ -245,6 +246,21 @@ Third function set (decided 2026-12-15; the dynamic-array functions `UNIQUE`, `S
   `MEDIAN`, `LARGE`, `SMALL`, `CEILING`, `FLOOR`, `PRODUCT` and the first argument of
   `SUMIFS`/`AVERAGEIFS`/`MAXIFS`/`MINIFS` pass their kind on.
 
+Fourth function set (decided 2026-12-15):
+
+- References: `OFFSET`, `INDIRECT` (A1 text, a range or a name; `a1` FALSE is `#REF!`),
+  `CHOOSE` (only the chosen value is evaluated), `ROWS`, `COLUMNS`. `Ctx::reference`
+  resolves references, ranges, names and these three to (sheet, lo, hi), so they work
+  wherever ranges are taken (`eval_arg`, `grid`, `ROW`/`COLUMN`); in a value place a
+  single cell gives its value, a larger range `#VALUE!`. `OFFSET` and `INDIRECT` are
+  volatile (`VOLATILE`), since what they read is not in the dependency graph.
+- Statistics: `COUNTBLANK` (empty and `""`), `SUMSQ`, `CORREL`, `SLOPE`, `INTERCEPT`, `RSQ`,
+  `FORECAST`/`FORECAST.LINEAR` (pairs where both are numbers; different sizes `#N/A`).
+- Dates: `TIME` (wraps after 24 h; inferred kind time), `DATEVALUE` (date), `TIMEVALUE`
+  (time), `WEEKNUM` (types 1, 2, 11..17, 21), `ISOWEEKNUM`.
+- Text: `CHAR`/`CODE` (Windows-1252 like common spreadsheets), `UNICHAR`/`UNICODE`, `CLEAN`.
+- Finance: `RATE` (Newton, `#NUM!` without convergence), `NPER`, `IRR`, `XNPV` (days/365).
+
 Functions are registered in a table (name -> arity + implementation), so new functions can be
 added without touching the parser. Each also has an argument list in `SIGNATURES` (checked
 by a test) for the formula help.
@@ -379,23 +395,52 @@ Decided 2026-12-15 (`xlsx.rs`).
   Formulas are written with their current result (`set_result`; future functions are
   prefixed by the crate). Also column widths (width - 1), hidden columns, rows hidden by
   hand or by the filter, frozen panes, notes, the AutoFilter with its value lists or
-  conditions, data validation (stop/warning) and names. Charts and conditional formats are
-  left out and named in the "Saved …" message. Written atomically.
+  conditions, data validation (stop/warning), names, the page setup (paper code,
+  orientation, fit to 1 page wide, gridlines, headings, repeat rows, print area), borders
+  (thin), format codes as number formats, conditional formats (every `RuleKind`: cell
+  rules with number/text/`=formula` values, text rules, blanks, errors, banding as
+  `MOD(ROW()-first,2)` formulas, formula rules, top/bottom, averages, duplicates/unique,
+  2/3 color scales, data bars, icon sets as ThreeArrows/ThreeTriangles/ThreeTrafficLights)
+  and charts (`office_chart`: line, column/bar/area with stacking, scatter (with lines),
+  pie, doughnut (hole 50%), radar, combo as column + line chart with secondary axis;
+  series from `series_cells`/`label_cells` and header names, tab10 colors, title, axis
+  titles (bar: the usual axes swapped), legend (hidden/right/bottom/top right), gridlines,
+  bounds, log scales, data labels, markers, scatter trendlines with equation; size 9 x 18
+  px per cell, anchored at the chart's cell). Histogram, box, waterfall and bubble charts,
+  error bars, steps and moving averages are left out (charts named in the message).
+  Written atomically.
+- Reading also takes borders (visible sides) and keeps number format codes the kinds
+  cannot show (`needs_code`: sections other than `;@` / a plain negative copy, colors or
+  conditions, quoted text other than a currency symbol, `\`, `@`, `?`, fractions, month or
+  day names, AM/PM, scaling commas) as `code`.
 - A workbook opened from `.xlsx` keeps its path (saves back as `.xlsx`); from `.xls`,
   `.xlsm`, `.ods` it has no path, so the first save asks for a name.
 
 ### Print to PDF
 
-Decided 2026-12-15 (`pdf.rs`). File › Print to PDF… (`<leader> e p`, action `print_pdf`,
-prompt `PromptKind::PrintPdf`, command `print_pdf [file]` / `print_pdf! file`; suggested
-`<stem>-<sheet>.pdf`, `.pdf` added, a second `Enter` overwrites).
+Decided 2026-12-15 (`pdf.rs`). File › Print to PDF… (`<leader> e p`, action `print_pdf`)
+opens the Print dialog (mode `PRINT`, `PrintDialog`): Area (text, preset with the
+selection or the sheet's area; empty = used area), Paper (A4, Letter, Legal, A3),
+Orientation (auto, portrait, landscape), Fit to width, Repeat rows (`1`, `1:2`), Headings,
+Gridlines, File (suggested `<stem>-<sheet>.pdf`, `.pdf` added; an existing file needs a
+second `Enter`). OK stores the page setup with the sheet (`Sheet.print: PrintSettings`,
+`Op::SetPrint`, one undo step when changed) and prints. The command `print_pdf [file]` /
+`print_pdf! file` (prompt `PromptKind::PrintPdf`) prints directly: selection, else the
+sheet's area, else the used area, with the sheet's settings.
 
-- Range: the selection, or `pdf::used_range` (A1 to the last cell with content or under a
-  chart). Hidden and filtered rows and hidden columns are left out.
-- Layout: A4, 36 pt margins, header line (sheet name, bold) and footer `Page n of m`;
-  landscape when the columns are wider than a portrait page; column blocks that fit the
-  width, row chunks of 12 pt rows; pages down first, then across. One screen column is 5 pt
-  (a digit at 9 pt).
+- Range: as above; `pdf::used_range` is A1 to the last cell with content or under a
+  chart. Hidden and filtered rows and hidden columns are left out.
+- Layout: the paper size (portrait, or landscape when chosen or, with auto, when the
+  columns are wider than a portrait page), 36 pt margins, header line (sheet name, bold)
+  and footer `Page n of m`; column blocks that fit the width, row chunks of 12 pt rows;
+  pages down first, then across. One screen column is 5 pt (a digit at 9 pt).
+- Fit to width: the cells are laid out on a page enlarged by 1/scale and drawn through a
+  `cm` scaling transform (header and footer unscaled). Repeated rows are put on top of every
+  chunk that starts below them. Headings: a gray row of column letters and a column of row
+  numbers. Gridlines can be switched off. Borders are 0.6 pt black lines.
+- File: per sheet `print: { paper, orientation, fit_width, repeat_rows: '1:2', headings,
+  gridlines: false, area }` with only non-default values; it moves with inserted/deleted
+  rows/columns (area like a range, repeated rows on row changes).
 - Cells: background fills, light gray gridlines, text at 9 pt with the `display_format`
   (conditional formats included) and `display_value`; general alignment like the screen;
   text spills into empty neighbours (clipped there), numbers that do not fit show `#`s;
@@ -620,16 +665,16 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   with that underlined accelerator, `Esc`/`F10` close. See "Menu".
 - **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE` / `SETTINGS` /
   `CHART SETUP` / `EXPORT` / `IMPORT` / `NAMES` / `NAME` / `REPLACE` / `FILTER` /
-  `VALIDATION` / `PICK`): the Format dialog, the range manager (see "Formatting"), the Sort
+  `VALIDATION` / `PICK` / `PRINT`): the Format dialog, the range manager (see "Formatting"), the Sort
   dialog (see "Sorting"), the conditional formats manager and rule dialog (see "Conditional
   formatting"), the Settings dialog, the Chart dialog (see "Charts"), import/export, the
   name manager and name dialog, Find & Replace, the AutoFilter column dialog, the
-  validation dialog and the list picker.
+  validation dialog, the list picker and the Print dialog.
 - **Chart** (status `CHART`, keymap `chart`): a selected chart is moved and resized (see
   "Charts").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
   Rename, Go to target, Find text, command line, CSV export file, chart PNG file, note,
-  PDF file). `Enter`
+  PDF file of `print_pdf file`). `Enter`
   accepts, `Esc` cancels.
 
 Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`, `dialog`,
@@ -684,7 +729,8 @@ layer. Current actions:
   `export`, `import`, `print_pdf`, `settings`, `conditional_formats`, `replace`,
   `define_name`, `names`, `hide_rows`, `hide_columns`, `unhide`, `unhide_all`,
   `autofilter`, `filter_column`, `clear_filters`, `validation`, `pick_from_list`,
-  `edit_note`, `delete_note`,
+  `edit_note`, `delete_note`, `border_outline`, `border_all`, `border_bottom`, `border_top`,
+  `border_left`, `border_right`, `border_none`,
   `new_conditional_rule`, `new_chart`, `select_chart`, `edit_chart`, `delete_chart`,
   `copy_chart`, `paste_chart`, `duplicate_chart`, `export_chart`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
@@ -715,7 +761,8 @@ format only, `w` save, `e e` / `e i` / `e c` / `e p` export / import / CSV expor
 to PDF, `/` find and replace, `z r` / `z c` / `z u` / `z a` hide rows / hide columns /
 unhide / unhide all, `a a` / `a f` / `a x` AutoFilter / filter column / clear filters,
 `d v` / `d l` validation / pick from list, `y n` / `y y` define name / names, `k e` / `k d`
-edit / delete note, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+edit / delete note, `t o` / `t a` / `t b` / `t t` / `t l` / `t r` / `t n` border outline /
+all / bottom / top / left / right / none, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `p n` / `p s` / `p e` / `p d` new / select / edit /
 delete chart, `p c` / `p v` / `p u` / `p p` copy / paste / duplicate / export chart, `:`
@@ -915,6 +962,8 @@ decimals.
 | `decimals` | digits after the decimal separator, `0`..`15`; unset = general display (up to 10 decimals, trailing zeros removed) |
 | `thousands` | digit grouping on/off |
 | `number` | `general`, `percent` (value x 100 with `%`, uses `decimals`), `currency` (configured symbol; `decimals` default 2, `thousands` default on; `-$1,234.50`), `scientific` (`1.23E+04`, `decimals` default 2), `date` (`2026-12-09` or the configured `date_format`), `time` (`14:30:00`), `datetime` (date + `14:30`); a date outside years 1..9999 shows `#####` |
+| `code` | a number format code (see "Number format codes"); resolved together with `number` |
+| `border` | sides `top`, `bottom`, `left`, `right` (bit mask; `none` overrides inherited borders) |
 
 - The 16 ANSI colors are drawn with the terminal's own palette, so they follow the terminal's
   color scheme and work everywhere.
@@ -1035,6 +1084,55 @@ Inserting/deleting rows and columns moves range rectangles like formula referenc
    always work on cell level.
 4. **Paste in three variants:** content and format (normal paste), content only, format only.
    See "Copy and paste".
+
+### Number format codes
+
+Decided 2026-12-15 (`numfmt.rs`), like the usual custom number formats.
+
+- `Format.code: Option<Code>`: the code text interned in a process-wide table (`Code` is a
+  `u32`, so `Format` stays `Copy`/`Hash`). `code` and `number` resolve as one attribute
+  (`Format::or`: the level that sets either wins); a code replaces `number`, `decimals`
+  and `thousands` when shown (`display_value` asks `numfmt::render` first).
+- Sections `positive;negative;zero;text` (split outside quotes/brackets); the negative
+  section shows the absolute value; conditions `[>=100]` choose among the first two
+  sections, else the first without a condition. Colors `[Black]`…`[White]` (the 8 ANSI
+  colors) set `fg` in `display_format` (below conditional formats, above the cell's
+  color). Text values use the 4th section or one containing `@`, otherwise display as
+  usual; booleans, errors and empty cells are never affected.
+- Number sections: placeholders `0 # ?`, `.` and grouping `,` shown with the configured
+  separators, scaling commas after the last digit, `%`, `E+00`/`E-00` (with `#` integer
+  placeholders engineering notation), literal text in quotes, `\x`, `_x` (a space), `*x`
+  (dropped), `[$€-407]` (the symbol), digits placed into literals between integer
+  placeholders (`000-000`). `General` in a section is the general display.
+- Date sections (codes `y d h s`, or `m` without digit placeholders): `yyyy yy m mm mmm
+  mmmm d dd ddd dddd h hh mm ss AM/PM`; `m` after `h` or before `s` is minutes; `[h]` is
+  shown like `h`.
+- `numfmt::check` refuses open quotes/brackets, unknown `[...]`, more than four sections
+  (Format dialog and loader). `TEXT()` uses the same engine with `.` and `,`.
+- Format dialog: field "Format code" (text; typed characters go into it, `Delete`
+  removes the last one, empty = inherit). File: style key `format: '...'`; generated style
+  names `fmt-<letters and digits>-<hash>`.
+
+### Borders
+
+Decided 2026-12-15. `Format.border: Option<u8>` (bits `border::TOP`, `BOTTOM`, `LEFT`,
+`RIGHT`; `Some(0)` = none, overriding inherited borders), a normal attribute on all levels
+and in conditional rules.
+
+- Quick commands (cell level, one undo step, `App::borders`): `<leader> t o` outline,
+  `t a` all, `t b` / `t t` / `t l` / `t r` the bottom/top/left/right edge of the
+  selection, `t n` none (actions `border_outline`, `border_all`, `border_bottom`,
+  `border_top`, `border_left`, `border_right`, `border_none`); sides are added to what the
+  cell shows; values equal to the inherited ones are not stored. Format menu: Border
+  outline, Borders all, Border bottom, No borders. Format dialog field "Border" (inherit,
+  none, all, single sides, top+bottom, left+right).
+- Terminal (`ui::draw_borders`, after the table, before filter/note marks): right border =
+  `│` in the cell's gap character, left = in the previous column's gap (the row header for
+  the first one), bottom = underline of the cell's characters, top = underline of the row
+  above on screen. Skipped when no level of the sheet sets a border
+  (`Workbook::has_borders`).
+- PDF: 0.6 pt black lines on the cell edges; `.xlsx`: thin borders both ways. File: style
+  key `border: all | none | top+bottom | ...`; style names `border-top-bottom`.
 
 ### Conditional formatting
 
@@ -1434,11 +1532,13 @@ Concept (2026-12-09), implemented.
   Move right, Next sheet, Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze
   first column), **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
   Add conditional rule…, Conditional formats…, Column wider, Column narrower, Fit column
-  width, Hide rows, Hide columns, Unhide, Unhide all), **Data** (Sort ascending, Sort
+  width, Border outline, Borders all, Border bottom, No borders, Hide rows, Hide columns,
+  Unhide, Unhide all), **Data** (Sort ascending, Sort
   descending, Sort…, AutoFilter on/off, Filter column…, Clear filters, Validation…, Pick
   from list…, New chart…, Select chart, Edit chart…, Delete chart, Copy chart, Paste chart,
   Duplicate chart, Export chart as PNG…, Define name…, Names…). Items whose letters are all
-  taken have no accelerator (Replace…, Edit note…, Delete note, Filter column…, Names…).
+  taken have no accelerator (Replace…, Edit note…, Delete note, Filter column…, Names…,
+  the border items).
   Items without an action are shown disabled (none at the moment).
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
   confirmation like `Open`/`Quit` when there are unsaved changes.

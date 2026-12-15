@@ -145,6 +145,37 @@ static FUNCTIONS: &[Def] = &[
   def("FV",      3, Some(5), fv),
   def("PV",      3, Some(5), pv),
   def("NPV",     2, N,       npv),
+  def("RATE",    3, Some(6), rate),
+  def("NPER",    3, Some(5), nper),
+  def("IRR",     1, Some(2), irr),
+  def("XNPV",    3, Some(3), xnpv),
+  // References
+  def("OFFSET",   3, Some(5), offset),
+  def("INDIRECT", 1, Some(2), indirect),
+  def("CHOOSE",   2, N,       choose),
+  def("ROWS",     1, Some(1), rows),
+  def("COLUMNS",  1, Some(1), columns),
+  // Statistics and math (fourth set)
+  def("COUNTBLANK", 1, Some(1), countblank),
+  def("SUMSQ",      1, N,       sumsq),
+  def("CORREL",     2, Some(2), correl),
+  def("SLOPE",      2, Some(2), slope),
+  def("INTERCEPT",  2, Some(2), intercept),
+  def("RSQ",        2, Some(2), rsq),
+  def("FORECAST",   3, Some(3), forecast),
+  def("FORECAST.LINEAR", 3, Some(3), forecast),
+  // Dates and times (fourth set)
+  def("TIME",       3, Some(3), time),
+  def("DATEVALUE",  1, Some(1), datevalue),
+  def("TIMEVALUE",  1, Some(1), timevalue),
+  def("WEEKNUM",    1, Some(2), weeknum),
+  def("ISOWEEKNUM", 1, Some(1), isoweeknum),
+  // Text (fourth set)
+  def("CHAR",     1, Some(1), char_fn),
+  def("CODE",     1, Some(1), code),
+  def("UNICHAR",  1, Some(1), unichar),
+  def("UNICODE",  1, Some(1), unicode),
+  def("CLEAN",    1, Some(1), clean),
 ];
 
 /// Argument lists shown while typing a formula (`[x]` optional, `...` repeats).
@@ -254,6 +285,33 @@ static SIGNATURES: &[(&str, &str)] = &[
   ("FV", "rate, periods, payment, [present_value], [type]"),
   ("PV", "rate, periods, payment, [future_value], [type]"),
   ("NPV", "rate, value1, [value2], ..."),
+  ("RATE", "periods, payment, present_value, [future_value], [type], [guess]"),
+  ("NPER", "rate, payment, present_value, [future_value], [type]"),
+  ("IRR", "values, [guess]"),
+  ("XNPV", "rate, values, dates"),
+  ("OFFSET", "reference, rows, columns, [height], [width]"),
+  ("INDIRECT", "reference_text, [a1]"),
+  ("CHOOSE", "index, value1, [value2], ..."),
+  ("ROWS", "range"),
+  ("COLUMNS", "range"),
+  ("COUNTBLANK", "range"),
+  ("SUMSQ", "number1, [number2], ..."),
+  ("CORREL", "array1, array2"),
+  ("SLOPE", "known_ys, known_xs"),
+  ("INTERCEPT", "known_ys, known_xs"),
+  ("RSQ", "known_ys, known_xs"),
+  ("FORECAST", "x, known_ys, known_xs"),
+  ("FORECAST.LINEAR", "x, known_ys, known_xs"),
+  ("TIME", "hour, minute, second"),
+  ("DATEVALUE", "date_text"),
+  ("TIMEVALUE", "time_text"),
+  ("WEEKNUM", "date, [type]"),
+  ("ISOWEEKNUM", "date"),
+  ("CHAR", "number"),
+  ("CODE", "text"),
+  ("UNICHAR", "number"),
+  ("UNICODE", "text"),
+  ("CLEAN", "text"),
 ];
 
 /// Names of all functions, in table order.
@@ -268,7 +326,7 @@ pub fn signature(name: &str) -> Option<&'static str> {
 
 /// Functions whose result changes without any input changing; their cells are recalculated
 /// on every change.
-pub const VOLATILE: &[&str] = &["TODAY", "NOW"];
+pub const VOLATILE: &[&str] = &["TODAY", "NOW", "OFFSET", "INDIRECT"];
 
 pub fn call(ctx: &Ctx, name: &str, args: &[Expr]) -> Value {
   let Some(d) = FUNCTIONS.iter().find(|d| d.name == name) else {
@@ -975,15 +1033,7 @@ fn weekday(ctx: &Ctx, args: &[Expr]) -> R {
 fn position(ctx: &Ctx, args: &[Expr], f: fn(CellAddr) -> u32) -> R {
   let addr = match args.first() {
     None => ctx.cell,
-    Some(Expr::Ref { cell, .. }) => ctx.at(cell).ok_or(ErrorKind::Ref)?,
-    Some(Expr::Range { start, end, .. }) => {
-      let (a, b) = (
-        ctx.at(start).ok_or(ErrorKind::Ref)?,
-        ctx.at(end).ok_or(ErrorKind::Ref)?,
-      );
-      CellAddr::new(a.col.min(b.col), a.row.min(b.row))
-    }
-    Some(_) => return Err(ErrorKind::Value),
+    Some(e) => ctx.reference(e).ok_or(ErrorKind::Value)??.1,
   };
   Ok(Value::Number(f(addr) as f64 + 1.0))
 }
@@ -1385,188 +1435,9 @@ fn text_fn(ctx: &Ctx, args: &[Expr]) -> R {
     // Text stays text.
     return Ok(Value::Text(v.as_text()?));
   };
-  // Literal text in quotes does not count when telling date codes from number codes.
-  let codes: String = fmt.split('"').step_by(2).collect::<String>().to_lowercase();
-  let is_date = codes.chars().any(|c| matches!(c, 'y' | 'd' | 'h' | 's'))
-    || (codes.contains('m') && !codes.contains('0') && !codes.contains('#'));
-  Ok(Value::Text(if is_date {
-    date_text(n, &fmt).ok_or(ErrorKind::Value)?
-  } else {
-    number_text(n, &fmt)
-  }))
-}
-
-/// A number in a number format code (first section only).
-fn number_text(n: f64, fmt: &str) -> String {
-  let fmt = fmt.split(';').next().unwrap_or("");
-  let percent = fmt.contains('%');
-  let x = if percent { n * 100.0 } else { n };
-  // The digit pattern: from the first 0/#/. to the last.
-  let is_digit = |c: char| matches!(c, '0' | '#' | ',' | '.');
-  let (Some(start), Some(end)) = (fmt.find(is_digit), fmt.rfind(is_digit)) else {
-    return fmt.replace('"', "");
-  };
-  let pat = &fmt[start..=end];
-  let (int_pat, dec_pat) = pat.split_once('.').unwrap_or((pat, ""));
-  let decimals = dec_pat.chars().filter(|c| matches!(c, '0' | '#')).count();
-  let min_int = int_pat.chars().filter(|c| *c == '0').count();
-  let grouping = int_pat.contains(',');
-  let s = crate::format::fixed(x.abs(), decimals);
-  let (int_part, dec_part) = s.split_once('.').unwrap_or((&s, ""));
-  let mut int_part = int_part.trim_start_matches('0').to_string();
-  while int_part.len() < min_int {
-    int_part.insert(0, '0');
-  }
-  if grouping {
-    let digits: Vec<char> = int_part.chars().collect();
-    let mut g = String::new();
-    for (i, c) in digits.iter().enumerate() {
-      if i > 0 && (digits.len() - i).is_multiple_of(3) {
-        g.push(',');
-      }
-      g.push(*c);
-    }
-    int_part = g;
-  }
-  // Optional decimals (#) drop trailing zeros.
-  let required = dec_pat.chars().filter(|c| *c == '0').count();
-  let mut dec = dec_part.to_string();
-  while dec.len() > required && dec.ends_with('0') {
-    dec.pop();
-  }
-  let mut out = int_part;
-  if !dec.is_empty() {
-    out.push('.');
-    out.push_str(&dec);
-  }
-  if n < 0.0 && out.chars().any(|c| c.is_ascii_digit() && c != '0') {
-    out.insert(0, '-');
-  }
-  let lit = |t: &str| t.replace('"', "");
-  format!("{}{out}{}", lit(&fmt[..start]), lit(&fmt[end + 1..]))
-}
-
-/// A serial number in a date/time format code.
-fn date_text(n: f64, fmt: &str) -> Option<String> {
-  const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-  ];
-  const DAYS: [&str; 7] = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-  ];
-  let p = date::parts(n)?;
-  let (y, mo, d) = p.ymd;
-  let (h, mi, s) = p.hms;
-  let wd = date::weekday_from_monday(n)? as usize;
-  let ampm = fmt.to_lowercase().contains("am/pm");
-  let chars: Vec<char> = fmt.chars().collect();
-  let mut out = String::new();
-  let mut i = 0;
-  let mut last_was_hour = false;
-  while i < chars.len() {
-    let c = chars[i];
-    let lc = c.to_ascii_lowercase();
-    let run = chars[i..]
-      .iter()
-      .take_while(|x| x.to_ascii_lowercase() == lc)
-      .count();
-    match lc {
-      '"' => {
-        let close = chars[i + 1..]
-          .iter()
-          .position(|x| *x == '"')
-          .map_or(chars.len(), |p| i + 1 + p);
-        out.extend(&chars[i + 1..close]);
-        i = close + 1;
-        continue;
-      }
-      'y' => out.push_str(&if run <= 2 {
-        format!("{:02}", y % 100)
-      } else {
-        format!("{y:04}")
-      }),
-      'd' => out.push_str(&match run {
-        1 => d.to_string(),
-        2 => format!("{d:02}"),
-        3 => DAYS[wd][..3].to_string(),
-        _ => DAYS[wd].to_string(),
-      }),
-      'h' => {
-        let hh = if ampm { (h + 11) % 12 + 1 } else { h };
-        out.push_str(&if run >= 2 {
-          format!("{hh:02}")
-        } else {
-          hh.to_string()
-        });
-        last_was_hour = true;
-        i += run;
-        continue;
-      }
-      'm' => {
-        // Minutes right after hours or right before seconds; months otherwise.
-        let next_s = chars[i + run..]
-          .iter()
-          .find(|x| x.is_ascii_alphabetic())
-          .is_some_and(|x| x.eq_ignore_ascii_case(&'s'));
-        if last_was_hour || next_s {
-          out.push_str(&if run >= 2 {
-            format!("{mi:02}")
-          } else {
-            mi.to_string()
-          });
-        } else {
-          let m = mo as usize - 1;
-          out.push_str(&match run {
-            1 => mo.to_string(),
-            2 => format!("{mo:02}"),
-            3 => MONTHS[m][..3].to_string(),
-            _ => MONTHS[m].to_string(),
-          });
-        }
-      }
-      's' => out.push_str(&if run >= 2 {
-        format!("{s:02}")
-      } else {
-        s.to_string()
-      }),
-      'a'
-        if fmt[fmt.char_indices().nth(i).map_or(0, |(b, _)| b)..]
-          .to_lowercase()
-          .starts_with("am/pm") =>
-      {
-        out.push_str(if h < 12 { "AM" } else { "PM" });
-        i += 5;
-        continue;
-      }
-      _ => {
-        out.push(c);
-        i += 1;
-        continue;
-      }
-    }
-    if lc.is_ascii_alphabetic() {
-      last_was_hour = false;
-    }
-    i += run;
-  }
-  Some(out)
+  crate::numfmt::text_function(n, &fmt)
+    .map(Value::Text)
+    .ok_or(ErrorKind::Value)
 }
 
 /// SUBSTITUTE(text, old, new, [instance]): every occurrence, or only the n-th.
@@ -1902,6 +1773,367 @@ fn npv(ctx: &Ctx, args: &[Expr]) -> R {
       .enumerate()
       .map(|(i, x)| x / (1.0 + r).powi(i as i32 + 1))
       .sum(),
+  ))
+}
+
+// ---- fourth set: finance, references, statistics, dates, text
+
+/// RATE: the interest rate per period, by Newton's method (like common spreadsheets, `#NUM!` when it does
+/// not converge).
+fn rate(ctx: &Ctx, args: &[Expr]) -> R {
+  let (n, p, pv, fv, t) = finance_args(ctx, args)?;
+  let mut r = match args.get(5) {
+    Some(e) => num(ctx, e)?,
+    None => 0.1,
+  };
+  let f = |r: f64| {
+    if r.abs() < 1e-12 {
+      pv + p * n + fv
+    } else {
+      let g = (1.0 + r).powf(n);
+      pv * g + p * (1.0 + r * t) * (g - 1.0) / r + fv
+    }
+  };
+  for _ in 0..200 {
+    let y = f(r);
+    let h = 1e-7 * r.abs().max(1e-4);
+    let d = (f(r + h) - f(r - h)) / (2.0 * h);
+    if d == 0.0 || !d.is_finite() {
+      break;
+    }
+    let next = r - y / d;
+    if !next.is_finite() || next <= -1.0 {
+      break;
+    }
+    if (next - r).abs() < 1e-12 {
+      return Ok(Value::number(next));
+    }
+    r = next;
+  }
+  if f(r).abs() < 1e-7 {
+    Ok(Value::number(r))
+  } else {
+    Err(ErrorKind::Num)
+  }
+}
+
+/// NPER: the number of periods.
+fn nper(ctx: &Ctx, args: &[Expr]) -> R {
+  let (r, p, pv, fv, t) = finance_args(ctx, args)?;
+  if r == 0.0 {
+    if p == 0.0 {
+      return Err(ErrorKind::Num);
+    }
+    return Ok(Value::number(-(pv + fv) / p));
+  }
+  let a = p * (1.0 + r * t);
+  let x = (a - fv * r) / (a + pv * r);
+  if x <= 0.0 {
+    return Err(ErrorKind::Num);
+  }
+  Ok(Value::number(x.ln() / (1.0 + r).ln()))
+}
+
+/// IRR: the rate at which the values (first at time 0) have a net present value of 0.
+fn irr(ctx: &Ctx, args: &[Expr]) -> R {
+  let v = numbers(ctx, &args[..1])?;
+  if !v.iter().any(|x| *x > 0.0) || !v.iter().any(|x| *x < 0.0) {
+    return Err(ErrorKind::Num);
+  }
+  let mut r = match args.get(1) {
+    Some(e) => num(ctx, e)?,
+    None => 0.1,
+  };
+  for _ in 0..200 {
+    let (mut y, mut d) = (0.0, 0.0);
+    for (i, x) in v.iter().enumerate() {
+      let k = i as f64;
+      y += x / (1.0 + r).powf(k);
+      d -= k * x / (1.0 + r).powf(k + 1.0);
+    }
+    if d == 0.0 {
+      break;
+    }
+    let next = r - y / d;
+    if !next.is_finite() || next <= -1.0 {
+      break;
+    }
+    if (next - r).abs() < 1e-12 {
+      return Ok(Value::number(next));
+    }
+    r = next;
+  }
+  Err(ErrorKind::Num)
+}
+
+/// XNPV(rate, values, dates): values discounted by days / 365 from the first date.
+fn xnpv(ctx: &Ctx, args: &[Expr]) -> R {
+  let r = num(ctx, &args[0])?;
+  let (v, d) = (ctx.grid(&args[1])?, ctx.grid(&args[2])?);
+  if v.values.len() != d.values.len() || v.values.is_empty() {
+    return Err(ErrorKind::Num);
+  }
+  let as_num = |x: &Value| x.as_number();
+  let d0 = as_num(&d.values[0])?;
+  let mut total = 0.0;
+  for (x, day) in v.values.iter().zip(&d.values) {
+    let (x, day) = (as_num(x)?, as_num(day)?);
+    if day < d0 {
+      return Err(ErrorKind::Num);
+    }
+    total += x / (1.0 + r).powf((day - d0) / 365.0);
+  }
+  Ok(Value::number(total))
+}
+
+/// The value of a reference function in a single-value place: one cell, else `#VALUE!`.
+fn single_ref(ctx: &Ctx, name: &str, args: &[Expr]) -> R {
+  match ctx.reference(&Expr::Call(name.into(), args.to_vec())) {
+    Some(Ok((id, lo, hi))) if lo == hi => Ok(ctx.book.value(id, lo)),
+    Some(Ok(_)) | None => Err(ErrorKind::Value),
+    Some(Err(e)) => Err(e),
+  }
+}
+
+fn offset(ctx: &Ctx, args: &[Expr]) -> R {
+  single_ref(ctx, "OFFSET", args)
+}
+
+fn indirect(ctx: &Ctx, args: &[Expr]) -> R {
+  single_ref(ctx, "INDIRECT", args)
+}
+
+/// CHOOSE(index, value1, ...): only the chosen value is calculated.
+fn choose(ctx: &Ctx, args: &[Expr]) -> R {
+  let i = num(ctx, &args[0])?.trunc();
+  if i < 1.0 || i as usize >= args.len() {
+    return Err(ErrorKind::Value);
+  }
+  match ctx.eval(&args[i as usize]) {
+    Value::Error(e) => Err(e),
+    v => Ok(v),
+  }
+}
+
+fn dims(ctx: &Ctx, e: &Expr) -> Result<(usize, usize), ErrorKind> {
+  let g = ctx.grid(e)?;
+  Ok((g.rows, g.cols))
+}
+
+fn rows(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::Number(dims(ctx, &args[0])?.0 as f64))
+}
+
+fn columns(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::Number(dims(ctx, &args[0])?.1 as f64))
+}
+
+/// Empty cells and empty texts (`=""`) of a range.
+fn countblank(ctx: &Ctx, args: &[Expr]) -> R {
+  let g = ctx.grid(&args[0])?;
+  let n = g
+    .values
+    .iter()
+    .filter(|v| matches!(v, Value::Empty) || matches!(v, Value::Text(t) if t.is_empty()))
+    .count();
+  Ok(Value::Number(n as f64))
+}
+
+fn sumsq(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(
+    numbers(ctx, args)?.iter().map(|x| x * x).sum(),
+  ))
+}
+
+/// Pairs (y, x) of two equally long ranges where both are numbers.
+fn pairs(ctx: &Ctx, ys: &Expr, xs: &Expr) -> Result<Vec<(f64, f64)>, ErrorKind> {
+  let (y, x) = (ctx.grid(ys)?, ctx.grid(xs)?);
+  if y.values.len() != x.values.len() {
+    return Err(ErrorKind::NA);
+  }
+  let mut out = Vec::new();
+  for (a, b) in y.values.iter().zip(&x.values) {
+    match (a, b) {
+      (Value::Error(e), _) | (_, Value::Error(e)) => return Err(*e),
+      (Value::Number(a), Value::Number(b)) => out.push((*a, *b)),
+      _ => {}
+    }
+  }
+  Ok(out)
+}
+
+/// Least squares sums: (mean y, mean x, sxy, sxx, syy).
+fn regression(p: &[(f64, f64)]) -> Result<(f64, f64, f64, f64, f64), ErrorKind> {
+  if p.len() < 2 {
+    return Err(ErrorKind::Div0);
+  }
+  let n = p.len() as f64;
+  let my = p.iter().map(|q| q.0).sum::<f64>() / n;
+  let mx = p.iter().map(|q| q.1).sum::<f64>() / n;
+  let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+  for (y, x) in p {
+    sxy += (x - mx) * (y - my);
+    sxx += (x - mx) * (x - mx);
+    syy += (y - my) * (y - my);
+  }
+  Ok((my, mx, sxy, sxx, syy))
+}
+
+fn correl(ctx: &Ctx, args: &[Expr]) -> R {
+  let (_, _, sxy, sxx, syy) = regression(&pairs(ctx, &args[0], &args[1])?)?;
+  if sxx == 0.0 || syy == 0.0 {
+    return Err(ErrorKind::Div0);
+  }
+  Ok(Value::number(sxy / (sxx * syy).sqrt()))
+}
+
+fn slope_of(ctx: &Ctx, ys: &Expr, xs: &Expr) -> Result<(f64, f64), ErrorKind> {
+  let (my, mx, sxy, sxx, _) = regression(&pairs(ctx, ys, xs)?)?;
+  if sxx == 0.0 {
+    return Err(ErrorKind::Div0);
+  }
+  let b = sxy / sxx;
+  Ok((b, my - b * mx))
+}
+
+fn slope(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(slope_of(ctx, &args[0], &args[1])?.0))
+}
+
+fn intercept(ctx: &Ctx, args: &[Expr]) -> R {
+  Ok(Value::number(slope_of(ctx, &args[0], &args[1])?.1))
+}
+
+fn rsq(ctx: &Ctx, args: &[Expr]) -> R {
+  let r = correl(ctx, args)?.as_number()?;
+  Ok(Value::number(r * r))
+}
+
+fn forecast(ctx: &Ctx, args: &[Expr]) -> R {
+  let x = num(ctx, &args[0])?;
+  let (b, a) = slope_of(ctx, &args[1], &args[2])?;
+  Ok(Value::number(a + b * x))
+}
+
+/// TIME(hour, minute, second): a time of day (wraps after 24 hours).
+fn time(ctx: &Ctx, args: &[Expr]) -> R {
+  let secs = num(ctx, &args[0])?.trunc() * 3600.0
+    + num(ctx, &args[1])?.trunc() * 60.0
+    + num(ctx, &args[2])?.trunc();
+  if secs < 0.0 {
+    return Err(ErrorKind::Num);
+  }
+  Ok(Value::number(secs.rem_euclid(86400.0) / 86400.0))
+}
+
+fn literal_kind(ctx: &Ctx, e: &Expr) -> Result<(f64, date::LiteralKind), ErrorKind> {
+  let t = text(ctx, e)?;
+  date::parse_literal(t.trim()).ok_or(ErrorKind::Value)
+}
+
+fn datevalue(ctx: &Ctx, args: &[Expr]) -> R {
+  match literal_kind(ctx, &args[0])? {
+    (n, date::LiteralKind::Date | date::LiteralKind::DateTime) => Ok(Value::Number(n.floor())),
+    _ => Err(ErrorKind::Value),
+  }
+}
+
+fn timevalue(ctx: &Ctx, args: &[Expr]) -> R {
+  match literal_kind(ctx, &args[0])? {
+    (n, date::LiteralKind::Time | date::LiteralKind::DateTime) => Ok(Value::number(n.fract())),
+    _ => Err(ErrorKind::Value),
+  }
+}
+
+/// WEEKNUM(date, [type]): week 1 contains January 1; weeks start on Sunday (type 1), Monday
+/// (2, 11), Tuesday (12) ... Sunday (17); type 21 is the ISO week.
+fn weeknum(ctx: &Ctx, args: &[Expr]) -> R {
+  let n = num(ctx, &args[0])?.floor();
+  let kind = match args.get(1) {
+    Some(e) => num(ctx, e)? as i64,
+    None => 1,
+  };
+  let start = match kind {
+    1 | 17 => 6,
+    2 | 11 => 0,
+    12..=16 => kind - 11,
+    21 => return iso_week(n),
+    _ => return Err(ErrorKind::Num),
+  };
+  let (y, _, _) = date::ymd(n).ok_or(ErrorKind::Num)?;
+  let jan1 = date::from_ymd(i64::from(y), 1, 1).ok_or(ErrorKind::Num)?;
+  let wd = date::weekday_from_monday(jan1).ok_or(ErrorKind::Num)? as i64;
+  let shift = (wd - start).rem_euclid(7) as f64;
+  Ok(Value::Number(((n - jan1 + shift) / 7.0).floor() + 1.0))
+}
+
+fn iso_week(n: f64) -> R {
+  use chrono::Datelike;
+  let (y, m, d) = date::ymd(n).ok_or(ErrorKind::Num)?;
+  // Only the fictitious 1900-02-29 is no real date.
+  let day = chrono::NaiveDate::from_ymd_opt(y, m, d)
+    .or_else(|| chrono::NaiveDate::from_ymd_opt(y, m, 28))
+    .ok_or(ErrorKind::Num)?;
+  Ok(Value::Number(f64::from(day.iso_week().week())))
+}
+
+fn isoweeknum(ctx: &Ctx, args: &[Expr]) -> R {
+  iso_week(num(ctx, &args[0])?.floor())
+}
+
+/// Windows-1252 characters of the bytes 0x80..=0x9F (`\0` = unused).
+const CP1252: [char; 32] = [
+  '€', '\0', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\0', 'Ž', '\0', '\0', '‘',
+  '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\0', 'ž', 'Ÿ',
+];
+
+/// CHAR(number): the Windows-1252 character of a code 1..255, like common spreadsheets.
+fn char_fn(ctx: &Ctx, args: &[Expr]) -> R {
+  let n = num(ctx, &args[0])?.trunc();
+  let c = match n as u32 {
+    1..=127 | 160..=255 if (1.0..=255.0).contains(&n) => char::from_u32(n as u32),
+    128..=159 => Some(CP1252[n as usize - 128]).filter(|c| *c != '\0'),
+    _ => None,
+  };
+  c.map(|c| Value::Text(c.to_string()))
+    .ok_or(ErrorKind::Value)
+}
+
+/// CODE(text): the Windows-1252 code of the first character (63 = `?` when it has none).
+fn code(ctx: &Ctx, args: &[Expr]) -> R {
+  let t = text(ctx, &args[0])?;
+  let c = t.chars().next().ok_or(ErrorKind::Value)?;
+  let n = match c as u32 {
+    1..=127 | 160..=255 => c as u32,
+    _ => CP1252
+      .iter()
+      .position(|x| *x == c)
+      .map_or(63, |i| i as u32 + 128),
+  };
+  Ok(Value::Number(f64::from(n)))
+}
+
+fn unichar(ctx: &Ctx, args: &[Expr]) -> R {
+  let n = num(ctx, &args[0])?.trunc();
+  if n < 1.0 {
+    return Err(ErrorKind::Value);
+  }
+  char::from_u32(n as u32)
+    .map(|c| Value::Text(c.to_string()))
+    .ok_or(ErrorKind::Value)
+}
+
+fn unicode(ctx: &Ctx, args: &[Expr]) -> R {
+  let t = text(ctx, &args[0])?;
+  let c = t.chars().next().ok_or(ErrorKind::Value)?;
+  Ok(Value::Number(f64::from(c as u32)))
+}
+
+/// CLEAN(text): without control characters (codes 0..31).
+fn clean(ctx: &Ctx, args: &[Expr]) -> R {
+  let t = text(ctx, &args[0])?;
+  Ok(Value::Text(
+    t.chars().filter(|c| (*c as u32) >= 32).collect(),
   ))
 }
 

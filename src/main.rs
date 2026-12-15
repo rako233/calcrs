@@ -14,6 +14,7 @@ mod graphics;
 mod history;
 mod keymap;
 mod menu;
+mod numfmt;
 mod pdf;
 mod series;
 mod theme;

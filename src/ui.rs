@@ -42,6 +42,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
   draw_menu(f, app, menu);
   draw_edit_line(f, app, edit);
   let layout = draw_table(f, app, table);
+  draw_borders(f, app, &layout);
   draw_filter_marks(f, app, &layout);
   draw_note_marks(f, app, &layout);
   // Painted images (Sixel, iTerm2) would cover menus and dialogs: hidden while one is open.
@@ -71,6 +72,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Replace => draw_replace_dialog(f, app),
     Mode::Filter => draw_filter_dialog(f, app),
     Mode::Validation => draw_validation_dialog(f, app),
+    Mode::Print => draw_print_dialog(f, app),
     Mode::Pick { item } => draw_pick(f, app, item),
     _ => {}
   }
@@ -133,7 +135,7 @@ fn swatch_spans<'a>(from: u8, to: u8, choice: usize, focused: bool, st: &Styles)
 fn draw_format_dialog(f: &mut Frame, app: &App) {
   let Some(d) = &app.dialog else { return };
   let st = &app.styles;
-  let inner = popup(f, "Format", 66, 20, st.menu);
+  let inner = popup(f, "Format", 66, 22, st.menu);
   let focused = d.focused();
   let tri = |v: Option<bool>| match v {
     None => 0,
@@ -243,6 +245,29 @@ fn draw_format_dialog(f: &mut Frame, app: &App) {
           .format
           .decimals
           .map_or("inherit".to_string(), |n| n.to_string());
+        spans.extend(choice_spans(&[format!("‹ {v} ›")], 0, is_focused, st));
+        lines.push(Line::from(spans));
+      }
+      Field::Code => {
+        let text = if d.code_text.is_empty() && !is_focused {
+          Span::styled(" inherit (e.g. #,##0.00;[Red]-#,##0.00)", st.menu_disabled)
+        } else {
+          let cursor = if is_focused { "█" } else { "" };
+          let style = if is_focused {
+            st.menu_selected
+          } else {
+            st.menu
+          };
+          Span::styled(format!(" {}{cursor}", d.code_text), style)
+        };
+        spans.push(text);
+        lines.push(Line::from(spans));
+      }
+      Field::Border => {
+        let v = d
+          .format
+          .border
+          .map_or("inherit".to_string(), crate::format::border::name);
         spans.extend(choice_spans(&[format!("‹ {v} ›")], 0, is_focused, st));
         lines.push(Line::from(spans));
       }
@@ -474,6 +499,54 @@ fn draw_settings_dialog(f: &mut Frame, app: &App) {
 }
 
 /// The AutoFilter's header cells get `▾` in their last character (`▼` when filtered).
+/// Cell borders in a character grid: a right border is `│` in the cell's gap (its last
+/// character), a left one in the gap of the column before; a bottom border underlines the
+/// cell, a top one the row above it on screen.
+fn draw_borders(f: &mut Frame, app: &App, layout: &TableLayout) {
+  use crate::format::border::*;
+  let (book, sheet) = (&app.book, app.active_sheet);
+  if !book.has_borders(sheet) {
+    return;
+  }
+  let buf = f.buffer_mut();
+  let mut underline = |x: u16, w: u16, y: u16| {
+    for cx in x..x + w {
+      if let Some(cell) = buf.cell_mut((cx, y)) {
+        cell.modifier.insert(Modifier::UNDERLINED);
+      }
+    }
+  };
+  let mut bars = Vec::new();
+  for &(row, y) in &layout.rows {
+    for &(col, x, w) in &layout.cols {
+      let m = book
+        .display_format(sheet, CellAddr::new(col, row))
+        .border
+        .unwrap_or(0);
+      if m == 0 || w == 0 {
+        continue;
+      }
+      if m & BOTTOM != 0 {
+        underline(x, w, y);
+      }
+      if m & TOP != 0 && y > 0 {
+        underline(x, w, y - 1);
+      }
+      if m & RIGHT != 0 {
+        bars.push((x + w - 1, y));
+      }
+      if m & LEFT != 0 && x > 0 {
+        bars.push((x - 1, y));
+      }
+    }
+  }
+  for (x, y) in bars {
+    if let Some(cell) = buf.cell_mut((x, y)) {
+      cell.set_symbol("│");
+    }
+  }
+}
+
 /// Cells with a note get a red `◥` in their last character (the gap), like the usual triangle.
 fn draw_note_marks(f: &mut Frame, app: &App, layout: &TableLayout) {
   let notes = &app.book.sheets[app.active_sheet].notes;
@@ -616,6 +689,104 @@ fn draw_validation_dialog(f: &mut Frame, app: &App) {
     st.menu_disabled,
   )));
   let inner = popup(f, "Data validation", 72, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_print_dialog(f: &mut Frame, app: &App) {
+  use crate::dialog::PrintDialog as P;
+  let Some(d) = &app.print_dialog else { return };
+  let st = &app.styles;
+  let style = |field: usize| {
+    if d.field == field {
+      st.menu_selected
+    } else {
+      st.menu
+    }
+  };
+  let label = |text: &str, field: usize| Span::styled(format!(" {text:<15}"), style(field));
+  let input = |text: &str, field: usize, empty: &str| {
+    if text.is_empty() && d.field != field {
+      return Span::styled(format!(" {empty}"), st.menu_disabled);
+    }
+    let cursor = if d.field == field { "█" } else { "" };
+    Span::styled(format!(" {text}{cursor}"), style(field))
+  };
+  let choice = |opts: &[&str], sel: usize, field: usize| -> Vec<Span<'static>> {
+    let opts: Vec<String> = opts.iter().map(|o| o.to_string()).collect();
+    choice_spans(&opts, sel, d.field == field, st)
+  };
+  let yes_no = |on: bool| (!on) as usize;
+  let s = &d.settings;
+  let line = |mut first: Vec<Span<'static>>, rest: Vec<Span<'static>>| {
+    first.extend(rest);
+    Line::from(first)
+  };
+  let lines = vec![
+    Line::from(vec![
+      label("Area", P::AREA),
+      input(&d.area, P::AREA, "the used area of the sheet"),
+    ]),
+    line(
+      vec![label("Paper", P::PAPER)],
+      choice(
+        &["A4", "Letter", "Legal", "A3"],
+        crate::pdf::Paper::ALL
+          .iter()
+          .position(|p| *p == s.paper)
+          .unwrap_or(0),
+        P::PAPER,
+      ),
+    ),
+    line(
+      vec![label("Orientation", P::ORIENTATION)],
+      choice(
+        &["auto", "portrait", "landscape"],
+        crate::pdf::Orientation::ALL
+          .iter()
+          .position(|o| *o == s.orientation)
+          .unwrap_or(0),
+        P::ORIENTATION,
+      ),
+    ),
+    line(
+      vec![label("Fit to width", P::FIT)],
+      choice(&["yes", "no"], yes_no(s.fit_width), P::FIT),
+    ),
+    Line::from(vec![
+      label("Repeat rows", P::REPEAT),
+      input(&d.repeat, P::REPEAT, "none (e.g. 1 or 1:2)"),
+    ]),
+    line(
+      vec![label("Headings", P::HEADINGS)],
+      choice(&["yes", "no"], yes_no(s.headings), P::HEADINGS),
+    ),
+    line(
+      vec![label("Gridlines", P::GRID)],
+      choice(&["yes", "no"], yes_no(s.gridlines), P::GRID),
+    ),
+    Line::from(vec![label("File", P::FILE), input(&d.file, P::FILE, "")]),
+    Line::from(""),
+    Line::from(Span::styled(
+      " The page setup is kept with the sheet (and written to .xlsx).",
+      st.menu_disabled,
+    )),
+    Line::from(Span::styled(
+      {
+        let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+        format!(
+          " {} print  {} cancel  {}/{} change  {}/{} field",
+          key(Action::DialogOk),
+          key(Action::DialogCancel),
+          key(Action::DialogLeft),
+          key(Action::DialogRight),
+          key(Action::DialogPrev),
+          key(Action::DialogNext),
+        )
+      },
+      st.menu_disabled,
+    )),
+  ];
+  let inner = popup(f, "Print to PDF", 72, lines.len() as u16 + 2, st.menu);
   f.render_widget(Paragraph::new(lines).style(st.menu), inner);
 }
 
@@ -2649,6 +2820,36 @@ mod tests {
     (0..h)
       .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
       .collect()
+  }
+
+  #[test]
+  fn borders_in_the_table() {
+    use crate::format::{Format, border};
+    let mut app = App::new(crate::config::Settings::default());
+    app.book.set_cell(0, CellAddr::new(0, 0), "x");
+    app.book.set_format(
+      0,
+      CellAddr::new(1, 1),
+      Format {
+        border: Some(border::ALL),
+        ..Format::default()
+      },
+    );
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 8)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer().clone();
+    // Row 2 is on screen line 4, column B at x 15..25 (gap at 24), A's gap at 14.
+    assert_eq!(buf[(24, 4)].symbol(), "│", "right");
+    assert_eq!(buf[(14, 4)].symbol(), "│", "left: A's gap");
+    assert!(
+      buf[(18, 4)].modifier.contains(Modifier::UNDERLINED),
+      "bottom"
+    );
+    assert!(
+      buf[(18, 3)].modifier.contains(Modifier::UNDERLINED),
+      "top: row above"
+    );
+    assert!(!buf[(18, 5)].modifier.contains(Modifier::UNDERLINED));
   }
 
   #[test]

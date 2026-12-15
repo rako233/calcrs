@@ -26,6 +26,7 @@ unknown name `#NAME?`.
 | `PI()` | 3.14159… |
 | `EXP(number)`, `LN(number)` | e to the power / natural logarithm |
 | `LOG(number, [base])`, `LOG10(number)` | logarithm (default base 10) |
+| `SUMSQ(number1, ...)` | sum of the squares |
 
 ## Statistics
 
@@ -37,6 +38,12 @@ unknown name `#NAME?`.
 | `VAR(number1, ...)`, `VAR.S(...)`, `VARP(...)`, `VAR.P(...)` | variance of a sample / population |
 | `LARGE(range, k)`, `SMALL(range, k)` | the k-th largest / smallest number (`#NUM!` when k is out of range) |
 | `RANK(number, range, [ascending])` | the number's rank in the range (1 = largest; ascending when the 3rd argument is non-zero), `#N/A` when it is not in it |
+| `CORREL(array1, array2)` | correlation coefficient of the pairs where both are numbers |
+| `SLOPE(known_ys, known_xs)`, `INTERCEPT(...)`, `RSQ(...)` | slope, intercept and R² of the least squares line |
+| `FORECAST(x, known_ys, known_xs)`, `FORECAST.LINEAR(...)` | the line's value at `x` |
+| `COUNTBLANK(range)` | empty cells (and empty texts `""`) |
+
+The paired functions need ranges of the same size (`#N/A` otherwise).
 
 ## Logic
 
@@ -70,6 +77,9 @@ unknown name `#NAME?`.
 | `VALUE(text)` | a text read as a number (also dates, times, `12%`) |
 | `TEXTJOIN(delimiter, ignore_empty, text1, ...)` | the texts joined with the delimiter; ranges allowed |
 | `EXACT(text1, text2)` | TRUE when equal, case-sensitive |
+| `CHAR(number)`, `CODE(text)` | character of a code 1…255 / code of the first character (Windows-1252, like common spreadsheets) |
+| `UNICHAR(number)`, `UNICODE(text)` | the same with Unicode code points |
+| `CLEAN(text)` | without control characters |
 
 ## Conditional counting and sums
 
@@ -107,6 +117,14 @@ real `*`. `""` matches empty cells.
 | `MATCH(value, range, [match_type])` | position of `value` in a row/column |
 | `INDEX(range, row, [column])` | the cell at a position |
 | `NA()` | the error `#N/A` |
+| `CHOOSE(index, value1, ...)` | the index-th value (only that one is calculated; a chosen range works as a range: `SUM(CHOOSE(2, A1:A9, B1:B9))`) |
+| `OFFSET(reference, rows, columns, [height], [width])` | the range moved by rows/columns, with another size if given: `SUM(OFFSET(A1, 0, 0, COUNT(A:A), 1))` |
+| `INDIRECT(text)` | the reference written in a text: `INDIRECT("B" & 5)`, `INDIRECT("Data!A1:A9")`, a name |
+| `ROWS(range)`, `COLUMNS(range)` | number of rows / columns |
+
+`OFFSET` and `INDIRECT` are recalculated with every change (common spreadsheets do the same), since the
+cells they read are not known in advance. A reference outside the sheet or text that is no
+reference gives `#REF!`.
 
 - `VLOOKUP`/`HLOOKUP` without 4th argument or with TRUE are *approximate*: the list must be
   sorted ascending and the largest value ≤ the searched one is found. Use `FALSE` for an
@@ -147,6 +165,10 @@ real `*`. `""` matches empty cells.
 | `DATEDIF(start, end, unit)` | difference in `"Y"` years, `"M"` months, `"D"` days, `"YM"` months without years, `"MD"` days without months, `"YD"` days without years (`#NUM!` when start is after end) |
 | `NETWORKDAYS(start, end, [holidays])` | working days (Monday to Friday) from start to end, both included, without the holiday dates |
 | `WORKDAY(start, days, [holidays])` | the date that many working days later (earlier when negative) |
+| `TIME(hour, minute, second)` | a time (wraps after 24 hours) |
+| `DATEVALUE(text)`, `TIMEVALUE(text)` | the date / time in a text (`DATEVALUE("2026-12-24")`) |
+| `WEEKNUM(date, [type])` | week number; week 1 contains January 1; type 1 (default) weeks start on Sunday, 2 Monday, 11–17 Monday…Sunday, 21 ISO |
+| `ISOWEEKNUM(date)` | ISO week number |
 
 ## Finance
 
@@ -156,6 +178,10 @@ real `*`. `""` matches empty cells.
 | `FV(rate, periods, payment, [present_value], [type])` | future value |
 | `PV(rate, periods, payment, [future_value], [type])` | present value |
 | `NPV(rate, value1, ...)` | net present value of payments at the end of each period |
+| `RATE(periods, payment, present_value, [future_value], [type], [guess])` | interest rate per period |
+| `NPER(rate, payment, present_value, [future_value], [type])` | number of periods |
+| `IRR(values, [guess])` | internal rate of return of payments in equal periods (the first at time 0) |
+| `XNPV(rate, values, dates)` | net present value of payments on given dates |
 
 Like common spreadsheets, money paid out is negative: `=PMT(5%/12, 360, 200000)` is −1073.64. `type` 1
 means payments at the start of each period.
