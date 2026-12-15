@@ -136,6 +136,10 @@ pub static MENUS: &[Menu] = &[
       item("Se&lect chart", Action::SelectChart),
       item("&Edit chart…", Action::EditChart),
       item("Dele&te chart", Action::DeleteChart),
+      item("C&opy chart", Action::CopyChart),
+      item("&Paste chart", Action::PasteChart),
+      item("D&uplicate chart", Action::DuplicateChart),
+      item("E&xport chart as PNG…", Action::ExportChart),
     ],
   },
 ];

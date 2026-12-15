@@ -41,10 +41,10 @@ a menu line, an edit line and the table. It stores workbooks as plain YAML text 
   - colour scales, data bars and icon sets.
 - **Charts:** line, column, bar, area, scatter, histogram, pie and combo charts (also
   stacked, with a second value axis, log scales, data labels, trendlines, gridlines, axis
-  titles) in the style of matplotlib.
-  They float over the sheet, can be dragged and resized with the mouse or the keyboard,
-  and follow the data. They need a terminal with the Kitty graphics protocol (kitty,
-  Ghostty), and also work inside tmux.
+  titles) in the style of matplotlib, with the cells' number formats. They float over the
+  sheet, can be dragged and resized with the mouse or the keyboard, copied, duplicated and
+  exported as PNG, and follow the data. They need a terminal with the Kitty graphics
+  protocol (kitty, Ghostty), and also work inside tmux.
 - **Mouse:** click cells, drag to select, scroll with the wheel.
 - **Dates:** dates are serial numbers like Excel's. You can type dates in your own date
   format.

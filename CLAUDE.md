@@ -407,8 +407,8 @@ No vim-style text editing. There are distinct modes, shown in the status line:
 - **Chart** (status `CHART`, keymap `chart`): a selected chart is moved and resized (see
   "Charts").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
-  Rename, Go to target, Find text, command line, CSV export file). `Enter` accepts,
-  `Esc` cancels.
+  Rename, Go to target, Find text, command line, CSV export file, chart PNG file). `Enter`
+  accepts, `Esc` cancels.
 
 Key bindings are configurable like vim mappings: per mode (`navigate`, `edit`, `menu`, `dialog`,
 `chart`; prompts use the `edit` map), in `config.yaml`, mapping a key or a **key sequence** to a named action. User entries
@@ -460,6 +460,7 @@ layer. Current actions:
   `freeze_top_row`, `freeze_first_column`, `go_to`, `find`, `find_next`, `find_previous`,
   `fill_down`, `fill_right`, `fill_series_down`, `fill_series_right`, `command`, `export_csv`, `settings`, `conditional_formats`,
   `new_conditional_rule`, `new_chart`, `select_chart`, `edit_chart`, `delete_chart`,
+  `copy_chart`, `paste_chart`, `duplicate_chart`, `export_chart`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
@@ -467,7 +468,8 @@ layer. Current actions:
 - Menu: `menu_left`, `menu_right`, `menu_up`, `menu_down`, `menu_select`, `menu_close`.
 - Chart: `chart_left`, `chart_right`, `chart_up`, `chart_down`, `chart_wider`,
   `chart_narrower`, `chart_taller`, `chart_shorter`, `chart_next`, `chart_previous`,
-  `chart_edit`, `chart_delete`, `chart_done`.
+  `chart_edit`, `chart_delete`, `chart_copy`, `chart_duplicate`, `chart_export`,
+  `chart_done`.
 - Dialog: `dialog_next`, `dialog_prev`, `dialog_left`, `dialog_right`, `dialog_delete`,
   `dialog_move_up`, `dialog_move_down`, `dialog_new`, `dialog_ok`, `dialog_cancel`.
 - Edit: `commit_down`, `commit_right`, `cancel`, `cursor_left/right`, `cursor_word_left/right`,
@@ -486,9 +488,10 @@ down / right, `v v` / `v c` / `v f` paste / content only /
 format only, `w` save, `e` export CSV, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `p n` / `p s` / `p e` / `p d` new / select / edit /
-delete chart, `:` command line. Chart: arrows move, `shift+left/right` narrower/wider,
-`shift+up/down` shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete`
-delete, `esc` done. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
+delete chart, `p c` / `p v` / `p u` / `p p` copy / paste / duplicate / export chart, `:`
+command line. Chart: arrows move, `shift+left/right` narrower/wider, `shift+up/down`
+shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` delete,
+`ctrl+c` copy, `ctrl+d` duplicate, `ctrl+e` export, `esc` done. Edit: `enter` / `tab` commit down/right, `esc` cancel, arrows,
 `ctrl+left/right` word jump, `home`/`end`, `backspace`, `delete`. Dialog: `tab`/`down` next,
 `backtab`/`up` previous, `left`/`right` change, `delete`/`backspace` inherit (or remove),
 `shift+up/down` move, `insert` new, `enter` OK, `esc` cancel.
@@ -942,6 +945,27 @@ with the Kitty graphics protocol in a matplotlib-like style.
     several series overlap see-through (alpha 0.6). Categories are not used.
   - Dialog: Data labels (not pie), Lines and Log scale (x) (scatter), Log scale, Bin width
     (histogram, number text, empty = auto). The dialog is 76 columns wide.
+- **Number formats** (decided 2026-12-15): `RenderJob.formats` (`chart::NumFormats`): per
+  series the display format of its first number cell, the format of the first number of
+  the label cells (scatter x), and the `NumberSettings`; set by `App::chart_job`, part of
+  the image hash. Axis ticks and data labels use `format::display_value`; plain formats
+  (general, no decimals/grouping) keep the compact style (`tick` for axes, 4 significant
+  digits for labels, `1e7` on log axes). Value axis: first series on it; right axis: its
+  first series; scatter x: the x values; histogram x: the values (counts plain). 100%
+  stacking keeps `%` shares; trendline equations stay plain. The number of horizontal
+  axis labels is fitted to their formatted width (`fit`, at most 8 numeric / 12
+  categories / 6 values).
+- **Copy, paste, duplicate, export** (decided 2026-12-15): `copy_chart` (`<leader> p c`,
+  chart mode `ctrl+c`) keeps the chart and its sheet in `App.chart_clip`; `paste_chart`
+  (`<leader> p v`) adds it with the anchor at the cursor (any sheet; on another sheet the
+  same range of that sheet is shown, the status line says so); `duplicate_chart`
+  (`<leader> p u`, chart mode `ctrl+d`) adds a copy offset by 1 column and 2 rows. Each is
+  one undo step and selects the new chart. `export_chart` (`<leader> p p`, chart mode
+  `ctrl+e`, command `export_chart [file]`/`export_chart! file`) writes the chart at the
+  cursor (or the first) as PNG at twice the terminal cell size (9 x 18 px cells without
+  graphics), theme colors; prompt `PromptKind::ExportChart` suggests
+  `<stem>-<sheet>-chart<N>.png`, adds `.png`, asks before overwriting (like CSV export);
+  written atomically (`file::write_bytes_atomic`).
 - **Own text rasterizing** (decided 2026-12-15): data labels, pie labels and the legend
   (box, samples, names) are drawn by `chart::draw_text` / `draw_legend` directly into the
   RGB buffer with `ab_glyph` (direct dependency, same version as plotters'): glyphs are
@@ -1111,7 +1135,8 @@ Concept (2026-12-09), implemented.
   **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
   rule…, Conditional formats…,
   Column wider, Column narrower, Fit column width), **Data** (Sort ascending, Sort
-  descending, Sort…, New chart…, Select chart, Edit chart…, Delete chart). Items without an action are shown disabled (none at the moment).
+  descending, Sort…, New chart…, Select chart, Edit chart…, Delete chart, Copy chart,
+  Paste chart, Duplicate chart, Export chart as PNG…). Items without an action are shown disabled (none at the moment).
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
   confirmation like `Open`/`Quit` when there are unsaved changes.
 - `&` in a label marks the accelerator letter (underlined). Accelerators are unique per menu and

@@ -7,6 +7,8 @@ use std::hash::{Hash, Hasher};
 use plotters::prelude::*;
 
 use crate::address::CellAddr;
+use crate::format::{Format, NumberKind, NumberSettings, display_value};
+use crate::value::Value;
 
 /// Chart types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -682,6 +684,26 @@ impl Chart {
     }
   }
 
+  /// The data cells of each series (without header and labels), in order.
+  pub fn series_cells(&self) -> Vec<Vec<CellAddr>> {
+    let (n_series, n_items) = self.dims();
+    let (s0, i0) = (u32::from(self.labels), u32::from(self.header));
+    (s0..n_series)
+      .map(|s| (i0..n_items).map(|i| self.cell(s, i)).collect())
+      .collect()
+  }
+
+  /// The label cells (category labels, scatter x values); empty without labels.
+  pub fn label_cells(&self) -> Vec<CellAddr> {
+    let (_, n_items) = self.dims();
+    if !self.labels {
+      return Vec::new();
+    }
+    (u32::from(self.header)..n_items)
+      .map(|i| self.cell(0, i))
+      .collect()
+  }
+
   /// Names of the series: the header cells, or `Series 1`, `Series 2`, ...
   pub fn series_names(&self, text: impl Fn(CellAddr) -> String) -> Vec<String> {
     let (n_series, _) = self.dims();
@@ -724,6 +746,7 @@ impl Chart {
       lines: self.lines,
       scale: self.scale,
       data,
+      formats: NumFormats::default(),
       px_w,
       px_h,
       font_px,
@@ -771,6 +794,46 @@ impl Hash for ChartData {
       s.name.hash(h);
       s.values.iter().map(bits).for_each(|b| b.hash(h));
     }
+  }
+}
+
+/// Number formats a chart shows its numbers in: per series (the display format of its first
+/// number cell), of the x values (scatter charts), and the separator/currency settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct NumFormats {
+  pub series: Vec<Format>,
+  pub x: Format,
+  pub numbers: NumberSettings,
+}
+
+impl NumFormats {
+  /// A number in a format; plain numbers (general, no decimals or grouping) are given to
+  /// `plain` (compact tick or label style).
+  fn show(&self, v: f64, f: &Format, plain: fn(f64) -> String) -> String {
+    if Self::is_plain(f) {
+      return plain(v);
+    }
+    display_value(&Value::Number(v), f, &self.numbers)
+  }
+
+  /// Whether a format shows numbers plainly (general, no decimals or grouping).
+  fn is_plain(f: &Format) -> bool {
+    matches!(f.number, None | Some(NumberKind::General))
+      && f.decimals.is_none()
+      && !f.thousands.unwrap_or(false)
+  }
+
+  /// Tick label of a log axis at log10 position `t` in a format.
+  fn log_tick(&self, t: &f64, span: f64, f: &Format) -> String {
+    if Self::is_plain(f) {
+      log_tick(t, span)
+    } else {
+      log_tick_with(t, span, |v| self.show(v, f, sig))
+    }
+  }
+
+  fn series(&self, i: usize) -> Format {
+    self.series.get(i).copied().unwrap_or_default()
   }
 }
 
@@ -838,6 +901,8 @@ pub struct RenderJob {
   pub lines: bool,
   pub scale: Scale,
   pub data: ChartData,
+  /// Number formats of the data, for axes and data labels.
+  pub formats: NumFormats,
   pub px_w: u32,
   pub px_h: u32,
   /// Height of a terminal cell in pixels: text is sized like the terminal's.
@@ -1595,6 +1660,25 @@ where
   // Right-axis values are drawn in left-axis units.
   let to_left = move |v: f64| vlo + (v - v2lo) / (v2hi - v2lo) * (vhi - vlo);
 
+  // Number formats: the value axis shows its first series' format, the right axis that of
+  // its first series, the x axis that of the x values (histograms: of the values).
+  let nf = &job.formats;
+  let axis_format = |on_right: bool| {
+    if kind == ChartKind::Histogram {
+      return Format::default();
+    }
+    (0..ns)
+      .find(|&i| right[i] == on_right)
+      .map(|i| nf.series(i))
+      .unwrap_or_default()
+  };
+  let (left_fmt, right_fmt) = (axis_format(false), axis_format(true));
+  let x_fmt = match kind {
+    ChartKind::Scatter => nf.x,
+    ChartKind::Histogram => nf.series(0),
+    _ => Format::default(),
+  };
+  let plain_tick = |v: f64| tick(&v);
   let horizontal = kind == ChartKind::Bar;
   let mut builder = ChartBuilder::on(root);
   builder.margin((fs * 0.8) as i32);
@@ -1612,10 +1696,20 @@ where
     .unwrap_or(1);
   // Integer digits, sign and (for small spans) decimals of the value ticks.
   let int_digits = |v: f64| format!("{}", v.abs().floor() as i64).len();
-  let chars = |lo: f64, hi: f64| {
+  let chars = |lo: f64, hi: f64, f: &Format| {
+    let shown = |v: f64| nf.show(v, f, plain_tick).chars().count();
     if log {
       return [lo.floor(), hi.ceil()]
-        .map(|k| log_tick(&k, hi - lo).chars().count())
+        .map(|k| shown(10f64.powf(k)))
+        .into_iter()
+        .max()
+        .unwrap_or(4)
+        + 1;
+    }
+    let general = nf.show(1.5, f, plain_tick) == "1.5";
+    if !general && !percent {
+      return [lo, hi, (lo + hi) / 2.0]
+        .map(shown)
         .into_iter()
         .max()
         .unwrap_or(4)
@@ -1627,7 +1721,7 @@ where
       + usize::from(percent)
       + 1
   };
-  let value_chars = chars(vlo, vhi);
+  let value_chars = chars(vlo, vhi, &left_fmt);
   let y_chars = if horizontal {
     longest_cat.min(20)
   } else {
@@ -1638,7 +1732,7 @@ where
     .x_label_area_size(label_area_x)
     .y_label_area_size(label_area_y);
   if has_right {
-    let w = fs * 0.62 * chars(v2lo, v2hi) as f64 + fs * 0.8 + title_room(&job.y2_title);
+    let w = fs * 0.62 * chars(v2lo, v2hi, &right_fmt) as f64 + fs * 0.8 + title_room(&job.y2_title);
     builder.right_y_label_area_size(w as u32);
   }
 
@@ -1703,29 +1797,54 @@ where
   };
   let value_label = |v: &f64| {
     if log {
-      log_tick(v, vhi - vlo)
+      nf.log_tick(v, vhi - vlo, &left_fmt)
     } else if percent {
       format!("{}%", tick(v))
     } else {
-      tick(v)
+      nf.show(*v, &left_fmt, plain_tick)
     }
   };
   let value2_label = |v: &f64| {
     if log {
-      log_tick(v, v2hi - v2lo)
+      nf.log_tick(v, v2hi - v2lo, &right_fmt)
     } else {
-      tick(v)
+      nf.show(*v, &right_fmt, plain_tick)
     }
   };
   let x_label = |v: &f64| {
     if x_log {
-      log_tick(v, chi - clo)
+      nf.log_tick(v, chi - clo, &x_fmt)
     } else {
-      tick(v)
+      nf.show(*v, &x_fmt, plain_tick)
     }
   };
   let axis = ShapeStyle::from(&fg).stroke_width(line_w);
-  let max_labels = n.clamp(1, 12);
+  // As many horizontal-axis labels as fit side by side (plot ~75% of the width, a gap of
+  // one font size between labels).
+  let fit = |label_w: f64| ((job.px_w as f64 * 0.75) / (label_w + fs)).floor().max(2.0) as usize;
+  let label_px = |t: &str| text_width(t, fs * 0.9);
+  let x_label_count = if numeric_x {
+    let widest = [clo, chi, (clo + chi) / 2.0]
+      .iter()
+      .map(|v| label_px(&x_label(v)))
+      .fold(0.0, f64::max);
+    fit(widest).min(8)
+  } else {
+    0
+  };
+  let widest_cat = d.categories.iter().map(|c| label_px(c)).fold(0.0, f64::max);
+  let max_labels = if horizontal {
+    n.clamp(1, 12)
+  } else {
+    n.clamp(1, 12).min(fit(widest_cat))
+  };
+  let value_x_count = {
+    let widest = [vlo, vhi]
+      .iter()
+      .map(|v| label_px(&value_label(v)))
+      .fold(0.0, f64::max);
+    fit(widest).min(6)
+  };
   {
     let mut mesh = chart.configure_mesh();
     // Gridlines: faint lines in the text color at the major ticks, under the data; the
@@ -1762,14 +1881,14 @@ where
     }
     if horizontal {
       mesh
-        .x_labels(6)
+        .x_labels(value_x_count)
         .x_label_formatter(&value_label)
         .y_labels(max_labels)
         .y_label_formatter(&cat_label);
     } else {
       mesh.y_labels(6).y_label_formatter(&value_label);
       if numeric_x {
-        mesh.x_labels(8).x_label_formatter(&x_label);
+        mesh.x_labels(x_label_count).x_label_formatter(&x_label);
       } else {
         mesh.x_labels(max_labels).x_label_formatter(&cat_label);
       }
@@ -1876,7 +1995,8 @@ where
         let (b, t) = raw_segs[si].get(i).copied().flatten()?;
         return Some(format!("{:.0}%", t - b));
       }
-      Some(sig(s.values.get(i).copied().flatten()?))
+      let f = nf.series(si);
+      Some(nf.show(s.values.get(i).copied().flatten()?, &f, sig))
     };
     match kinds[si] {
       ChartKind::Line => {
@@ -2251,8 +2371,8 @@ fn nice(x: f64) -> f64 {
     .unwrap_or(10.0 * p)
 }
 
-/// Tick label of a log axis at log10 position `t`: powers of ten (`1`, `100`, `1e7`); other
-/// ticks only when the axis spans less than two decades.
+/// Tick label of a plain log axis at log10 position `t`: powers of ten (`1`, `100`, `1e7`);
+/// other ticks (4 significant digits) only when the axis spans less than two decades.
 fn log_tick(t: &f64, span: f64) -> String {
   if (t - t.round()).abs() < 1e-9 {
     let k = t.round() as i32;
@@ -2262,8 +2382,16 @@ fn log_tick(t: &f64, span: f64) -> String {
       format!("1e{k}")
     };
   }
+  log_tick_with(t, span, sig)
+}
+
+/// `log_tick` with a number format (`show`) for all labels.
+fn log_tick_with(t: &f64, span: f64, show: impl Fn(f64) -> String) -> String {
+  if (t - t.round()).abs() < 1e-9 {
+    return show(10f64.powi(t.round() as i32));
+  }
   if span < 2.0 {
-    sig(10f64.powf(*t))
+    show(10f64.powf(*t))
   } else {
     String::new()
   }
@@ -2685,6 +2813,36 @@ mod tests {
   }
 
   #[test]
+  fn numbers_in_cell_formats() {
+    let nf = NumFormats::default();
+    let plain = |v: f64| tick(&v);
+    assert_eq!(nf.show(2.5, &Format::default(), plain), "2.5");
+    let money = Format {
+      number: Some(NumberKind::Currency),
+      ..Default::default()
+    };
+    assert_eq!(nf.show(1200.0, &money, plain), "$1,200.00");
+    let pct = Format {
+      number: Some(NumberKind::Percent),
+      ..Default::default()
+    };
+    assert_eq!(nf.show(0.25, &pct, plain), "25%");
+    let date = Format {
+      number: Some(NumberKind::Date),
+      ..Default::default()
+    };
+    assert_eq!(nf.show(46371.0, &date, plain), "2026-12-15");
+    let two = Format {
+      decimals: Some(2),
+      ..Default::default()
+    };
+    assert_eq!(nf.show(3.0, &two, plain), "3.00");
+    // Log axes: formatted powers of ten.
+    assert_eq!(nf.log_tick(&3.0, 4.0, &money), "$1,000.00");
+    assert_eq!(nf.log_tick(&8.0, 4.0, &Format::default()), "1e8");
+  }
+
+  #[test]
   fn log_ticks() {
     assert_eq!(log_tick(&2.0, 4.0), "100");
     assert_eq!(log_tick(&-2.0, 4.0), "0.01");
@@ -2873,6 +3031,46 @@ mod tests {
     c.data_labels = true;
     render("histogram", &c, normal);
     c.data_labels = false;
+    // Number formats: currency values, percent on the right axis, dates on scatter x.
+    let money = Format {
+      number: Some(NumberKind::Currency),
+      ..Default::default()
+    };
+    let pct = Format {
+      number: Some(NumberKind::Percent),
+      ..Default::default()
+    };
+    let mut job = {
+      let mut c = c.clone();
+      c.kind = ChartKind::Combo;
+      c.data_labels = true;
+      let mut data = sample();
+      data.series.push(Series {
+        name: "Margin".into(),
+        values: (1..=12).map(|x| Some(0.1 + x as f64 * 0.02)).collect(),
+      });
+      c.job(data, (600, 360), 18, ChartColors::default())
+    };
+    job.formats.series = vec![money, money, pct];
+    let png = job.png().unwrap();
+    if let Ok(dir) = std::env::var("CALCRS_CHART_DUMP") {
+      std::fs::write(format!("{dir}/combo-formats.png"), png).unwrap();
+    }
+    let mut dates = sample();
+    dates.xs = (0..12).map(|i| Some(46357.0 + 7.0 * i as f64)).collect();
+    let mut sc = c.clone();
+    sc.kind = ChartKind::Scatter;
+    sc.data_labels = false;
+    let mut job = sc.job(dates, (600, 360), 18, ChartColors::default());
+    job.formats.x = Format {
+      number: Some(NumberKind::Date),
+      ..Default::default()
+    };
+    job.formats.series = vec![money, money];
+    let png = job.png().unwrap();
+    if let Ok(dir) = std::env::var("CALCRS_CHART_DUMP") {
+      std::fs::write(format!("{dir}/scatter-dates.png"), png).unwrap();
+    }
     // Gridlines: value axis (horizontal bars: vertical lines), both axes.
     c.combo.clear();
     c.y2_title.clear();

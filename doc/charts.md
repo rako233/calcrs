@@ -123,7 +123,17 @@ Leave a field empty (shown as `auto`) for automatic scaling; you can set only on
 Numbers use `.` as decimal point (`,` works too). Min must be below max. Data outside the
 range is cut off at the frame.
 
-Cells that are not numbers (text, empty) leave gaps in the chart. Charts follow the data:
+Cells that are not numbers (text, empty) leave gaps in the chart.
+
+### Number formats
+
+Axes and data labels show numbers in the format of their cells: each series uses the
+format of its first number (currency, percent, decimals, date, ...), the value axis that of
+its first series (the right axis of a combo chart that of its first series there), and the
+x axis of a scatter chart that of the x values, so dates are shown as dates. Number
+settings (separators, currency symbol, date style) apply. Plain numbers are shown compactly
+(`2.5`, `20`). Exceptions: 100% stacking shows shares, histograms show counts, trendline
+equations are plain numbers. Charts follow the data:
 when a value changes, the chart is drawn again.
 
 ## Moving and resizing
@@ -153,6 +163,26 @@ default.)
 
 Everything you move and resize until `Esc` is one undo step, and the cursor goes back to
 where it was.
+
+## Copy, paste, duplicate
+
+- Data › Duplicate chart (`<leader> p u`, in chart mode `Ctrl+D`): a copy slightly below
+  and right of the chart, selected so you can move it.
+- Data › Copy chart (`<leader> p c`, in chart mode `Ctrl+C`) and Data › Paste chart
+  (`<leader> p v`): pastes the chart with its top-left corner at the cursor, also on another
+  sheet. A chart always shows its own sheet's cells, so on another sheet it shows the same
+  range there (the status line says so).
+
+Each is one undo step.
+
+## Export as PNG
+
+Data › Export chart as PNG… (`<leader> p p`, in chart mode `Ctrl+E`, command
+`export_chart [file]`) saves the chart at the cursor (or the sheet's first chart) as a PNG
+image, rendered at twice the resolution it has on screen and with the theme's chart colors.
+The prompt suggests `<workbook>-<sheet>-chart1.png` next to the workbook; `.png` is added
+when the name has no extension. An existing file is overwritten only after the prompt asked
+again; `export_chart! file` overwrites directly.
 
 ## Editing and deleting
 

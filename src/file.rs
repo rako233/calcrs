@@ -820,6 +820,11 @@ pub fn to_csv(wb: &Workbook, index: usize) -> String {
 
 /// Atomic write: a temp file in the same directory, synced, then renamed over the target.
 fn write_atomic(path: &Path, text: &str) -> anyhow::Result<()> {
+  write_bytes_atomic(path, text.as_bytes())
+}
+
+/// Write a file via a temp file in the same directory and a rename (no half-written file).
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
   let dir = path
     .parent()
     .filter(|p| !p.as_os_str().is_empty())
@@ -831,7 +836,7 @@ fn write_atomic(path: &Path, text: &str) -> anyhow::Result<()> {
   let tmp = dir.join(format!(".{name}.tmp"));
   let result = (|| {
     let mut f = fs::File::create(&tmp)?;
-    f.write_all(text.as_bytes())?;
+    f.write_all(bytes)?;
     f.sync_all()?;
     fs::rename(&tmp, path)
   })();

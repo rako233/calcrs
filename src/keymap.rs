@@ -322,6 +322,10 @@ actions! {
     SelectChart = "select_chart",
     EditChart = "edit_chart",
     DeleteChart = "delete_chart",
+    CopyChart = "copy_chart",
+    PasteChart = "paste_chart",
+    DuplicateChart = "duplicate_chart",
+    ExportChart = "export_chart",
   }
   Chart {
     ChartLeft = "chart_left",
@@ -336,6 +340,9 @@ actions! {
     ChartPrev = "chart_previous",
     ChartEdit = "chart_edit",
     ChartDelete = "chart_delete",
+    ChartCopy = "chart_copy",
+    ChartDuplicate = "chart_duplicate",
+    ChartExport = "chart_export",
     ChartDone = "chart_done",
   }
   Menu {
@@ -488,6 +495,10 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("<leader> p s", "select_chart"),
   ("<leader> p e", "edit_chart"),
   ("<leader> p d", "delete_chart"),
+  ("<leader> p c", "copy_chart"),
+  ("<leader> p v", "paste_chart"),
+  ("<leader> p u", "duplicate_chart"),
+  ("<leader> p p", "export_chart"),
   ("f10", "menu"),
   ("alt+f", "menu_file"),
   ("alt+e", "menu_edit"),
@@ -535,6 +546,9 @@ const DEFAULT_CHART: &[(&str, &str)] = &[
   ("backtab", "chart_previous"),
   ("enter", "chart_edit"),
   ("delete", "chart_delete"),
+  ("ctrl+c", "chart_copy"),
+  ("ctrl+d", "chart_duplicate"),
+  ("ctrl+e", "chart_export"),
   ("esc", "chart_done"),
 ];
 

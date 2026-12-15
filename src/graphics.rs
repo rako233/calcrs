@@ -559,6 +559,7 @@ mod tests {
       x_log: false,
       lines: false,
       scale: Default::default(),
+      formats: Default::default(),
       data: crate::chart::ChartData {
         categories: vec![],
         xs: vec![],

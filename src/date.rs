@@ -15,7 +15,7 @@ pub enum LiteralKind {
 
 /// How dates are shown and typed (global setting `number.date_format`). ISO input is always
 /// accepted too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DateStyle {
   Iso,
   DayDot,

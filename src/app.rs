@@ -118,6 +118,11 @@ pub enum PromptKind {
   ExportCsv {
     overwrite: bool,
   },
+  /// PNG file name for chart `item` of the active sheet.
+  ExportChart {
+    item: usize,
+    overwrite: bool,
+  },
 }
 
 impl PromptKind {
@@ -131,6 +136,12 @@ impl PromptKind {
       PromptKind::Command => ":",
       PromptKind::ExportCsv { overwrite: false } => "Export CSV: ",
       PromptKind::ExportCsv { overwrite: true } => "File exists, Enter overwrites: ",
+      PromptKind::ExportChart {
+        overwrite: false, ..
+      } => "Export chart: ",
+      PromptKind::ExportChart {
+        overwrite: true, ..
+      } => "File exists, Enter overwrites: ",
     }
   }
 }
@@ -343,6 +354,8 @@ pub struct App {
   pub sort_dialog: Option<SortDialog>,
   /// State of the Chart dialog while it is open.
   pub chart_dialog: Option<ChartDialog>,
+  /// The copied chart and the sheet it came from.
+  chart_clip: Option<(SheetId, Chart)>,
   /// Set while a chart is selected (`Mode::Chart`, also while its dialog is open).
   chart_session: Option<ChartSession>,
   /// Mouse input is on (`mouse` in config.yaml).
@@ -396,6 +409,7 @@ impl App {
       rule_dialog: None,
       sort_dialog: None,
       chart_dialog: None,
+      chart_clip: None,
       chart_session: None,
       mouse: settings.mouse,
       table_layout: TableLayout::default(),
@@ -1235,6 +1249,22 @@ impl App {
         Some(i) => self.delete_chart(i),
         None => self.message = Some("No chart at the cursor".into()),
       },
+      Action::CopyChart => {
+        if let Some(i) = self.pick_chart() {
+          self.copy_chart(i);
+        }
+      }
+      Action::PasteChart => self.paste_chart(),
+      Action::DuplicateChart => {
+        if let Some(i) = self.pick_chart() {
+          self.duplicate_chart(i);
+        }
+      }
+      Action::ExportChart => {
+        if let Some(i) = self.pick_chart() {
+          self.start_export_chart(i);
+        }
+      }
       // Actions of other modes cannot be bound in navigate mode (rejected by the keymap).
       _ => {}
     }
@@ -1255,6 +1285,9 @@ impl App {
       }
       PromptKind::Command => return self.run_command(text.trim()),
       PromptKind::ExportCsv { overwrite } => return self.export_csv(text.trim(), overwrite),
+      PromptKind::ExportChart { item, overwrite } => {
+        return self.export_chart(item, text.trim(), overwrite);
+      }
       _ => {}
     }
     let path = expand_path(text.trim());
@@ -1267,7 +1300,8 @@ impl App {
       | PromptKind::GoTo
       | PromptKind::Find
       | PromptKind::Command
-      | PromptKind::ExportCsv { .. } => {}
+      | PromptKind::ExportCsv { .. }
+      | PromptKind::ExportChart { .. } => {}
       PromptKind::Open => match file::load(&path) {
         Ok(book) => {
           self.message = Some(format!("Opened {}", path.display()));
@@ -2009,6 +2043,13 @@ impl App {
       Action::Open => Some(PromptKind::Open),
       Action::RenameSheet => Some(PromptKind::RenameSheet),
       Action::ExportCsv => Some(PromptKind::ExportCsv { overwrite: force }),
+      Action::ExportChart if !arg.is_empty() => match self.pick_chart() {
+        Some(item) => Some(PromptKind::ExportChart {
+          item,
+          overwrite: force,
+        }),
+        None => return,
+      },
       _ => None,
     };
     match (prompt, arg.is_empty()) {
@@ -2032,6 +2073,11 @@ impl App {
 
   /// Suggested CSV file: `<file stem>-<sheet>.csv` next to the workbook, or `<sheet>.csv`.
   fn csv_suggestion(&self) -> String {
+    self.export_suggestion(".csv")
+  }
+
+  /// `<workbook stem>-<sheet><suffix>` next to the workbook, or `<sheet><suffix>`.
+  fn export_suggestion(&self, suffix: &str) -> String {
     let sheet = self.book.sheets[self.active_sheet]
       .name
       .replace(['/', '\\'], "_");
@@ -2042,11 +2088,11 @@ impl App {
           .strip_suffix(FILE_EXT)
           .or_else(|| name.rsplit_once('.').map(|(s, _)| s))
           .unwrap_or(&name);
-        p.with_file_name(format!("{stem}-{sheet}.csv"))
+        p.with_file_name(format!("{stem}-{sheet}{suffix}"))
           .display()
           .to_string()
       }
-      None => format!("{sheet}.csv"),
+      None => format!("{sheet}{suffix}"),
     }
   }
 
@@ -2664,6 +2710,104 @@ impl App {
     }
   }
 
+  fn copy_chart(&mut self, item: usize) {
+    let sheet = &self.book.sheets[self.active_sheet];
+    if let Some(c) = sheet.charts.get(item) {
+      self.chart_clip = Some((sheet.id, c.clone()));
+      let paste = self.hint(Action::PasteChart).unwrap_or_default();
+      self.message = Some(format!("Chart copied ({paste} pastes it at the cursor)"));
+    }
+  }
+
+  /// Paste the copied chart with its top-left at the cursor, as one undo step, and select
+  /// it. On another sheet it shows that sheet's cells of the same data range.
+  fn paste_chart(&mut self) {
+    let Some((from, c)) = self.chart_clip.clone() else {
+      self.message = Some("No chart copied".into());
+      return;
+    };
+    let mut charts = self.book.sheets[self.active_sheet].charts.clone();
+    let range = format!("{}:{}", c.lo, c.hi);
+    charts.push(Chart {
+      anchor: self.cursor,
+      ..c
+    });
+    let item = charts.len() - 1;
+    self.change_charts(charts);
+    self.select_chart(item);
+    if from != self.active_id() {
+      self.message = Some(format!("Chart pasted: it shows {range} of this sheet"));
+    }
+  }
+
+  /// A copy of a chart, slightly offset and on top, as one undo step; it gets selected.
+  fn duplicate_chart(&mut self, item: usize) {
+    let mut charts = self.book.sheets[self.active_sheet].charts.clone();
+    let Some(c) = charts.get(item).cloned() else {
+      return;
+    };
+    let anchor = CellAddr::new(c.anchor.col + 1, c.anchor.row + 2);
+    charts.push(Chart { anchor, ..c });
+    let item = charts.len() - 1;
+    self.change_charts(charts);
+    self.mode = Mode::Navigate;
+    self.select_chart(item);
+  }
+
+  fn start_export_chart(&mut self, item: usize) {
+    let name = self.export_suggestion(&format!("-chart{}.png", item + 1));
+    self.start_prompt(
+      PromptKind::ExportChart {
+        item,
+        overwrite: false,
+      },
+      &name,
+    );
+  }
+
+  /// Write chart `item` as a PNG file, rendered at twice the terminal's cell size (or of
+  /// 9 x 18 pixels without graphics), with the theme's chart colors.
+  fn export_chart(&mut self, item: usize, name: &str, overwrite: bool) {
+    let path = expand_path_ext(name, ".png");
+    if path.exists() && !overwrite {
+      self.start_prompt(
+        PromptKind::ExportChart {
+          item,
+          overwrite: true,
+        },
+        name,
+      );
+      return;
+    }
+    let Some(c) = self.book.sheets[self.active_sheet]
+      .charts
+      .get(item)
+      .cloned()
+    else {
+      self.message = Some("The chart no longer exists".into());
+      return;
+    };
+    let (cw, ch) = if self.graphics.enabled() {
+      self.graphics.cell_px()
+    } else {
+      (9, 18)
+    };
+    let job = self.chart_job(&c, (cw * 2, ch * 2));
+    let result = job
+      .png()
+      .map_err(anyhow::Error::msg)
+      .and_then(|png| file::write_bytes_atomic(&path, &png));
+    self.message = Some(match result {
+      Ok(()) => format!(
+        "Exported chart to {} ({} x {} pixels)",
+        path.display(),
+        job.px_w,
+        job.px_h
+      ),
+      Err(e) => format!("{e:#}"),
+    });
+  }
+
   /// Keys in chart mode: move, resize, switch, edit, delete, done.
   fn run_chart(&mut self, a: Action, item: usize) {
     let sheet = self.active_sheet;
@@ -2701,6 +2845,15 @@ impl App {
         self.mode = Mode::Navigate;
         self.delete_chart(item);
         return;
+      }
+      Action::ChartCopy => return self.copy_chart(item),
+      Action::ChartDuplicate => {
+        self.finish_chart_session();
+        return self.duplicate_chart(item);
+      }
+      Action::ChartExport => {
+        self.finish_chart_session();
+        return self.start_export_chart(item);
       }
       Action::ChartDone => {
         self.finish_chart_session();
@@ -2811,28 +2964,48 @@ impl App {
       self.chart_images = vec![None; charts.len()];
       return;
     }
-    let (cw, ch) = self.graphics.cell_px();
+    let cell = self.graphics.cell_px();
     let mut ids = Vec::with_capacity(charts.len());
     for c in charts {
-      let data = c.data(
-        |a| match self.book.value(sheet, a) {
-          Value::Number(n) => Some(*n),
-          _ => None,
-        },
-        |a| {
-          let v = self.book.value(sheet, a);
-          display_value(v, &self.book.display_format(sheet, a), &self.numbers)
-        },
-      );
-      let job = c.job(
-        data,
-        (c.width as u32 * cw as u32, c.height as u32 * ch as u32),
-        (ch as u32 * 3 / 4).max(8),
-        self.styles.chart_colors,
-      );
+      let job = self.chart_job(c, cell);
       ids.push(self.graphics.image(&job, c.width, c.height));
     }
     self.chart_images = ids;
+  }
+
+  /// What to render for a chart of the active sheet at a cell size in pixels: its data and
+  /// the number formats of its cells (each series: its first number; the x labels).
+  fn chart_job(&self, c: &Chart, (cw, ch): (u16, u16)) -> chart::RenderJob {
+    let sheet = self.active_sheet;
+    let data = c.data(
+      |a| match self.book.value(sheet, a) {
+        Value::Number(n) => Some(*n),
+        _ => None,
+      },
+      |a| {
+        let v = self.book.value(sheet, a);
+        display_value(v, &self.book.display_format(sheet, a), &self.numbers)
+      },
+    );
+    let first_format = |cells: &[CellAddr]| {
+      cells
+        .iter()
+        .find(|a| matches!(self.book.value(sheet, **a), Value::Number(_)))
+        .map(|a| self.book.display_format(sheet, *a))
+        .unwrap_or_default()
+    };
+    let mut job = c.job(
+      data,
+      (c.width as u32 * cw as u32, c.height as u32 * ch as u32),
+      (ch as u32 * 3 / 4).max(8),
+      self.styles.chart_colors,
+    );
+    job.formats = chart::NumFormats {
+      series: c.series_cells().iter().map(|s| first_format(s)).collect(),
+      x: first_format(&c.label_cells()),
+      numbers: self.numbers.clone(),
+    };
+    job
   }
 
   fn open_sort_dialog(&mut self) {
@@ -3587,13 +3760,127 @@ mod tests {
     assert_eq!(
       app.prompt.as_string(),
       "paste_",
-      "paste_content / paste_format"
+      "paste_content / paste_format / paste_chart"
     );
     chars(&mut app, "c");
+    press(&mut app, "tab");
+    assert_eq!(app.prompt.as_string(), "paste_c", "content or chart");
+    chars(&mut app, "o");
     press(&mut app, "tab");
     assert_eq!(app.prompt.as_string(), "paste_content ");
     press(&mut app, "enter");
     assert_eq!(app.mode, Mode::Navigate);
+  }
+
+  /// A sheet with dates in A, amounts in B (A1:B4 with header), a scatter chart on it.
+  fn chart_app() -> App {
+    let mut app = app();
+    fill(
+      &mut app,
+      "A",
+      &["Day", "2026-12-01", "2026-12-08", "2026-12-15"],
+    );
+    fill(&mut app, "B", &["Amount", "1200", "950.5", "1810"]);
+    let money = Format {
+      number: Some(NumberKind::Currency),
+      ..Default::default()
+    };
+    let date = Format {
+      number: Some(NumberKind::Date),
+      ..Default::default()
+    };
+    for r in 2..=4 {
+      app.book.set_format(0, addr(&format!("B{r}")), money);
+      // The format typing a date gives it.
+      app.book.set_format(0, addr(&format!("A{r}")), date);
+    }
+    let mut c = Chart::new(addr("A1"), addr("B4"), |a| app.cell_kind(a));
+    c.kind = chart::ChartKind::Scatter;
+    app.book.sheets[0].charts = vec![c];
+    app
+  }
+
+  #[test]
+  fn chart_uses_the_cells_number_formats() {
+    let app = chart_app();
+    let c = app.book.sheets[0].charts[0].clone();
+    assert!(c.labels && c.header, "dates are labels: {c:?}");
+    let job = app.chart_job(&c, (9, 18));
+    assert_eq!(job.formats.series[0].number, Some(NumberKind::Currency));
+    assert_eq!(
+      job.formats.x.number,
+      Some(NumberKind::Date),
+      "typed dates get a format"
+    );
+    assert_eq!(job.data.xs[0], Some(46357.0));
+    assert!(job.png().is_ok());
+  }
+
+  #[test]
+  fn charts_copy_paste_duplicate_and_export() {
+    let dir = std::env::temp_dir().join(format!("calcrs-png-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = chart_app();
+    app.path = Some(dir.join("book.sheet.yaml"));
+    let anchor = app.book.sheets[0].charts[0].anchor;
+    // Duplicate: offset copy on top, selected; one undo step.
+    app.cursor = anchor;
+    press(&mut app, "ctrl+space p u");
+    assert_eq!(app.book.sheets[0].charts.len(), 2);
+    assert_eq!(app.mode, Mode::Chart { item: 1 });
+    let dup = app.book.sheets[0].charts[1].anchor;
+    assert_eq!((dup.col, dup.row), (anchor.col + 1, anchor.row + 2));
+    press(&mut app, "esc ctrl+z");
+    assert_eq!(app.book.sheets[0].charts.len(), 1);
+    // Copy in chart mode, paste on another sheet at the cursor (with a note).
+    press(&mut app, "ctrl+space p s ctrl+c esc");
+    press(&mut app, "shift+f11");
+    app.cursor = addr("C3");
+    press(&mut app, "ctrl+space p v");
+    assert_eq!(app.book.sheets[1].charts[0].anchor, addr("C3"));
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("A1:B4 of this sheet")
+    );
+    press(&mut app, "esc ctrl+pageup");
+    // Export: suggested name next to the workbook; asks before overwriting.
+    app.cursor = anchor;
+    press(&mut app, "ctrl+space p p");
+    let png = dir.join("book-Sheet1-chart1.png");
+    assert_eq!(app.prompt.as_string(), png.display().to_string());
+    press(&mut app, "enter");
+    let bytes = std::fs::read(&png).unwrap();
+    assert!(bytes.starts_with(b"\x89PNG"));
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("(1080 x 648 pixels)")
+    );
+    press(&mut app, "ctrl+space p p enter");
+    assert_eq!(
+      app.mode,
+      Mode::Prompt(PromptKind::ExportChart {
+        item: 0,
+        overwrite: true
+      })
+    );
+    press(&mut app, "esc");
+    // Command line: extension added, `!` overwrites.
+    let other = dir.join("out");
+    command(&mut app, &format!("export_chart {}", other.display()));
+    assert!(dir.join("out.png").exists());
+    command(&mut app, &format!("export_chart! {}", other.display()));
+    assert_eq!(app.mode, Mode::Navigate);
+    // No chart: a message instead of a prompt.
+    app.book.sheets[0].charts.clear();
+    command(&mut app, &format!("export_chart {}", other.display()));
+    assert_eq!(app.message.as_deref(), Some("No chart on this sheet"));
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]

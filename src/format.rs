@@ -264,7 +264,7 @@ impl RangeFormat {
 
 /// Decimal and thousands separator, currency symbol and date style (global settings, see
 /// CLAUDE.md).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NumberSettings {
   pub decimal: char,
   pub thousands: Option<char>,
