@@ -13,6 +13,10 @@ pub enum ErrorKind {
   Parse,
   /// Value not available (a lookup found nothing).
   NA,
+  /// An array result cannot spill: the cells it needs are not empty.
+  Spill,
+  /// A calculation that cannot give a value (an empty FILTER, a LAMBDA left uncalled).
+  Calc,
 }
 
 impl ErrorKind {
@@ -26,6 +30,8 @@ impl ErrorKind {
       ErrorKind::Circ => "#CIRC!",
       ErrorKind::Parse => "#PARSE!",
       ErrorKind::NA => "#N/A",
+      ErrorKind::Spill => "#SPILL!",
+      ErrorKind::Calc => "#CALC!",
     }
   }
 }

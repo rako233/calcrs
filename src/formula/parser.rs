@@ -77,6 +77,18 @@ pub enum Expr {
   Percent(Box<Expr>),
   /// Function name is stored upper case.
   Call(String, Vec<Expr>),
+  /// An array constant `{1,2;3,4}` (rows of elements).
+  Array(Vec<Vec<Expr>>),
+  /// `A1#`: the spill area of the formula in a cell.
+  SpillRef {
+    sheet: Option<String>,
+    cell: CellRef,
+  },
+  /// Calling the result of an expression: `LAMBDA(x, x*2)(5)`.
+  Invoke(Box<Expr>, Vec<Expr>),
+  /// A value put in by the evaluator (array elements when a function is applied to each
+  /// element); never parsed.
+  Lit(crate::value::Value),
   /// Unknown identifier; evaluates to `#NAME?`.
   Name(String),
   /// `#REF!` in the source.
@@ -176,7 +188,23 @@ impl Parser {
       Some(Token::LParen) => {
         let e = self.expr(0)?;
         self.expect(Token::RParen)?;
-        Ok(e)
+        self.invocations(e)
+      }
+      Some(Token::LBrace) => {
+        let mut rows = vec![Vec::new()];
+        loop {
+          rows.last_mut().expect("a row").push(self.expr(0)?);
+          match self.next() {
+            Some(Token::Comma) => {}
+            Some(Token::Semicolon) => rows.push(Vec::new()),
+            Some(Token::RBrace) => break,
+            t => return Err(ParseError(format!("expected ',', ';' or '}}', got {t:?}"))),
+          }
+        }
+        if rows.iter().any(|r| r.len() != rows[0].len()) {
+          return Err(ParseError("array rows of different length".into()));
+        }
+        Ok(Expr::Array(rows))
       }
       Some(Token::QuotedName(sheet)) => {
         self.expect(Token::Bang)?;
@@ -185,7 +213,8 @@ impl Parser {
       Some(Token::Ident(name)) => match self.peek() {
         Some(Token::LParen) => {
           self.next();
-          self.call(name.to_uppercase())
+          let call = self.call(name.to_uppercase())?;
+          self.invocations(call)
         }
         Some(Token::Bang) => {
           self.next();
@@ -226,9 +255,24 @@ impl Parser {
       self.next();
       let end = self.cell_ref()?;
       Ok(Expr::Range { sheet, start, end })
+    } else if self.peek() == Some(&Token::Hash) {
+      self.next();
+      Ok(Expr::SpillRef { sheet, cell: start })
     } else {
       Ok(Expr::Ref { sheet, cell: start })
     }
+  }
+
+  /// `expr(args)(args)...`: calls of what an expression gives (a LAMBDA).
+  fn invocations(&mut self, mut e: Expr) -> Result<Expr, ParseError> {
+    while self.peek() == Some(&Token::LParen) {
+      self.next();
+      let Expr::Call(_, args) = self.call(String::new())? else {
+        unreachable!("call gives a call")
+      };
+      e = Expr::Invoke(Box::new(e), args);
+    }
+    Ok(e)
   }
 
   fn call(&mut self, name: String) -> Result<Expr, ParseError> {
@@ -321,6 +365,27 @@ mod tests {
       panic!()
     };
     assert_eq!(args.len(), 3);
+  }
+
+  #[test]
+  fn arrays_spills_and_invocations() {
+    assert_eq!(
+      parse("{1,2;3,-4}").unwrap(),
+      Expr::Array(vec![
+        vec![Expr::Number(1.0), Expr::Number(2.0)],
+        vec![
+          Expr::Number(3.0),
+          Expr::Unary(UnOp::Neg, Box::new(Expr::Number(4.0)))
+        ],
+      ])
+    );
+    assert!(parse("{1,2;3}").is_err());
+    assert!(matches!(parse("Data!B2#").unwrap(), Expr::SpillRef { sheet: Some(_), .. }));
+    let Expr::Invoke(f, args) = parse("LAMBDA(x, x*2)(5)").unwrap() else {
+      panic!()
+    };
+    assert!(matches!(*f, Expr::Call(ref n, _) if n == "LAMBDA"));
+    assert_eq!(args, [Expr::Number(5.0)]);
   }
 
   #[test]
