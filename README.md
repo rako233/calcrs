@@ -39,8 +39,9 @@ a menu line, an edit line and the table. It stores workbooks as plain YAML text 
   - odd/even rows and columns;
   - top/bottom N, above/below average, duplicate values;
   - colour scales, data bars and icon sets.
-- **Charts:** line, column, bar, area, scatter, pie and combo charts (also stacked, with
-  a second value axis, trendlines, gridlines, axis titles) in the style of matplotlib.
+- **Charts:** line, column, bar, area, scatter, histogram, pie and combo charts (also
+  stacked, with a second value axis, log scales, data labels, trendlines, gridlines, axis
+  titles) in the style of matplotlib.
   They float over the sheet, can be dragged and resized with the mouse or the keyboard,
   and follow the data. They need a terminal with the Kitty graphics protocol (kitty,
   Ghostty), and also work inside tmux.

@@ -601,6 +601,15 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
       ),
     ),
     (
+      ChartDialog::DATA_LABELS,
+      choice(
+        "Data labels",
+        ChartDialog::DATA_LABELS,
+        &["no", "yes"],
+        c.data_labels as usize,
+      ),
+    ),
+    (
       ChartDialog::STACKING,
       choice(
         "Stacking",
@@ -622,6 +631,15 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
       ),
     ),
     (
+      ChartDialog::LINES,
+      choice(
+        "Lines",
+        ChartDialog::LINES,
+        &["no", "yes"],
+        c.lines as usize,
+      ),
+    ),
+    (
       ChartDialog::TREND,
       choice(
         "Trendline",
@@ -639,6 +657,35 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
         c.trend_equation as usize,
       ),
     ),
+    (
+      ChartDialog::LOG,
+      choice(
+        if combo { "Log scale (y)" } else { "Log scale" },
+        ChartDialog::LOG,
+        &["no", "yes"],
+        c.log_scale as usize,
+      ),
+    ),
+    (
+      ChartDialog::X_LOG,
+      choice(
+        "Log scale (x)",
+        ChartDialog::X_LOG,
+        &["no", "yes"],
+        c.x_log as usize,
+      ),
+    ),
+    (ChartDialog::BIN_WIDTH, {
+      let focused = focus(ChartDialog::BIN_WIDTH);
+      Line::from(vec![
+        label("Bin width", focused),
+        if d.bin_text.is_empty() && !focused {
+          Span::styled(" auto", st.menu_disabled)
+        } else {
+          input(&d.bin_text, focused)
+        },
+      ])
+    }),
     (
       ChartDialog::VALUE_MIN,
       bounds_line(value_axis, ChartDialog::VALUE_MIN),
@@ -710,7 +757,7 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
       st.menu_disabled,
     ))
   }]);
-  let inner = popup(f, title, 70, lines.len() as u16 + 2, st.menu);
+  let inner = popup(f, title, 76, lines.len() as u16 + 2, st.menu);
   // Taller than the screen: scroll so the focused field stays visible.
   let scroll = (focused_line as u16 + 1).saturating_sub(inner.height);
   f.render_widget(

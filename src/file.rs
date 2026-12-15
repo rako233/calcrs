@@ -225,6 +225,20 @@ struct ChartFile {
   /// Show the trendline's equation and R² in the legend.
   #[serde(default, skip_serializing_if = "is_false")]
   trend_equation: bool,
+  /// Values written at the bars, points and areas.
+  #[serde(default, skip_serializing_if = "is_false")]
+  data_labels: bool,
+  /// Logarithmic value axis (both value axes of a combo chart).
+  #[serde(default, skip_serializing_if = "is_false")]
+  log_scale: bool,
+  /// Scatter charts: logarithmic x axis; lines connecting the points.
+  #[serde(default, skip_serializing_if = "is_false")]
+  x_log: bool,
+  #[serde(default, skip_serializing_if = "is_false")]
+  lines: bool,
+  /// Histograms: bin width (omitted = automatic).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  bin_width: Option<f64>,
   /// Manual axis bounds (omitted = automatic); `x_*` for scatter charts.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   value_min: Option<f64>,
@@ -281,6 +295,11 @@ impl ChartFile {
       markers: c.markers,
       trendline: (c.trend != chart::Trend::None).then(|| c.trend.name().to_string()),
       trend_equation: c.trend_equation,
+      data_labels: c.data_labels,
+      log_scale: c.log_scale,
+      x_log: c.x_log,
+      lines: c.lines,
+      bin_width: c.scale.bin_width,
       value_min: c.scale.value_min,
       value_max: c.scale.value_max,
       value2_min: c.scale.value2_min,
@@ -331,9 +350,10 @@ impl ChartFile {
       value2_max: self.value2_max,
       x_min: self.x_min,
       x_max: self.x_max,
+      bin_width: self.bin_width,
     };
     scale
-      .check()
+      .check_with(self.log_scale, self.x_log)
       .map_err(|e| anyhow::anyhow!("{}: {e}", what()))?;
     let stacking = match &self.stacking {
       None => chart::Stacking::None,
@@ -391,6 +411,10 @@ impl ChartFile {
       grid,
       trend,
       trend_equation: self.trend_equation,
+      data_labels: self.data_labels,
+      log_scale: self.log_scale,
+      x_log: self.x_log,
+      lines: self.lines,
       y2_title: self.y2_title.clone(),
       stacking,
       markers: self.markers,
@@ -1158,6 +1182,30 @@ mod tests {
     );
     assert_eq!(from_yaml(&scatter).unwrap().sheets[0].charts, [c.clone()]);
     assert!(from_yaml(&scatter.replace("trendline: power", "trendline: wavy")).is_err());
+    // Data labels, log axes, scatter lines, histogram bin width.
+    let mut wb = Workbook::new();
+    c.data_labels = true;
+    c.log_scale = true;
+    c.x_log = true;
+    c.lines = true;
+    c.scale.bin_width = Some(2.5);
+    wb.sheets[0].charts = vec![c.clone()];
+    let opts = to_yaml(&wb).unwrap();
+    assert!(
+      opts.contains(
+        "    data_labels: true\n    log_scale: true\n    x_log: true\n    lines: true\n    bin_width: 2.5\n"
+      ),
+      "{opts}"
+    );
+    assert_eq!(from_yaml(&opts).unwrap().sheets[0].charts, [c.clone()]);
+    assert!(from_yaml(&opts.replace("bin_width: 2.5", "bin_width: -1")).is_err());
+    let bad_log = opts.replace("x_log: true", "x_log: true\n    value_min: 0");
+    assert!(from_yaml(&bad_log).is_err(), "log axis bound <= 0");
+    c.data_labels = false;
+    c.log_scale = false;
+    c.x_log = false;
+    c.lines = false;
+    c.scale.bin_width = None;
     // Gridlines.
     let mut wb = Workbook::new();
     c.grid = chart::Grid::Both;
