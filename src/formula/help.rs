@@ -113,13 +113,22 @@ mod tests {
 
   #[test]
   fn completing_names() {
-    assert_eq!(comp("=su"), Some((1, vec!["SUM", "SUMIF"])));
+    assert_eq!(
+      comp("=su"),
+      Some((
+        1,
+        vec!["SUM", "SUMPRODUCT", "SUBSTITUTE", "SUMIF", "SUMIFS"]
+      ))
+    );
     assert_eq!(
       comp("=1+cou"),
-      Some((3, vec!["COUNT", "COUNTIF", "COUNTA"]))
+      Some((3, vec!["COUNT", "COUNTIF", "COUNTA", "COUNTIFS"]))
     );
-    assert_eq!(comp("=SUM"), Some((1, vec!["SUM", "SUMIF"])));
-    assert_eq!(comp("=sumif"), Some((1, vec!["SUMIF"])));
+    assert_eq!(
+      comp("=SUM"),
+      Some((1, vec!["SUM", "SUMPRODUCT", "SUMIF", "SUMIFS"]))
+    );
+    assert_eq!(comp("=sumifs"), Some((1, vec!["SUMIFS"])));
     assert_eq!(comp("su"), None, "not a formula");
     assert_eq!(comp("=\"su"), None, "inside a string");
     assert_eq!(comp("=Sheet1!su"), None);

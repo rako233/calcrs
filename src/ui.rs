@@ -42,6 +42,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
   draw_menu(f, app, menu);
   draw_edit_line(f, app, edit);
   let layout = draw_table(f, app, table);
+  draw_filter_marks(f, app, &layout);
+  draw_note_marks(f, app, &layout);
   // Painted images (Sixel, iTerm2) would cover menus and dialogs: hidden while one is open.
   let popup_open = !matches!(
     app.mode,
@@ -64,6 +66,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Settings => draw_settings_dialog(f, app),
     Mode::ChartDialog => draw_chart_dialog(f, app),
     Mode::Transfer { .. } => draw_transfer_dialog(f, app),
+    Mode::Names { item } => draw_names(f, app, item),
+    Mode::NameEdit => draw_name_dialog(f, app),
+    Mode::Replace => draw_replace_dialog(f, app),
+    Mode::Filter => draw_filter_dialog(f, app),
+    Mode::Validation => draw_validation_dialog(f, app),
+    Mode::Pick { item } => draw_pick(f, app, item),
     _ => {}
   }
 }
@@ -462,6 +470,416 @@ fn draw_settings_dialog(f: &mut Frame, app: &App) {
     st.menu_disabled,
   )));
   let inner = popup(f, "Settings", 70, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+/// The AutoFilter's header cells get `▾` in their last character (`▼` when filtered).
+/// Cells with a note get a red `◥` in their last character (the gap), like Excel's triangle.
+fn draw_note_marks(f: &mut Frame, app: &App, layout: &TableLayout) {
+  let notes = &app.book.sheets[app.active_sheet].notes;
+  if notes.is_empty() {
+    return;
+  }
+  let buf = f.buffer_mut();
+  for &(row, y) in &layout.rows {
+    for &(col, x, w) in &layout.cols {
+      if w >= 2
+        && notes.contains_key(&CellAddr::new(col, row))
+        && let Some(cell) = buf.cell_mut((x + w - 1, y))
+      {
+        cell.set_symbol("◥").set_fg(ratatui::style::Color::Red);
+      }
+    }
+  }
+}
+
+fn draw_filter_marks(f: &mut Frame, app: &App, layout: &TableLayout) {
+  let Some(flt) = &app.book.sheets[app.active_sheet].filter else {
+    return;
+  };
+  let Some(&(_, y)) = layout.rows.iter().find(|(r, _)| *r == flt.lo.row) else {
+    return;
+  };
+  let buf = f.buffer_mut();
+  for &(col, x, w) in &layout.cols {
+    if !flt.has_column(col) || w < 2 {
+      continue;
+    }
+    let mark = if flt.columns.contains_key(&col) {
+      "▼"
+    } else {
+      "▾"
+    };
+    if let Some(cell) = buf.cell_mut((x + w - 1, y)) {
+      cell.set_symbol(mark);
+    }
+  }
+}
+
+fn draw_validation_dialog(f: &mut Frame, app: &App) {
+  use crate::dialog::ValidationDialog as V;
+  use crate::validation::ValidationKind as K;
+  let Some(d) = &app.validation_dialog else {
+    return;
+  };
+  let st = &app.styles;
+  let style = |field: usize| {
+    if d.field == field {
+      st.menu_selected
+    } else {
+      st.menu
+    }
+  };
+  let label = |text: &str, field: usize| Span::styled(format!(" {text:<10}"), style(field));
+  let input = |text: &str, field: usize| {
+    let shown = if d.field == field {
+      format!(" {text}█")
+    } else {
+      format!(" {text}")
+    };
+    Span::styled(shown, style(field))
+  };
+  let kind = match d.kind {
+    None => "none (remove)",
+    Some(K::List) => "list",
+    Some(K::Whole) => "whole number",
+    Some(K::Decimal) => "decimal",
+    Some(K::Date) => "date",
+    Some(K::TextLength) => "text length",
+    Some(K::Custom) => "custom formula",
+  };
+  let mut lines = vec![
+    Line::from(vec![label("Range", V::RANGE), input(&d.range, V::RANGE)]),
+    Line::from(
+      [label("Allow", V::TYPE)]
+        .into_iter()
+        .chain(choice_spans(
+          &[format!("‹ {kind} ›")],
+          0,
+          d.field == V::TYPE,
+          st,
+        ))
+        .collect::<Vec<_>>(),
+    ),
+  ];
+  let (first, hint) = match d.kind {
+    Some(K::List) => ("Values", " a,b,c or =A1:A9 (a range or name)"),
+    Some(K::Custom) => ("Formula", " for the first cell of the range, e.g. =A2>B2"),
+    Some(K::Date) => (
+      "Minimum",
+      " dates like 2026-12-31 or =formulas; empty = no bound",
+    ),
+    Some(_) => (
+      "Minimum",
+      " numbers (. as decimal point) or =formulas; empty = no bound",
+    ),
+    None => ("", ""),
+  };
+  if d.shows(V::VALUE) {
+    lines.push(Line::from(vec![
+      label(first, V::VALUE),
+      input(&d.values[0], V::VALUE),
+    ]));
+  }
+  if d.shows(V::VALUE2) {
+    lines.push(Line::from(vec![
+      label("Maximum", V::VALUE2),
+      input(&d.values[1], V::VALUE2),
+    ]));
+  }
+  if d.shows(V::ERROR) {
+    lines.push(Line::from(
+      [label("Invalid", V::ERROR)]
+        .into_iter()
+        .chain(choice_spans(
+          &["refuse".to_string(), "warn".to_string()],
+          (!d.stop) as usize,
+          d.field == V::ERROR,
+          st,
+        ))
+        .collect::<Vec<_>>(),
+    ));
+  }
+  lines.push(Line::from(""));
+  lines.push(Line::from(Span::styled(hint, st.menu_disabled)));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  lines.push(Line::from(Span::styled(
+    format!(
+      " {} OK  {} cancel  {}/{} change  {}/{} field",
+      key(Action::DialogOk),
+      key(Action::DialogCancel),
+      key(Action::DialogLeft),
+      key(Action::DialogRight),
+      key(Action::DialogPrev),
+      key(Action::DialogNext),
+    ),
+    st.menu_disabled,
+  )));
+  let inner = popup(f, "Data validation", 72, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_pick(f: &mut Frame, app: &App, selected: usize) {
+  let st = &app.styles;
+  const LIST: usize = 16;
+  let first = selected.saturating_sub(LIST - 1);
+  let mut lines: Vec<Line> = app
+    .pick_items
+    .iter()
+    .enumerate()
+    .skip(first)
+    .take(LIST)
+    .map(|(i, v)| {
+      let style = if i == selected {
+        st.menu_selected
+      } else {
+        st.menu
+      };
+      Line::from(Span::styled(format!(" {v:<30}"), style))
+    })
+    .collect();
+  if app.pick_items.len() > first + LIST {
+    lines.push(Line::from(Span::styled(" …", st.menu_disabled)));
+  }
+  let title = format!("Pick for {}", app.cursor);
+  let inner = popup(f, &title, 36, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_filter_dialog(f: &mut Frame, app: &App) {
+  let Some(d) = &app.filter_dialog else { return };
+  let st = &app.styles;
+  let style = |line: usize| {
+    if d.cursor == line {
+      st.menu_selected
+    } else {
+      st.menu
+    }
+  };
+  let check = |on: bool| if on { "[x]" } else { "[ ]" };
+  // A window of the value list that keeps the focused line visible.
+  const LIST: usize = 14;
+  let first = d.cursor.saturating_sub(2).saturating_sub(LIST - 1);
+  let mut lines = Vec::new();
+  let shown = if d.cursor == 0 {
+    format!(" {}█", d.condition)
+  } else {
+    format!(" {}", d.condition)
+  };
+  lines.push(Line::from(vec![
+    Span::styled(" Condition  ", style(0)),
+    Span::styled(shown, style(0)),
+  ]));
+  lines.push(Line::from(Span::styled(
+    "            e.g. >10, <>x, a* (like COUNTIF); empty = none",
+    st.menu_disabled,
+  )));
+  let all = d.items.iter().all(|i| i.1);
+  lines.push(Line::from(Span::styled(
+    format!(" {} (select all)", check(all)),
+    style(1),
+  )));
+  for (k, (v, on)) in d.items.iter().enumerate().skip(first).take(LIST) {
+    let text = if v.is_empty() { "(empty)" } else { v.as_str() };
+    let text: String = text.chars().take(60).collect();
+    lines.push(Line::from(Span::styled(
+      format!("   {} {text}", check(*on)),
+      style(k + 2),
+    )));
+  }
+  if d.items.len() > first + LIST {
+    lines.push(Line::from(Span::styled("   …", st.menu_disabled)));
+  }
+  lines.push(Line::from(""));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  lines.push(Line::from(Span::styled(
+    format!(
+      " Space toggle  {} apply  {} cancel  {}/{} move",
+      key(Action::DialogOk),
+      key(Action::DialogCancel),
+      key(Action::DialogPrev),
+      key(Action::DialogNext),
+    ),
+    st.menu_disabled,
+  )));
+  let title = format!("Filter column {}", col_to_letters(d.col));
+  let inner = popup(f, &title, 70, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_replace_dialog(f: &mut Frame, app: &App) {
+  use crate::dialog::{ReplaceDialog as R, ReplaceScope};
+  let Some(d) = &app.replace_dialog else { return };
+  let st = &app.styles;
+  let style = |field: usize| {
+    if d.field == field {
+      st.menu_selected
+    } else {
+      st.menu
+    }
+  };
+  let label = |text: &str, field: usize| Span::styled(format!(" {text:<13}"), style(field));
+  let input = |text: &str, field: usize| {
+    let shown = if d.field == field {
+      format!(" {text}█")
+    } else {
+      format!(" {text}")
+    };
+    Span::styled(shown, style(field))
+  };
+  let choice = |name: &str, field: usize, opts: &[&str], sel: usize| {
+    let opts: Vec<String> = opts.iter().map(|o| o.to_string()).collect();
+    let mut spans = vec![label(name, field)];
+    spans.extend(choice_spans(&opts, sel, d.field == field, st));
+    Line::from(spans)
+  };
+  let sel_text = d.selection.map_or("selection".to_string(), |(lo, hi)| {
+    format!("selection {lo}:{hi}")
+  });
+  let mut scopes = vec!["sheet".to_string()];
+  if d.selection.is_some() {
+    scopes.push(sel_text);
+  }
+  scopes.push("all sheets".into());
+  let scope_i = match d.scope {
+    ReplaceScope::Sheet => 0,
+    ReplaceScope::Selection => 1,
+    ReplaceScope::Workbook => scopes.len() - 1,
+  };
+  let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  let lines = vec![
+    Line::from(vec![label("Find", R::FIND), input(&d.find, R::FIND)]),
+    Line::from(vec![
+      label("Replace with", R::WITH),
+      input(&d.with, R::WITH),
+    ]),
+    choice("Match case", R::CASE, &["no", "yes"], d.match_case as usize),
+    choice(
+      "Whole cell",
+      R::WHOLE,
+      &["no", "yes"],
+      d.whole_cell as usize,
+    ),
+    choice("In", R::SCOPE, &scope_refs, scope_i),
+    choice(
+      "Replace",
+      R::MODE,
+      &["all at once", "one by one"],
+      d.one_by_one as usize,
+    ),
+    Line::from(""),
+    Line::from(Span::styled(
+      " Searches the cell contents (formulas as typed), not the shown values",
+      st.menu_disabled,
+    )),
+    Line::from(Span::styled(
+      format!(
+        " {} {}  {} close  {}/{} change  {}/{} field",
+        key(Action::DialogOk),
+        if d.one_by_one {
+          if d.at_match {
+            "replace, next"
+          } else {
+            "find next"
+          }
+        } else {
+          "replace all"
+        },
+        key(Action::DialogCancel),
+        key(Action::DialogLeft),
+        key(Action::DialogRight),
+        key(Action::DialogPrev),
+        key(Action::DialogNext),
+      ),
+      st.menu_disabled,
+    )),
+  ];
+  let inner = popup(f, "Find & Replace", 76, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_names(f: &mut Frame, app: &App, selected: usize) {
+  let st = &app.styles;
+  let names = &app.book.names;
+  let inner = popup(
+    f,
+    "Named ranges",
+    72,
+    names.len().max(1) as u16 + 4,
+    st.menu,
+  );
+  let mut lines: Vec<Line> = Vec::new();
+  if names.is_empty() {
+    lines.push(Line::from(" No names. Press n to name the selection."));
+  }
+  for (i, n) in names.iter().enumerate() {
+    let style = if i == selected {
+      st.menu_selected
+    } else {
+      st.menu
+    };
+    lines.push(Line::from(Span::styled(
+      format!(" {:<24} {:<44}", n.name, n.refers_to()),
+      style,
+    )));
+  }
+  lines.push(Line::from(""));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  lines.push(Line::from(Span::styled(
+    format!(
+      " n/{} new  {} edit  {} remove  {} close   Use in formulas: =SUM(Name)",
+      key(Action::DialogNew),
+      key(Action::DialogOk),
+      key(Action::DialogDelete),
+      key(Action::DialogCancel),
+    ),
+    st.menu_disabled,
+  )));
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_name_dialog(f: &mut Frame, app: &App) {
+  let Some(d) = &app.name_dialog else { return };
+  let st = &app.styles;
+  let row = |label: &str, text: &str, focused: bool| {
+    let style = if focused { st.menu_selected } else { st.menu };
+    let shown = if focused {
+      format!(" {text}█")
+    } else {
+      format!(" {text}")
+    };
+    Line::from(vec![
+      Span::styled(format!(" {label:<11}"), style),
+      Span::styled(shown, style),
+    ])
+  };
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  let lines = vec![
+    row("Name", &d.name, d.field == 0),
+    row("Refers to", &d.refers, d.field == 1),
+    Line::from(""),
+    Line::from(Span::styled(
+      " A name: letters, digits, _ and . (not like a cell address); a range like B2:B13",
+      st.menu_disabled,
+    )),
+    Line::from(Span::styled(
+      format!(
+        " {} OK  {} cancel  {}/{} field",
+        key(Action::DialogOk),
+        key(Action::DialogCancel),
+        key(Action::DialogPrev),
+        key(Action::DialogNext),
+      ),
+      st.menu_disabled,
+    )),
+  ];
+  let title = if d.index.is_some() {
+    "Edit name"
+  } else {
+    "New name"
+  };
+  let inner = popup(f, title, 76, lines.len() as u16 + 2, st.menu);
   f.render_widget(Paragraph::new(lines).style(st.menu), inner);
 }
 
@@ -1142,9 +1560,9 @@ fn draw_rule_dialog(f: &mut Frame, app: &App) {
   ];
   let n = d.kind.values();
   let names = d.kind.value_labels();
-  for i in 0..n {
+  for (i, name) in names.iter().enumerate().take(n) {
     lines.push(Line::from(vec![
-      label(names[i], d.field == 2 + i),
+      label(name, d.field == 2 + i),
       input(&d.values[i], d.field == 2 + i),
     ]));
   }
@@ -1438,13 +1856,23 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
   let avail = area.width.saturating_sub(ROW_HDR_WIDTH);
   let visible_rows = area.height.saturating_sub(1).max(1) as u32;
   let sheet = app.active_sheet;
-  let width = |app: &App, col: u32| app.book.col_width(sheet, col);
+  // Hidden columns take no room (and hidden rows none either, see below).
+  let width = |app: &App, col: u32| {
+    if app.book.col_hidden(sheet, col) {
+      0
+    } else {
+      app.book.col_width(sheet, col)
+    }
+  };
   let freeze = app.book.sheets[sheet].freeze;
 
   // Frozen columns (as many as fit) and rows always show; the rest scrolls.
   let mut frozen_cols: Vec<(u32, u16)> = Vec::new();
   let mut used = 0;
   for col in 0..freeze.col {
+    if app.book.col_hidden(sheet, col) {
+      continue;
+    }
     let w = width(app, col).min(avail - used);
     if w == 0 {
       break;
@@ -1453,8 +1881,11 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
     used += w;
   }
   let avail_s = avail - used;
-  let frozen_rows = freeze.row.min(visible_rows);
-  let scroll_rows = visible_rows - frozen_rows;
+  let frozen: Vec<u32> = (0..freeze.row)
+    .filter(|r| !app.book.row_hidden(sheet, *r))
+    .take(visible_rows as usize)
+    .collect();
+  let scroll_rows = visible_rows - frozen.len() as u32;
   app.page_rows = scroll_rows.max(1);
 
   // Keep the cursor visible in the scrolling part: scroll to it, or right until it fits.
@@ -1475,12 +1906,25 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
       app.scroll.col += 1;
     }
   }
-  let s = &mut app.scroll;
   if c.row >= freeze.row {
-    if c.row < s.row {
-      s.row = c.row;
-    } else if scroll_rows > 0 && c.row >= s.row + scroll_rows {
-      s.row = c.row + 1 - scroll_rows;
+    if c.row < app.scroll.row {
+      app.scroll.row = c.row;
+    } else if scroll_rows > 0 {
+      // Scroll down until the cursor row is among the first `scroll_rows` visible rows.
+      let visible_between = |app: &App, from: u32| {
+        (from..=c.row)
+          .filter(|r| !app.book.row_hidden(sheet, *r))
+          .count() as u32
+      };
+      if visible_between(app, app.scroll.row) > scroll_rows {
+        // Jump close first (rows hidden or not), then step.
+        if c.row + 1 > scroll_rows && c.row + 1 - scroll_rows > app.scroll.row {
+          app.scroll.row = c.row + 1 - scroll_rows;
+        }
+        while app.scroll.row < c.row && visible_between(app, app.scroll.row) > scroll_rows {
+          app.scroll.row += 1;
+        }
+      }
     }
   }
 
@@ -1489,6 +1933,9 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
   let mut cols: Vec<(u32, u16)> = Vec::new();
   if avail_s > 0 {
     for col in app.scroll.col.. {
+      if app.book.col_hidden(sheet, col) {
+        continue;
+      }
       let w = width(app, col);
       if used + w > avail {
         if cols.is_empty() {
@@ -1531,7 +1978,11 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
     layout.cols.push((col, x, w));
     x += w;
   }
-  let rows = (0..frozen_rows).chain(app.scroll.row..app.scroll.row + scroll_rows);
+  let scrolling: Vec<u32> = (app.scroll.row..)
+    .filter(|r| !app.book.row_hidden(sheet, *r))
+    .take(scroll_rows as usize)
+    .collect();
+  let rows = frozen.into_iter().chain(scrolling);
   for (i, row) in rows.enumerate() {
     layout.rows.push((row, area.y + 1 + i as u16));
     let mut spans: Vec<Span> = vec![Span::styled(
@@ -2020,6 +2471,21 @@ fn key_hints(app: &App) -> String {
   if let Mode::Chart { item } = app.mode {
     return chart_hints(app, item);
   }
+  // A note on the cursor cell.
+  if let Some(note) = app.book.sheets[app.active_sheet].notes.get(&app.cursor) {
+    return format!("Note: {note}");
+  }
+  // A validated cell: what it allows.
+  if let Some(rule) = app.book.validation_at(app.active_sheet, app.cursor) {
+    let pick = if rule.kind == crate::validation::ValidationKind::List {
+      app
+        .hint(Action::PickFromList)
+        .map_or(String::new(), |k| format!("  ({k} picks)"))
+    } else {
+      String::new()
+    };
+    return format!("Allowed: {}{pick}", rule.describe());
+  }
   [
     (Action::OpenMenu, "menu"),
     (Action::Save, "save"),
@@ -2186,6 +2652,22 @@ mod tests {
   }
 
   #[test]
+  fn hidden_rows_and_columns_are_left_out() {
+    let mut app = App::new(crate::config::Settings::default());
+    app.book.set_cell(0, CellAddr::new(0, 0), "one");
+    app.book.set_cell(0, CellAddr::new(2, 2), "three");
+    app.book.sheets[0].hidden_cols.insert(1);
+    app.book.sheets[0].hidden_rows.insert(1);
+    let lines = screen(&mut app, 40, 8);
+    assert!(
+      lines[2].starts_with("         A         C         D"),
+      "{lines:#?}"
+    );
+    assert!(lines[3].starts_with("   1 one"), "{lines:#?}");
+    assert!(lines[4].starts_with("   3           three"), "{lines:#?}");
+  }
+
+  #[test]
   fn charts_float_over_the_table() {
     let mut app = App::new(crate::config::Settings::default());
     let mut c = crate::chart::Chart::new(CellAddr::new(0, 0), CellAddr::new(0, 2), |_| {
@@ -2279,16 +2761,16 @@ mod tests {
         app.handle_key(crate::keymap::Chord::parse(&c.to_string()).unwrap());
       }
     };
-    type_(&mut app, "=1+su");
+    type_(&mut app, "=1+sumi");
     let lines = screen(&mut app, 80, 8);
     assert!(
-      lines[7].contains("SUM  SUMIF   (Tab inserts)"),
+      lines[7].contains("SUMIF  SUMIFS   (Tab inserts)"),
       "{lines:#?}"
     );
-    type_(&mut app, "m(A1, ");
+    type_(&mut app, "f(A1, ");
     let lines = screen(&mut app, 80, 8);
     assert!(
-      lines[7].contains("SUM(number1, [number2], ...)"),
+      lines[7].contains("SUMIF(range, criteria, [sum_range])"),
       "{lines:#?}"
     );
   }

@@ -12,6 +12,11 @@ use crate::workbook::SheetId;
 pub trait Lookup {
   fn sheet_by_name(&self, name: &str) -> Option<SheetId>;
   fn value(&self, sheet: SheetId, addr: CellAddr) -> Value;
+  /// A named range: its sheet and corners; `None` for an unknown name, `Some(None)` when
+  /// its sheet was deleted (`#REF!`).
+  fn name(&self, _name: &str) -> Option<Option<(SheetId, CellAddr, CellAddr)>> {
+    None
+  }
 }
 
 /// A function argument: a single value, or the values of a reference/range. Functions like SUM
@@ -75,7 +80,14 @@ impl Ctx<'_> {
       Expr::Number(n) => Value::number(*n),
       Expr::Text(s) => Value::Text(s.clone()),
       Expr::Bool(b) => Value::Bool(*b),
-      Expr::Name(_) => Value::Error(ErrorKind::Name),
+      // A named cell gives its value; a named range where a single value is expected
+      // is `#VALUE!`; an unknown name `#NAME?`.
+      Expr::Name(n) => match self.book.name(n) {
+        Some(Some((id, lo, hi))) if lo == hi => self.book.value(id, lo),
+        Some(Some(_)) => Value::Error(ErrorKind::Value),
+        Some(None) => Value::Error(ErrorKind::Ref),
+        None => Value::Error(ErrorKind::Name),
+      },
       Expr::RefError => Value::Error(ErrorKind::Ref),
       Expr::Ref { sheet, cell } => match (self.resolve(sheet), self.at(cell)) {
         (Some(id), Some(a)) => self.book.value(id, a),
@@ -103,6 +115,11 @@ impl Ctx<'_> {
         Ok(vals) => Arg::Refs(vals),
         Err(err) => Arg::Scalar(Value::Error(err)),
       },
+      Expr::Name(n) => match self.book.name(n) {
+        Some(Some((id, lo, hi))) => Arg::Refs(self.block(id, lo, hi)),
+        Some(None) => Arg::Scalar(Value::Error(ErrorKind::Ref)),
+        None => Arg::Scalar(Value::Error(ErrorKind::Name)),
+      },
       _ => Arg::Scalar(self.eval(e)),
     }
   }
@@ -121,12 +138,35 @@ impl Ctx<'_> {
           values: self.range(sheet, start, end)?,
         })
       }
+      Expr::Name(n) => {
+        let (id, lo, hi) = self
+          .book
+          .name(n)
+          .ok_or(ErrorKind::Name)?
+          .ok_or(ErrorKind::Ref)?;
+        Ok(Grid {
+          rows: (hi.row - lo.row + 1) as usize,
+          cols: (hi.col - lo.col + 1) as usize,
+          values: self.block(id, lo, hi),
+        })
+      }
       _ => Ok(Grid {
         rows: 1,
         cols: 1,
         values: vec![self.eval(e)],
       }),
     }
+  }
+
+  /// Values of a rectangle (row-major).
+  fn block(&self, id: SheetId, lo: CellAddr, hi: CellAddr) -> Vec<Value> {
+    let mut out = Vec::new();
+    for row in lo.row..=hi.row {
+      for col in lo.col..=hi.col {
+        out.push(self.book.value(id, CellAddr::new(col, row)));
+      }
+    }
+    out
   }
 
   fn resolve(&self, sheet: &Option<String>) -> Option<SheetId> {

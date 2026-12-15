@@ -18,6 +18,25 @@ unknown name `#NAME?`.
 | `MOD(number, divisor)` | remainder, with the sign of the divisor (`#DIV/0!` for 0) |
 | `SQRT(number)` | square root |
 | `POWER(number, power)` | power, like `^` |
+| `PRODUCT(number1, ...)` | product (text and empty cells in ranges skipped) |
+| `SUMPRODUCT(array1, [array2], ...)` | sum of the products of matching cells; the ranges must have the same shape (`#VALUE!` otherwise) |
+| `ROUNDUP(number, [digits])`, `ROUNDDOWN(number, [digits])` | rounded away from / towards zero |
+| `CEILING(number, [significance])`, `FLOOR(number, [significance])` | rounded up / down to a multiple (default 1) |
+| `SIGN(number)` | 1, 0 or −1 |
+| `PI()` | 3.14159… |
+| `EXP(number)`, `LN(number)` | e to the power / natural logarithm |
+| `LOG(number, [base])`, `LOG10(number)` | logarithm (default base 10) |
+
+## Statistics
+
+| Function | Result |
+|---|---|
+| `MEDIAN(number1, ...)` | the middle value |
+| `STDEV(number1, ...)`, `STDEV.S(...)` | standard deviation of a sample |
+| `STDEVP(number1, ...)`, `STDEV.P(...)` | standard deviation of a population |
+| `VAR(number1, ...)`, `VAR.S(...)`, `VARP(...)`, `VAR.P(...)` | variance of a sample / population |
+| `LARGE(range, k)`, `SMALL(range, k)` | the k-th largest / smallest number (`#NUM!` when k is out of range) |
+| `RANK(number, range, [ascending])` | the number's rank in the range (1 = largest; ascending when the 3rd argument is non-zero), `#N/A` when it is not in it |
 
 ## Logic
 
@@ -27,6 +46,9 @@ unknown name `#NAME?`.
 | `AND(logical1, ...)`, `OR(logical1, ...)` | TRUE if all / any are TRUE |
 | `NOT(logical)` | the opposite |
 | `IFERROR(value, value_if_error)` | `value`, or the fallback if it is an error |
+| `IFNA(value, value_if_na)` | the same, only for `#N/A` |
+| `IFS(condition1, value1, ...)` | the value of the first TRUE condition (`#N/A` when none is) |
+| `SWITCH(expression, value1, result1, ..., [default])` | the result of the first value equal to the expression, else the default (`#N/A` without one) |
 
 ## Text
 
@@ -38,6 +60,16 @@ unknown name `#NAME?`.
 | `TRIM(text)` | without leading, trailing and double spaces |
 | `LEFT(text, [count])`, `RIGHT(text, [count])` | the first / last characters (default 1) |
 | `MID(text, start, count)` | `count` characters from position `start` (1 = first) |
+| `TEXT(value, format)` | a number as text in an Excel format code: `0.00`, `#,##0`, `0%`, `0.0E+00`, text in quotes (`0 "pcs"`); dates and times with `yyyy`, `yy`, `mm`, `mmm`, `mmmm`, `dd`, `ddd`, `dddd`, `hh`, `mm`, `ss`, `AM/PM` (`TEXT(A1, "dddd, d mmmm yyyy")`) |
+| `SUBSTITUTE(text, old, new, [instance])` | `old` replaced by `new` (all, or only the n-th occurrence) |
+| `REPLACE(text, start, count, new)` | `count` characters from `start` replaced |
+| `FIND(find, within, [start])` | position of a text (case-sensitive), `#VALUE!` when not found |
+| `SEARCH(find, within, [start])` | the same without case, with wildcards `*` `?` |
+| `REPT(text, times)` | the text repeated |
+| `PROPER(text)` | First Letters Upper Case |
+| `VALUE(text)` | a text read as a number (also dates, times, `12%`) |
+| `TEXTJOIN(delimiter, ignore_empty, text1, ...)` | the texts joined with the delimiter; ranges allowed |
+| `EXACT(text1, text2)` | TRUE when equal, case-sensitive |
 
 ## Conditional counting and sums
 
@@ -47,6 +79,12 @@ unknown name `#NAME?`.
 | `COUNTIF(range, criteria)` | how many cells match |
 | `AVERAGEIF(range, criteria, [average_range])` | average of the matching cells |
 | `COUNTA(value1, ...)` | how many non-empty values |
+| `SUMIFS(sum_range, criteria_range1, criteria1, ...)` | sum where *all* criteria match |
+| `COUNTIFS(criteria_range1, criteria1, ...)` | how many rows match all criteria |
+| `AVERAGEIFS(average_range, criteria_range1, criteria1, ...)` | average where all criteria match |
+| `MAXIFS(max_range, ...)`, `MINIFS(min_range, ...)` | largest / smallest where all criteria match (0 when nothing does) |
+
+In the `*IFS` functions all ranges must have the same shape (`#VALUE!` otherwise).
 
 Criteria: a value (`5`, `"apple"`) or text with a comparison (`">=10"`, `"<>done"`). Text
 matches without case and with wildcards: `*` any characters, `?` one character, `~*` a
@@ -56,6 +94,7 @@ real `*`. `""` matches empty cells.
 =SUMIF(A2:A100, "Food", C2:C100)     sum of column C where column A is "Food"
 =COUNTIF(B2:B100, ">1000")           how many values above 1000
 =COUNTIF(A2:A100, "app*")            texts starting with "app"
+=SUMIFS(C2:C100, A2:A100, "Food", B2:B100, ">=2026-01-01")
 ```
 
 ## Lookup
@@ -102,5 +141,23 @@ real `*`. `""` matches empty cells.
 | `YEAR(date)`, `MONTH(date)`, `DAY(date)` | parts of a date |
 | `WEEKDAY(date, [type])` | day of the week: type 1 (default) Sunday = 1 … Saturday = 7; type 2 Monday = 1 … Sunday = 7; type 3 Monday = 0 … Sunday = 6 |
 | `HOUR(time)`, `MINUTE(time)`, `SECOND(time)` | parts of a time |
+| `EDATE(start, months)` | the date months later (earlier when negative); the day is clamped to the month's end |
+| `EOMONTH(start, months)` | the last day of the month that many months later |
+| `DAYS(end, start)` | days between two dates |
+| `DATEDIF(start, end, unit)` | difference in `"Y"` years, `"M"` months, `"D"` days, `"YM"` months without years, `"MD"` days without months, `"YD"` days without years (`#NUM!` when start is after end) |
+| `NETWORKDAYS(start, end, [holidays])` | working days (Monday to Friday) from start to end, both included, without the holiday dates |
+| `WORKDAY(start, days, [holidays])` | the date that many working days later (earlier when negative) |
+
+## Finance
+
+| Function | Result |
+|---|---|
+| `PMT(rate, periods, present_value, [future_value], [type])` | payment per period of a loan or savings plan |
+| `FV(rate, periods, payment, [present_value], [type])` | future value |
+| `PV(rate, periods, payment, [future_value], [type])` | present value |
+| `NPV(rate, value1, ...)` | net present value of payments at the end of each period |
+
+Like Excel, money paid out is negative: `=PMT(5%/12, 360, 200000)` is −1073.64. `type` 1
+means payments at the start of each period.
 
 `TODAY` and `NOW` are recalculated with every change in the workbook.

@@ -115,7 +115,7 @@ pub fn to_csv(grid: &[Vec<Item>]) -> String {
 }
 
 /// A number in its shortest exact form (`1.5`, `42`, `0.1`).
-fn number_text(n: f64) -> String {
+pub fn number_text(n: f64) -> String {
   if n.fract() == 0.0 && n.abs() < 1e15 {
     format!("{}", n as i64)
   } else {

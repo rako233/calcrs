@@ -1,23 +1,25 @@
 # calcrs – user documentation
 
 `calcrs` is a spreadsheet for the Linux terminal: formulas, formatting, conditional
-formatting, charts, several sheets per workbook, undo/redo, themes and configurable keys. Files are
-plain YAML (`.sheet.yaml`), so they are readable and work well with git.
+formatting, charts, several sheets per workbook, AutoFilter, data validation, notes, undo/redo,
+themes and configurable keys. Files are plain YAML (`.sheet.yaml`), so they are readable and
+work well with git; Excel files can be opened and written, and sheets printed to PDF.
 
 ## Contents
 
 1. [Getting started](getting-started.md): installing, starting, the screen, modes
 2. [Working with cells](editing.md): moving, selecting, editing, copy and paste, fill,
-   find, rows and columns, sheets, frozen panes, undo
-3. [Formulas](formulas.md): references, operators, errors, dates and times, formula help
+   find and replace, notes, rows and columns (hiding), sheets, frozen panes, undo
+3. [Formulas](formulas.md): references, named ranges, operators, errors, dates and times,
+   formula help
 4. [Function reference](functions.md): all functions with their arguments
 5. [Formatting](formatting.md): text attributes, colors, number formats, column widths,
    the Format dialog, range formats
 6. [Conditional formatting](conditional-formatting.md): rules, banding, top N, color
    scales, data bars, icon sets
 7. [Charts](charts.md): line, column, bar and scatter charts over the sheet (Kitty graphics)
-8. [Data and files](data-and-files.md): sorting, saving and opening, CSV export, the file
-   format
+8. [Data and files](data-and-files.md): sorting, AutoFilter, data validation, saving and
+   opening, Excel files, printing to PDF, import/export, the file format
 9. [Settings and themes](settings.md): the Settings dialog, `config.yaml`, themes, own key
    bindings
 10. [Key reference](keys.md): all default keys, menus and the command line

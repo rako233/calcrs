@@ -1,16 +1,18 @@
 //! Workbook model: sheets, cells, dependency graph and recalculation.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
-use crate::address::CellAddr;
+use crate::address::{CellAddr, col_to_letters};
 use crate::chart::Chart;
 use crate::conditional::{self, CondFormat, ICON_COLORS, ICON_SETS, RuleKind};
+use crate::filter::{AutoFilter, value_key};
 use crate::format::{Color, Format, NumberKind, RangeFormat};
 use crate::formula::{
   self, Axis, Ctx, Expr, Lookup, ParseError, Shift, VOLATILE, adjust_references,
 };
+use crate::validation::{Validation, ValidationKind};
 use crate::value::{self, ErrorKind, Value};
 
 /// Stable sheet identity; survives renames and reordering.
@@ -67,6 +69,14 @@ pub struct Sheet {
   pub conditional: Vec<CondFormat>,
   /// Charts, drawn in this order (later ones on top).
   pub charts: Vec<Chart>,
+  /// Hidden rows and columns (by the user; see also the AutoFilter).
+  pub hidden_rows: BTreeSet<u32>,
+  pub hidden_cols: BTreeSet<u32>,
+  pub filter: Option<AutoFilter>,
+  /// Data validation rules (the first containing a cell applies).
+  pub validation: Vec<Validation>,
+  /// Notes (comments) on cells.
+  pub notes: BTreeMap<CellAddr, String>,
 }
 
 /// How deep number kinds are inferred through chains of formulas.
@@ -89,6 +99,13 @@ pub struct SheetData {
   pub freeze: CellAddr,
   pub conditional: Vec<CondFormat>,
   pub charts: Vec<Chart>,
+  pub hidden_rows: BTreeSet<u32>,
+  pub hidden_cols: BTreeSet<u32>,
+  pub filter: Option<AutoFilter>,
+  /// Data validation rules (the first containing a cell applies).
+  pub validation: Vec<Validation>,
+  /// Notes (comments) on cells.
+  pub notes: BTreeMap<CellAddr, String>,
 }
 
 impl SheetData {
@@ -157,6 +174,53 @@ impl SheetData {
         .iter()
         .filter_map(|c| shift_chart(c, shift))
         .collect(),
+      // Hidden rows/columns move; deleted ones are gone.
+      hidden_rows: match shift.axis {
+        Axis::Row => self
+          .hidden_rows
+          .iter()
+          .filter_map(|r| shift.pos(*r))
+          .collect(),
+        Axis::Col => self.hidden_rows.clone(),
+      },
+      hidden_cols: match shift.axis {
+        Axis::Col => self
+          .hidden_cols
+          .iter()
+          .filter_map(|c| shift.pos(*c))
+          .collect(),
+        Axis::Row => self.hidden_cols.clone(),
+      },
+      // The filter range moves and grows/shrinks; column filters follow their columns.
+      filter: self.filter.as_ref().and_then(|f| {
+        let (lo, hi) = shift.rect(f.lo, f.hi)?;
+        let columns = match shift.axis {
+          Axis::Row => f.columns.clone(),
+          Axis::Col => f
+            .columns
+            .iter()
+            .filter_map(|(c, cf)| Some((shift.pos(*c)?, cf.clone())))
+            .collect(),
+        };
+        Some(AutoFilter { lo, hi, columns })
+      }),
+      notes: self
+        .notes
+        .iter()
+        .filter_map(|(a, n)| Some((shift.addr(*a)?, n.clone())))
+        .collect(),
+      validation: self
+        .validation
+        .iter()
+        .filter_map(|v| {
+          let (lo, hi) = shift.rect(v.lo, v.hi)?;
+          Some(Validation {
+            lo,
+            hi,
+            ..v.clone()
+          })
+        })
+        .collect(),
     }
   }
 }
@@ -181,8 +245,50 @@ pub fn shift_chart(c: &Chart, shift: Shift) -> Option<Chart> {
   })
 }
 
+/// A named range: refers to a rectangle on a sheet (by name; empty = the sheet was deleted).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedRange {
+  pub name: String,
+  pub sheet: String,
+  pub lo: CellAddr,
+  pub hi: CellAddr,
+}
+
+impl NamedRange {
+  /// `Sheet1!$B$2:$B$13` (`#REF!` when the sheet was deleted); a single cell without `:`.
+  pub fn refers_to(&self) -> String {
+    let abs = |a: CellAddr| format!("${}${}", col_to_letters(a.col), a.row + 1);
+    let range = if self.lo == self.hi {
+      abs(self.lo)
+    } else {
+      format!("{}:{}", abs(self.lo), abs(self.hi))
+    };
+    if self.sheet.is_empty() {
+      format!("#REF!{range}")
+    } else {
+      format!("{}!{range}", crate::formula::quote_sheet_name(&self.sheet))
+    }
+  }
+
+  /// Whether a text can be a name: a letter or `_` first, then letters, digits, `_` or
+  /// `.`; not a cell address (`AB12`), not `TRUE`/`FALSE`.
+  pub fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let first_ok = chars.next().is_some_and(|c| c.is_alphabetic() || c == '_');
+    first_ok
+      && name
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+      && CellAddr::parse(&name.to_ascii_uppercase()).is_none()
+      && !name.eq_ignore_ascii_case("true")
+      && !name.eq_ignore_ascii_case("false")
+  }
+}
+
 pub struct Workbook {
   pub sheets: Vec<Sheet>,
+  /// Named ranges, in definition order (names unique case-insensitively).
+  pub names: Vec<NamedRange>,
   next_id: SheetId,
   deps: Deps,
   /// Statistics of rule ranges (top N, average, duplicates, scales), computed when first
@@ -240,6 +346,7 @@ impl Workbook {
   pub fn new() -> Self {
     let mut wb = Self {
       sheets: Vec::new(),
+      names: Vec::new(),
       next_id: 0,
       deps: Deps::default(),
       stats: RefCell::default(),
@@ -252,6 +359,7 @@ impl Workbook {
   pub fn from_sheets(sheets: Vec<SheetData>) -> Self {
     let mut wb = Self {
       sheets: Vec::new(),
+      names: Vec::new(),
       next_id: 0,
       deps: Deps::default(),
       stats: RefCell::default(),
@@ -281,6 +389,11 @@ impl Workbook {
         freeze: data.freeze,
         conditional: data.conditional,
         charts: data.charts,
+        hidden_rows: data.hidden_rows,
+        hidden_cols: data.hidden_cols,
+        filter: data.filter,
+        validation: data.validation,
+        notes: data.notes,
       });
     }
     wb.rebuild();
@@ -311,6 +424,11 @@ impl Workbook {
         freeze: CellAddr::default(),
         conditional: Vec::new(),
         charts: Vec::new(),
+        hidden_rows: BTreeSet::new(),
+        hidden_cols: BTreeSet::new(),
+        filter: None,
+        validation: Vec::new(),
+        notes: BTreeMap::new(),
       },
     );
     // References to this name may have been dangling until now.
@@ -344,6 +462,11 @@ impl Workbook {
       freeze: s.freeze,
       conditional: s.conditional.clone(),
       charts: s.charts.clone(),
+      hidden_rows: s.hidden_rows.clone(),
+      hidden_cols: s.hidden_cols.clone(),
+      filter: s.filter.clone(),
+      validation: s.validation.clone(),
+      notes: s.notes.clone(),
     }
   }
 
@@ -369,6 +492,11 @@ impl Workbook {
         freeze: data.freeze,
         conditional: data.conditional.clone(),
         charts: data.charts.clone(),
+        hidden_rows: data.hidden_rows.clone(),
+        hidden_cols: data.hidden_cols.clone(),
+        filter: data.filter.clone(),
+        validation: data.validation.clone(),
+        notes: data.notes.clone(),
       },
     );
     self.rebuild();
@@ -383,13 +511,171 @@ impl Workbook {
   }
 
   /// Screen x of a column's left edge, counted from column A (sum of the widths before it).
+  /// Hidden columns take no room.
   pub fn col_x(&self, sheet: usize, col: u32) -> u64 {
-    let extra: i64 = self.sheets[sheet]
+    let s = &self.sheets[sheet];
+    let extra: i64 = s
       .col_widths
       .range(..col)
       .map(|(_, w)| *w as i64 - DEFAULT_COL_WIDTH as i64)
       .sum();
-    (col as i64 * DEFAULT_COL_WIDTH as i64 + extra) as u64
+    let hidden: i64 = s
+      .hidden_cols
+      .range(..col)
+      .map(|c| self.col_width(sheet, *c) as i64)
+      .sum();
+    (col as i64 * DEFAULT_COL_WIDTH as i64 + extra - hidden) as u64
+  }
+
+  /// Whether a row is hidden: by the user, or filtered out by the AutoFilter.
+  pub fn row_hidden(&self, sheet: usize, row: u32) -> bool {
+    let s = &self.sheets[sheet];
+    s.hidden_rows.contains(&row)
+      || s
+        .filter
+        .as_ref()
+        .is_some_and(|f| !self.row_passes(sheet, f, row))
+  }
+
+  /// The validation rule of a cell, if any.
+  pub fn validation_at(&self, sheet: usize, a: CellAddr) -> Option<&Validation> {
+    self.sheets[sheet].validation.iter().find(|v| v.contains(a))
+  }
+
+  /// A rule value for a cell: `=formula` evaluated for it (relative references moved from the
+  /// rule's top-left), otherwise a literal; `None` when empty or an error.
+  fn validation_operand(
+    &self,
+    sheet: usize,
+    rule: &Validation,
+    text: &str,
+    a: CellAddr,
+  ) -> Option<Value> {
+    let t = text.trim();
+    if t.is_empty() {
+      return None;
+    }
+    let v = match t.strip_prefix('=') {
+      Some(f) => {
+        let e = crate::formula::parse(f).ok()?;
+        Ctx {
+          book: self,
+          sheet: self.sheets[sheet].id,
+          cell: a,
+          offset: ((a.col - rule.lo.col) as i64, (a.row - rule.lo.row) as i64),
+        }
+        .eval(&e)
+      }
+      None => Value::from_literal(t),
+    };
+    (!matches!(v, Value::Error(_))).then_some(v)
+  }
+
+  /// The allowed values of a list rule, as shown (a range's or name's values; empty ones
+  /// left out).
+  pub fn validation_items(&self, sheet: usize, rule: &Validation) -> Vec<String> {
+    let src = rule.values[0].trim();
+    let Some(f) = src.strip_prefix('=') else {
+      return src
+        .split(',')
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect();
+    };
+    let Ok(e) = crate::formula::parse(f) else {
+      return Vec::new();
+    };
+    let ctx = Ctx {
+      book: self,
+      sheet: self.sheets[sheet].id,
+      cell: rule.lo,
+      offset: (0, 0),
+    };
+    match ctx.grid(&e) {
+      Ok(g) => g
+        .values
+        .iter()
+        .filter(|v| !matches!(v, Value::Empty))
+        .map(|v| v.display())
+        .collect(),
+      Err(_) => Vec::new(),
+    }
+  }
+
+  /// Whether a cell's value meets its rule (empty cells always do).
+  pub fn validation_ok(&self, sheet: usize, rule: &Validation, a: CellAddr) -> bool {
+    let v = self.value(sheet, a).clone();
+    if matches!(v, Value::Empty) {
+      return true;
+    }
+    let within = |x: f64| {
+      let bound = |i: usize| match self.validation_operand(sheet, rule, &rule.values[i], a) {
+        Some(Value::Number(n)) => Some(n),
+        _ => None,
+      };
+      bound(0).is_none_or(|lo| x >= lo) && bound(1).is_none_or(|hi| x <= hi)
+    };
+    match rule.kind {
+      ValidationKind::List => {
+        let shown = v.display();
+        self.validation_items(sheet, rule).iter().any(|item| {
+          item.eq_ignore_ascii_case(&shown)
+            || matches!((&v, Value::from_literal(item)), (Value::Number(x), Value::Number(y)) if *x == y)
+        })
+      }
+      ValidationKind::Whole => matches!(v, Value::Number(n) if n.fract() == 0.0 && within(n)),
+      ValidationKind::Decimal | ValidationKind::Date => matches!(v, Value::Number(n) if within(n)),
+      ValidationKind::TextLength => within(v.display().chars().count() as f64),
+      ValidationKind::Custom => {
+        let src = rule.values[0].trim();
+        let f = if src.starts_with('=') {
+          src.to_string()
+        } else {
+          format!("={src}")
+        };
+        matches!(
+          self.validation_operand(sheet, rule, &f, a),
+          Some(Value::Bool(true))
+        ) || matches!(self.validation_operand(sheet, rule, &f, a), Some(Value::Number(n)) if n != 0.0)
+      }
+    }
+  }
+
+  /// Whether a row passes the AutoFilter (rows outside it and the header always do).
+  pub fn row_passes(&self, sheet: usize, f: &AutoFilter, row: u32) -> bool {
+    if !f.covers_row(row) {
+      return true;
+    }
+    f.columns.iter().all(|(col, cf)| {
+      let a = CellAddr::new(*col, row);
+      let v = self.value(sheet, a);
+      cf.passes(v, &value_key(v, &self.display_format(sheet, a)))
+    })
+  }
+
+  /// The distinct values of a filter column (below the header) as the filter lists them,
+  /// in sort order (numbers, then text, ...); empty cells (as "") last.
+  pub fn filter_values(&self, sheet: usize, f: &AutoFilter, col: u32) -> Vec<String> {
+    let mut seen: Vec<(Value, String)> = Vec::new();
+    for row in f.lo.row + 1..=f.hi.row {
+      let a = CellAddr::new(col, row);
+      let v = self.value(sheet, a).clone();
+      let key = value_key(&v, &self.display_format(sheet, a));
+      if !seen.iter().any(|(_, k)| *k == key) {
+        seen.push((v, key));
+      }
+    }
+    seen.sort_by(|a, b| match (&a.0, &b.0) {
+      (Value::Empty, Value::Empty) => std::cmp::Ordering::Equal,
+      (Value::Empty, _) => std::cmp::Ordering::Greater,
+      (_, Value::Empty) => std::cmp::Ordering::Less,
+      (x, y) => value::compare(x, y).unwrap_or(std::cmp::Ordering::Equal),
+    });
+    seen.into_iter().map(|(_, k)| k).collect()
+  }
+
+  pub fn col_hidden(&self, sheet: usize, col: u32) -> bool {
+    self.sheets[sheet].hidden_cols.contains(&col)
   }
 
   /// The column whose span contains screen x `x` (counted from column A).
@@ -450,6 +736,11 @@ impl Workbook {
     s.freeze = data.freeze;
     s.conditional = data.conditional.clone();
     s.charts = data.charts.clone();
+    s.hidden_rows = data.hidden_rows.clone();
+    s.hidden_cols = data.hidden_cols.clone();
+    s.filter = data.filter.clone();
+    s.validation = data.validation.clone();
+    s.notes = data.notes.clone();
     self.rebuild();
   }
 
@@ -817,9 +1108,11 @@ impl Workbook {
         }
       }
       Expr::Call(name, args) => match name.as_str() {
-        "TODAY" | "DATE" => Some(Date),
+        "TODAY" | "DATE" | "EDATE" | "EOMONTH" | "WORKDAY" => Some(Date),
         "NOW" => Some(DateTime),
-        "MIN" | "MAX" | "SUM" | "AVERAGE" | "ROUND" => args.first().and_then(arg),
+        "MIN" | "MAX" | "SUM" | "AVERAGE" | "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "MEDIAN"
+        | "LARGE" | "SMALL" | "CEILING" | "FLOOR" | "PRODUCT" => args.first().and_then(arg),
+        "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => args.first().and_then(arg),
         "IF" => args
           .get(1)
           .and_then(arg)
@@ -930,9 +1223,21 @@ impl Workbook {
         }
       }
       Expr::Call(name, _) if VOLATILE.contains(&name.as_str()) => out.push(Prec::Volatile),
+      Expr::Name(n) => {
+        if let Some(Some((id, lo, hi))) = Lookup::name(self, n) {
+          out.push(Prec::Range(id, lo, hi));
+        }
+      }
       _ => {}
     });
     out
+  }
+
+  /// Replace the named ranges and recalculate (formulas using names are resolved again).
+  pub fn set_names(&mut self, names: Vec<NamedRange>) -> Vec<NamedRange> {
+    let old = std::mem::replace(&mut self.names, names);
+    self.rebuild();
+    old
   }
 
   /// Recalculate `changed` (if it is a formula) and everything that depends on it.
@@ -1032,6 +1337,17 @@ impl Lookup for Workbook {
     self
       .cell((sheet, addr))
       .map_or(Value::Empty, |c| c.value.clone())
+  }
+
+  fn name(&self, name: &str) -> Option<Option<(SheetId, CellAddr, CellAddr)>> {
+    let n = self
+      .names
+      .iter()
+      .find(|n| n.name.eq_ignore_ascii_case(name))?;
+    if n.sheet.is_empty() {
+      return Some(None);
+    }
+    Some(self.sheet_by_name(&n.sheet).map(|id| (id, n.lo, n.hi)))
   }
 }
 
@@ -1195,6 +1511,136 @@ mod tests {
       ("Z1", formula),
     ]);
     val(&wb, "Z1")
+  }
+
+  #[test]
+  fn added_functions() {
+    let wb = book(&[
+      ("A1", "apple"),
+      ("A2", "pear"),
+      ("A3", "apple"),
+      ("A4", "fig"),
+      ("B1", "1"),
+      ("B2", "5"),
+      ("B3", "3"),
+      ("B4", "8"),
+      ("C1", "x"),
+      ("C2", "x"),
+      ("C3", "y"),
+      ("C4", "x"),
+      ("D1", "2026-01-31"),
+      ("D2", "2026-12-24"),
+      ("D3", "2027-01-04"),
+    ]);
+    let ev = |f: &str| {
+      let mut w = Workbook::from_sheets(vec![wb.sheet_data(0)]);
+      w.set_cell(0, a("Z9"), f);
+      w.value(0, a("Z9")).display()
+    };
+    for (f, want) in [
+      // Conditional aggregates with several criteria
+      ("=SUMIFS(B1:B4, A1:A4, \"apple\", C1:C4, \"x\")", "1"),
+      ("=SUMIFS(B1:B4, A1:A4, \"apple\")", "4"),
+      ("=COUNTIFS(A1:A4, \"apple\", B1:B4, \">2\")", "1"),
+      ("=AVERAGEIFS(B1:B4, C1:C4, \"x\")", "4.6666666667"),
+      ("=MAXIFS(B1:B4, C1:C4, \"x\")", "8"),
+      ("=MINIFS(B1:B4, C1:C4, \"x\", B1:B4, \">1\")", "5"),
+      ("=MAXIFS(B1:B4, C1:C4, \"z\")", "0"),
+      ("=SUMIFS(B1:B4, A1:A3, \"apple\")", "#VALUE!"),
+      ("=AVERAGEIFS(B1:B4, C1:C4, \"z\")", "#DIV/0!"),
+      // Statistics
+      ("=MEDIAN(B1:B4)", "4"),
+      ("=MEDIAN(1, 2, 9)", "2"),
+      ("=STDEV(B1:B4)", "2.9860788112"),
+      ("=STDEV.S(B1:B4)", "2.9860788112"),
+      ("=STDEVP(B1:B4)", "2.5860201082"),
+      ("=VAR(B1:B4)", "8.9166666667"),
+      ("=VAR.P(B1:B4)", "6.6875"),
+      ("=LARGE(B1:B4, 2)", "5"),
+      ("=SMALL(B1:B4, 1)", "1"),
+      ("=LARGE(B1:B4, 5)", "#NUM!"),
+      ("=RANK(5, B1:B4)", "2"),
+      ("=RANK(5, B1:B4, 1)", "3"),
+      ("=RANK(4, B1:B4)", "#N/A"),
+      ("=STDEV(1)", "#DIV/0!"),
+      // Math
+      ("=PRODUCT(B1:B4)", "120"),
+      ("=SUMPRODUCT(B1:B2, B3:B4)", "43"),
+      ("=ROUNDUP(2.341, 2)", "2.35"),
+      ("=ROUNDUP(-2.341, 1)", "-2.4"),
+      ("=ROUNDDOWN(2.349, 2)", "2.34"),
+      ("=ROUNDDOWN(1234, -2)", "1200"),
+      ("=ROUNDUP(2.675, 2)", "2.68"),
+      ("=CEILING(7.2, 0.5)", "7.5"),
+      ("=FLOOR(7.7, 2)", "6"),
+      ("=CEILING(5, -1)", "#NUM!"),
+      ("=SIGN(-3)", "-1"),
+      ("=ROUND(PI(), 4)", "3.1416"),
+      ("=LN(EXP(2))", "2"),
+      ("=LOG(8, 2)", "3"),
+      ("=LOG10(1000)", "3"),
+      ("=LN(0)", "#NUM!"),
+      // Logic
+      ("=IFS(B2>9, \"big\", B2>4, \"mid\", TRUE, \"small\")", "mid"),
+      ("=IFS(FALSE, 1)", "#N/A"),
+      ("=SWITCH(A2, \"apple\", 1, \"pear\", 2, 0)", "2"),
+      ("=SWITCH(A4, \"apple\", 1, \"pear\", 2, 0)", "0"),
+      ("=SWITCH(A4, \"apple\", 1)", "#N/A"),
+      ("=IFNA(NA(), \"none\")", "none"),
+      ("=IFNA(1/0, \"none\")", "#DIV/0!"),
+      // Text
+      ("=TEXT(1234.567, \"#,##0.00\")", "1,234.57"),
+      ("=TEXT(0.256, \"0.0%\")", "25.6%"),
+      ("=TEXT(5, \"000\")", "005"),
+      ("=TEXT(3.5, \"0.##\")", "3.5"),
+      ("=TEXT(-12, \"0 \"\"pcs\"\"\")", "-12 pcs"),
+      ("=TEXT(D2, \"yyyy-mm-dd\")", "2026-12-24"),
+      (
+        "=TEXT(D2, \"dddd, d mmmm yyyy\")",
+        "Thursday, 24 December 2026",
+      ),
+      ("=TEXT(D2, \"ddd dd.mm.yy\")", "Thu 24.12.26"),
+      ("=TEXT(0.75, \"hh:mm\")", "18:00"),
+      ("=TEXT(0.75, \"h:mm AM/PM\")", "6:00 PM"),
+      ("=SUBSTITUTE(\"a-b-c\", \"-\", \"+\")", "a+b+c"),
+      ("=SUBSTITUTE(\"a-b-c\", \"-\", \"+\", 2)", "a-b+c"),
+      ("=REPLACE(\"abcdef\", 2, 3, \"X\")", "aXef"),
+      ("=FIND(\"b\", \"abcb\")", "2"),
+      ("=FIND(\"B\", \"abcb\")", "#VALUE!"),
+      ("=FIND(\"b\", \"abcb\", 3)", "4"),
+      ("=SEARCH(\"B\", \"abcb\")", "2"),
+      ("=SEARCH(\"c?\", \"abcb\")", "3"),
+      ("=REPT(\"ab\", 3)", "ababab"),
+      ("=PROPER(\"hello WORLD-wide\")", "Hello World-Wide"),
+      ("=VALUE(\"12.5%\")", "0.125"),
+      ("=VALUE(\"abc\")", "#VALUE!"),
+      (
+        "=TEXTJOIN(\", \", TRUE, A1:A4, \"\", \"end\")",
+        "apple, pear, apple, fig, end",
+      ),
+      ("=EXACT(\"a\", \"A\")", "FALSE"),
+      // Dates (serials)
+      ("=TEXT(EDATE(D1, 1), \"yyyy-mm-dd\")", "2026-02-28"),
+      ("=TEXT(EDATE(D1, -2), \"yyyy-mm-dd\")", "2025-11-30"),
+      ("=TEXT(EOMONTH(D2, 2), \"yyyy-mm-dd\")", "2027-02-28"),
+      ("=DAYS(D3, D2)", "11"),
+      ("=DATEDIF(D1, D3, \"M\")", "11"),
+      ("=DATEDIF(D1, D3, \"Y\")", "0"),
+      ("=DATEDIF(D1, D3, \"MD\")", "4"),
+      ("=DATEDIF(D3, D1, \"D\")", "#NUM!"),
+      ("=NETWORKDAYS(D2, D3)", "8"),
+      ("=NETWORKDAYS(D2, D3, D2)", "7"),
+      ("=TEXT(WORKDAY(D2, 2), \"yyyy-mm-dd\")", "2026-12-28"),
+      ("=TEXT(WORKDAY(D3, -1), \"yyyy-mm-dd\")", "2027-01-01"),
+      // Finance
+      ("=ROUND(PMT(0.05/12, 360, 200000), 2)", "-1073.64"),
+      ("=ROUND(FV(0.06/12, 10, -200, -500, 1), 2)", "2581.4"),
+      ("=ROUND(PV(0.08/12, 240, 500), 2)", "-59777.15"),
+      ("=ROUND(NPV(0.1, -10000, 3000, 4200, 6800), 2)", "1188.44"),
+      ("=PMT(0, 10, 100)", "-10"),
+    ] {
+      assert_eq!(ev(f), want, "{f}");
+    }
   }
 
   #[test]

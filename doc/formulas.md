@@ -26,6 +26,25 @@ whatever separators you configured for display.
 Sheet names are not case-sensitive. When a sheet is renamed, formulas are rewritten; when
 it is deleted, references to it become `#REF!`.
 
+## Named ranges
+
+A name stands for a cell or range: `=SUM(Costs)` instead of `=SUM(Sheet1!$B$2:$B$13)`.
+
+- Data › Define name… (`<leader> y n`) defines a name for the selection: type the name, the
+  range is preset (`Sheet1!B2:B13`, `B2:B13` for the active sheet; `$` is optional).
+- Data › Names… (`<leader> y y`) lists all names: `enter` edits, `delete` removes, `n` adds
+  one, `esc` closes.
+- A name starts with a letter or `_`, then letters, digits, `_` or `.`; it must not look like
+  a cell (`AB12`) or be `TRUE`/`FALSE`. Names are unique, not case-sensitive, and belong to
+  the workbook (not to a sheet).
+- In formulas a name works like its range: in functions that take ranges, or as a single
+  value when it is one cell (a range where one value is expected is `#VALUE!`). An unknown
+  name gives `#NAME?`.
+- `Ctrl+G` (Go to) accepts names and selects their range.
+- Names follow their range: when rows/columns are inserted or deleted, when the cells are
+  cut and pasted elsewhere, and when the sheet is renamed. If the sheet or the whole range
+  is deleted the name refers to `#REF!` and gives that error.
+
 ## Operators
 
 From lowest to highest precedence:

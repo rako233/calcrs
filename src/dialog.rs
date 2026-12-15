@@ -9,8 +9,10 @@ use crate::conditional::{CondFormat, RuleKind};
 use crate::config::{Config, check_config};
 use crate::date::DateStyle;
 use crate::file::parse_range;
+use crate::filter::ColumnFilter;
 use crate::format::{Align, Color, Format, MAX_DECIMALS, NumberKind};
 use crate::transfer::DataFormat;
+use crate::validation::{Validation, ValidationKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -791,6 +793,379 @@ impl ChartDialog {
       scale,
       ..c.clone()
     })
+  }
+}
+
+/// The data validation dialog: range, type (`None` = no rule: removes it), values and
+/// whether invalid input is refused.
+#[derive(Debug, Clone)]
+pub struct ValidationDialog {
+  pub range: String,
+  pub kind: Option<ValidationKind>,
+  pub values: [String; 2],
+  pub stop: bool,
+  pub field: usize,
+  /// Index of the rule being edited; `None` adds one.
+  pub index: Option<usize>,
+}
+
+impl ValidationDialog {
+  pub const RANGE: usize = 0;
+  pub const TYPE: usize = 1;
+  pub const VALUE: usize = 2;
+  pub const VALUE2: usize = 3;
+  pub const ERROR: usize = 4;
+
+  pub fn new(range: String) -> Self {
+    Self {
+      range,
+      kind: Some(ValidationKind::List),
+      values: Default::default(),
+      stop: true,
+      field: Self::TYPE,
+      index: None,
+    }
+  }
+
+  pub fn edit(v: &Validation, index: usize) -> Self {
+    Self {
+      range: format!("{}:{}", v.lo, v.hi),
+      kind: Some(v.kind),
+      values: v.values.clone(),
+      stop: v.stop,
+      field: Self::TYPE,
+      index: Some(index),
+    }
+  }
+
+  pub fn shows(&self, field: usize) -> bool {
+    match field {
+      Self::VALUE | Self::ERROR => self.kind.is_some(),
+      Self::VALUE2 => self.kind.is_some_and(ValidationKind::bounded),
+      _ => true,
+    }
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    loop {
+      self.field = (self.field as isize + step).rem_euclid(5) as usize;
+      if self.shows(self.field) {
+        break;
+      }
+    }
+  }
+
+  pub fn change(&mut self, step: isize) {
+    match self.field {
+      Self::TYPE => {
+        let opts: Vec<Option<ValidationKind>> = std::iter::once(None)
+          .chain(ValidationKind::ALL.into_iter().map(Some))
+          .collect();
+        self.kind = cycle(&opts, self.kind, step);
+      }
+      Self::ERROR => self.stop = !self.stop,
+      _ => {}
+    }
+  }
+
+  fn text(&mut self) -> Option<&mut String> {
+    match self.field {
+      Self::RANGE => Some(&mut self.range),
+      Self::VALUE => Some(&mut self.values[0]),
+      Self::VALUE2 => Some(&mut self.values[1]),
+      _ => None,
+    }
+  }
+
+  pub fn type_char(&mut self, c: char) {
+    match self.text() {
+      Some(t) => t.push(c),
+      None if c == ' ' => self.change(1),
+      None => {}
+    }
+  }
+
+  pub fn delete(&mut self) {
+    if let Some(t) = self.text() {
+      t.pop();
+    }
+  }
+
+  /// The rule (`None` = remove), or what is wrong.
+  pub fn result(&self) -> Result<Option<Validation>, String> {
+    let (lo, hi) = parse_range(self.range.trim().to_ascii_uppercase().as_str())
+      .ok_or_else(|| format!("Invalid range: {}", self.range))?;
+    let Some(kind) = self.kind else {
+      return Ok(None);
+    };
+    let mut values = self.values.clone();
+    if !kind.bounded() {
+      values[1].clear();
+    }
+    let v = Validation {
+      lo,
+      hi,
+      kind,
+      values,
+      stop: self.stop,
+    };
+    v.check()?;
+    Ok(Some(v))
+  }
+}
+
+/// The AutoFilter dialog of one column: a condition and a checklist of its values.
+#[derive(Debug, Clone)]
+pub struct FilterDialog {
+  pub col: u32,
+  /// Values as shown, and whether they are let through.
+  pub items: Vec<(String, bool)>,
+  pub condition: String,
+  /// Focused line: 0 condition, 1 "select all", 2.. the values.
+  pub cursor: usize,
+}
+
+impl FilterDialog {
+  pub fn new(col: u32, values: Vec<String>, current: Option<&ColumnFilter>) -> Self {
+    let allowed = current.and_then(|c| c.values.as_ref());
+    Self {
+      col,
+      items: values
+        .into_iter()
+        .map(|v| {
+          let on = allowed.is_none_or(|set| set.contains(&v));
+          (v, on)
+        })
+        .collect(),
+      condition: current.map_or(String::new(), |c| c.condition.clone()),
+      cursor: 1,
+    }
+  }
+
+  pub fn move_cursor(&mut self, step: isize) {
+    let n = (self.items.len() + 2) as isize;
+    self.cursor = (self.cursor as isize + step).rem_euclid(n) as usize;
+  }
+
+  /// Toggle the focused value, or all of them on "select all".
+  pub fn toggle(&mut self) {
+    match self.cursor {
+      0 => {}
+      1 => {
+        let all = self.items.iter().all(|i| i.1);
+        for i in &mut self.items {
+          i.1 = !all;
+        }
+      }
+      k => {
+        if let Some(i) = self.items.get_mut(k - 2) {
+          i.1 = !i.1;
+        }
+      }
+    }
+  }
+
+  pub fn type_char(&mut self, c: char) {
+    if self.cursor == 0 {
+      self.condition.push(c);
+    } else if c == ' ' {
+      self.toggle();
+    }
+  }
+
+  pub fn delete(&mut self) {
+    if self.cursor == 0 {
+      self.condition.pop();
+    }
+  }
+
+  /// The column's filter (all values checked = no value list).
+  pub fn result(&self) -> ColumnFilter {
+    let values = (!self.items.iter().all(|i| i.1)).then(|| {
+      self
+        .items
+        .iter()
+        .filter(|i| i.1)
+        .map(|i| i.0.clone())
+        .collect()
+    });
+    ColumnFilter {
+      values,
+      condition: self.condition.trim().to_string(),
+    }
+  }
+}
+
+/// Where Find & Replace looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplaceScope {
+  Sheet,
+  Selection,
+  Workbook,
+}
+
+/// The Find & Replace dialog.
+#[derive(Debug, Clone)]
+pub struct ReplaceDialog {
+  pub find: String,
+  pub with: String,
+  pub match_case: bool,
+  pub whole_cell: bool,
+  pub scope: ReplaceScope,
+  /// The selection's range, if there is one (scope `Selection`).
+  pub selection: Option<(CellAddr, CellAddr)>,
+  pub one_by_one: bool,
+  /// One by one: a match was found and is under the cursor (the next OK replaces it).
+  pub at_match: bool,
+  pub field: usize,
+}
+
+impl ReplaceDialog {
+  pub const FIND: usize = 0;
+  pub const WITH: usize = 1;
+  pub const CASE: usize = 2;
+  pub const WHOLE: usize = 3;
+  pub const SCOPE: usize = 4;
+  pub const MODE: usize = 5;
+  pub const FIELDS: usize = 6;
+
+  pub fn new(find: String, selection: Option<(CellAddr, CellAddr)>) -> Self {
+    Self {
+      find,
+      with: String::new(),
+      match_case: false,
+      whole_cell: false,
+      scope: if selection.is_some() {
+        ReplaceScope::Selection
+      } else {
+        ReplaceScope::Sheet
+      },
+      selection,
+      one_by_one: false,
+      at_match: false,
+      field: Self::FIND,
+    }
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    let n = Self::FIELDS as isize;
+    self.field = (self.field as isize + step).rem_euclid(n) as usize;
+  }
+
+  pub fn change(&mut self, step: isize) {
+    match self.field {
+      Self::CASE => self.match_case = !self.match_case,
+      Self::WHOLE => self.whole_cell = !self.whole_cell,
+      Self::SCOPE => {
+        let opts: Vec<ReplaceScope> = [
+          ReplaceScope::Sheet,
+          ReplaceScope::Selection,
+          ReplaceScope::Workbook,
+        ]
+        .into_iter()
+        .filter(|s| *s != ReplaceScope::Selection || self.selection.is_some())
+        .collect();
+        self.scope = cycle(&opts, self.scope, step);
+      }
+      Self::MODE => self.one_by_one = !self.one_by_one,
+      _ => {}
+    }
+    self.at_match = false;
+  }
+
+  fn text(&mut self) -> Option<&mut String> {
+    match self.field {
+      Self::FIND => Some(&mut self.find),
+      Self::WITH => Some(&mut self.with),
+      _ => None,
+    }
+  }
+
+  pub fn type_char(&mut self, c: char) {
+    match self.text() {
+      Some(t) => t.push(c),
+      None if c == ' ' => self.change(1),
+      None => {}
+    }
+    self.at_match = false;
+  }
+
+  pub fn delete(&mut self) {
+    if let Some(t) = self.text() {
+      t.pop();
+    }
+    self.at_match = false;
+  }
+
+  /// The content with the replacement applied, if it matches: the whole content equal to
+  /// the search text, or every occurrence in it (case-insensitive unless `match_case`).
+  pub fn apply(&self, content: &str) -> Option<String> {
+    if self.find.is_empty() {
+      return None;
+    }
+    let eq = |a: &str, b: &str| {
+      if self.match_case {
+        a == b
+      } else {
+        a.to_lowercase() == b.to_lowercase()
+      }
+    };
+    if self.whole_cell {
+      return eq(content, &self.find).then(|| self.with.clone());
+    }
+    // Scan by characters so case folding cannot shift byte positions.
+    let hay: Vec<char> = content.chars().collect();
+    let needle: Vec<char> = self.find.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut found = false;
+    while i < hay.len() {
+      if i + needle.len() <= hay.len()
+        && eq(
+          &hay[i..i + needle.len()].iter().collect::<String>(),
+          &self.find,
+        )
+      {
+        out.push_str(&self.with);
+        i += needle.len();
+        found = true;
+      } else {
+        out.push(hay[i]);
+        i += 1;
+      }
+    }
+    found.then_some(out)
+  }
+}
+
+/// The name dialog: a named range's name and what it refers to (`Sheet1!$B$2:$B$13`).
+#[derive(Debug, Clone)]
+pub struct NameDialog {
+  pub name: String,
+  pub refers: String,
+  /// 0 name, 1 refers to.
+  pub field: usize,
+  /// Index of the name being edited; `None` adds one.
+  pub index: Option<usize>,
+  /// Opened from the name list: return there when closed.
+  pub from_manager: bool,
+}
+
+impl NameDialog {
+  fn text(&mut self) -> &mut String {
+    if self.field == 0 {
+      &mut self.name
+    } else {
+      &mut self.refers
+    }
+  }
+
+  pub fn type_char(&mut self, c: char) {
+    self.text().push(c);
+  }
+
+  pub fn delete(&mut self) {
+    self.text().pop();
   }
 }
 

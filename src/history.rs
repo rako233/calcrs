@@ -1,6 +1,8 @@
 //! Undo/redo: every workbook change is an `Op` that can be applied and reverted. Ops that belong
 //! together form one `Step` (one undo).
 
+use std::collections::BTreeSet;
+
 use crate::address::CellAddr;
 use crate::chart::Chart;
 use crate::conditional::CondFormat;
@@ -38,6 +40,36 @@ pub enum Op {
     old: Vec<CondFormat>,
     new: Vec<CondFormat>,
   },
+  /// Hidden rows and columns of a sheet (old/new).
+  SetHidden {
+    sheet: SheetId,
+    old: (BTreeSet<u32>, BTreeSet<u32>),
+    new: (BTreeSet<u32>, BTreeSet<u32>),
+  },
+  /// The note of a cell (`None` = no note).
+  SetNote {
+    sheet: SheetId,
+    addr: CellAddr,
+    old: Option<String>,
+    new: Option<String>,
+  },
+  /// Validation rules of a sheet (old/new list).
+  SetValidation {
+    sheet: SheetId,
+    old: Vec<crate::validation::Validation>,
+    new: Vec<crate::validation::Validation>,
+  },
+  /// The AutoFilter of a sheet (old/new).
+  SetFilter {
+    sheet: SheetId,
+    old: Option<crate::filter::AutoFilter>,
+    new: Option<crate::filter::AutoFilter>,
+  },
+  /// The workbook's named ranges (old/new list).
+  SetNames {
+    old: Vec<crate::workbook::NamedRange>,
+    new: Vec<crate::workbook::NamedRange>,
+  },
   /// Charts of a sheet (old/new list).
   SetCharts {
     sheet: SheetId,
@@ -72,7 +104,7 @@ pub enum Op {
   RemoveSheet {
     id: SheetId,
     index: usize,
-    data: SheetData,
+    data: Box<SheetData>,
   },
   RenameSheet {
     id: SheetId,
@@ -87,7 +119,7 @@ pub enum Op {
 }
 
 impl Op {
-  fn apply(&self, wb: &mut Workbook) {
+  pub fn apply(&self, wb: &mut Workbook) {
     match self {
       Op::SetCell {
         sheet, addr, new, ..
@@ -100,6 +132,15 @@ impl Op {
       Op::SetFreeze { sheet, new, .. } => set_freeze(wb, *sheet, *new),
       Op::SetConditional { sheet, new, .. } => set_conditional(wb, *sheet, new),
       Op::SetCharts { sheet, new, .. } => set_charts(wb, *sheet, new),
+      Op::SetNames { new, .. } => {
+        wb.set_names(new.clone());
+      }
+      Op::SetHidden { sheet, new, .. } => set_hidden(wb, *sheet, new),
+      Op::SetFilter { sheet, new, .. } => set_filter(wb, *sheet, new),
+      Op::SetValidation { sheet, new, .. } => set_validation(wb, *sheet, new),
+      Op::SetNote {
+        sheet, addr, new, ..
+      } => set_note(wb, *sheet, *addr, new),
       Op::SetColWidth {
         sheet, col, new, ..
       } => col_width(wb, *sheet, *col, *new),
@@ -113,7 +154,7 @@ impl Op {
     }
   }
 
-  fn revert(&self, wb: &mut Workbook) {
+  pub fn revert(&self, wb: &mut Workbook) {
     match self {
       Op::SetCell {
         sheet, addr, old, ..
@@ -126,6 +167,15 @@ impl Op {
       Op::SetFreeze { sheet, old, .. } => set_freeze(wb, *sheet, *old),
       Op::SetConditional { sheet, old, .. } => set_conditional(wb, *sheet, old),
       Op::SetCharts { sheet, old, .. } => set_charts(wb, *sheet, old),
+      Op::SetNames { old, .. } => {
+        wb.set_names(old.clone());
+      }
+      Op::SetHidden { sheet, old, .. } => set_hidden(wb, *sheet, old),
+      Op::SetFilter { sheet, old, .. } => set_filter(wb, *sheet, old),
+      Op::SetValidation { sheet, old, .. } => set_validation(wb, *sheet, old),
+      Op::SetNote {
+        sheet, addr, old, ..
+      } => set_note(wb, *sheet, *addr, old),
       Op::SetColWidth {
         sheet, col, old, ..
       } => col_width(wb, *sheet, *col, *old),
@@ -167,6 +217,34 @@ fn set_sheet_format(wb: &mut Workbook, id: SheetId, f: Format) {
 fn set_conditional(wb: &mut Workbook, id: SheetId, rules: &[CondFormat]) {
   if let Some(i) = wb.index_of(id) {
     wb.set_conditional(i, rules.to_vec());
+  }
+}
+
+fn set_hidden(wb: &mut Workbook, id: SheetId, (rows, cols): &(BTreeSet<u32>, BTreeSet<u32>)) {
+  if let Some(i) = wb.index_of(id) {
+    wb.sheets[i].hidden_rows = rows.clone();
+    wb.sheets[i].hidden_cols = cols.clone();
+  }
+}
+
+fn set_filter(wb: &mut Workbook, id: SheetId, f: &Option<crate::filter::AutoFilter>) {
+  if let Some(i) = wb.index_of(id) {
+    wb.sheets[i].filter = f.clone();
+  }
+}
+
+fn set_note(wb: &mut Workbook, id: SheetId, a: CellAddr, n: &Option<String>) {
+  if let Some(i) = wb.index_of(id) {
+    match n {
+      Some(n) => wb.sheets[i].notes.insert(a, n.clone()),
+      None => wb.sheets[i].notes.remove(&a),
+    };
+  }
+}
+
+fn set_validation(wb: &mut Workbook, id: SheetId, v: &[crate::validation::Validation]) {
+  if let Some(i) = wb.index_of(id) {
+    wb.sheets[i].validation = v.to_vec();
   }
 }
 

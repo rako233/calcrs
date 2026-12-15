@@ -9,7 +9,7 @@ mod parser;
 mod refs;
 
 pub use eval::{Ctx, Lookup};
-pub use functions::VOLATILE;
+pub use functions::{VOLATILE, criterion_matches};
 pub use parser::{BinOp, Expr, ParseError, parse};
 pub use refs::{
   Axis, BlockMove, Shift, adjust_references, move_references, quote_sheet_name,
