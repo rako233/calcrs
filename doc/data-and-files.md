@@ -82,7 +82,7 @@ Total            107      25     132          Total            132              
   which cell is in the way.
 - Its source follows a renamed sheet and inserted or deleted rows and columns. Create,
   edit, refresh and delete are one undo step each. Pivot tables are saved with the
-  workbook; in `.xlsx` files their cells are written as normal cells and formulas.
+  workbook.
 
 ## Data validation
 
@@ -122,46 +122,10 @@ message saying what is allowed) or *warn* (the value is taken, the status line w
 | `Ctrl+Q` | quit |
 
 - File names: `~/` is understood, a name without extension gets `.sheet.yaml`.
-- **Office spreadsheet files**: `.xlsx`, `.xlsm`, `.xls` and `.ods` (LibreOffice) files open directly
-  (`calcrs report.xlsx`, `Ctrl+O`), see [office spreadsheet files](#office-spreadsheet-files).
 - With unsaved changes, quit, open and new warn first; pressing the same key again directly
   afterwards discards the changes.
 - Saving is safe: the file is written to a temporary file first and then renamed, so a
   crash never leaves a half-written file.
-
-## Office spreadsheet files
-
-Opening an `.xlsx`, `.xlsm`, `.xls` or `.ods` file converts it:
-
-- all sheets with their values and formulas (the usual `_xlfn.` prefixes are removed);
-  functions calcrs does not know give `#NAME?`;
-- cell formats: bold, italic, underline, strikethrough, text and fill color, alignment,
-  borders, and the number format (as decimals, thousands, percent, currency, scientific,
-  date, time where those fit, otherwise kept as its [format code](formatting.md#format-codes));
-- named ranges.
-
-From `.xlsx` and `.xlsm` files the layout is read too: column widths, frozen panes, hidden
-rows and columns, row heights and comments (as notes, single line). Charts, conditional
-formats, filters and validation are not read; neither is the layout of `.xls` and `.ods`
-files.
-
-Saving to a name ending in `.xlsx` (`F12`, `report.xlsx`) writes an office spreadsheet workbook: sheets,
-contents, formulas (with their current results, so common spreadsheets show them right away), cell,
-range and sheet formats (borders and format codes included), column widths, frozen panes,
-hidden rows and columns, notes, the AutoFilter, data validation, named ranges, the page
-setup, conditional formats and charts.
-
-- Conditional formats: all rule kinds have a spreadsheet counterpart (banding becomes a
-  `MOD(ROW()…)` formula, icon sets the nearest office set).
-- Charts: line, column, bar, area (with stacking), scatter, pie, doughnut, radar and combo
-  charts, with titles, axis titles, legend, gridlines, bounds, log scales, data labels,
-  markers, colors and scatter trendlines. Common spreadsheets draw them in their own style. Histogram,
-  box plot, waterfall and bubble charts cannot be written (office spreadsheet files have no such charts
-  for this writer); error bars, steps and moving averages are dropped.
-
-The status line says when something was left out. A workbook opened from `.xlsx`
-saves back to the same file; one opened from `.xls`, `.xlsm` or `.ods` asks for a new name.
-Keep the `.sheet.yaml` file when you need everything.
 
 ## Printing to PDF
 
@@ -178,8 +142,8 @@ File › Print to PDF… (`<leader> e p`) opens the Print dialog:
 | Gridlines | light lines between the cells |
 | File | the PDF file |
 
-`Enter` prints. The settings (all but the file) are kept with the sheet, saved in the
-workbook and written to `.xlsx` as its page setup; changing them is one undo step. The
+`Enter` prints. The settings (all but the file) are kept with the sheet and saved in the
+workbook; changing them is one undo step. The
 command `print_pdf file` prints right away: the selection, else the sheet's area, else the
 used area, with the sheet's settings.
 

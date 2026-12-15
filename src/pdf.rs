@@ -392,16 +392,6 @@ impl Paper {
       Paper::A3 => (841.89, 1190.55),
     }
   }
-
-  /// The usual paper size code.
-  pub fn office_code(self) -> u8 {
-    match self {
-      Paper::A4 => 9,
-      Paper::Letter => 1,
-      Paper::Legal => 5,
-      Paper::A3 => 8,
-    }
-  }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -435,7 +425,7 @@ impl Orientation {
   }
 }
 
-/// Page setup of a sheet (stored with it, also written to `.xlsx`).
+/// Page setup of a sheet (stored with it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrintSettings {
   pub paper: Paper,

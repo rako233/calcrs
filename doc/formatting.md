@@ -133,7 +133,7 @@ number format code. It replaces Number, Decimals and Thousands.
   typing, column widths, formats. Other cells of a tall row show on its first line.
 - A height set by hand (taller/shorter) stays until *Auto row height*; it is saved with
   the workbook, the automatic ones are not (they are recomputed).
-- Wrapped text and row heights are printed and written to `.xlsx` (a line is 15 pt there).
+- Wrapped text and row heights are printed too.
 
 ## Borders
 
@@ -143,7 +143,7 @@ conditional rule): each cell can have a line on its top, bottom, left and right 
 - In the terminal a right or left border is drawn as `│` in the space between the
   columns, a bottom border underlines the cell and a top border underlines the row above.
   So a bottom border and underlined text look the same on screen.
-- In PDFs and `.xlsx` files they are real thin lines.
+- In PDFs they are real thin lines.
 - The quick commands add sides to what the cells already show (outline: only the outer
   edges of the selection); `<leader> t n` removes all of them.
 

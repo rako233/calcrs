@@ -36,7 +36,6 @@ use crate::theme::Styles;
 use crate::transfer::{self, DataFormat, Item, Layout};
 use crate::value::{Value, compare};
 use crate::workbook::{MAX_COL_WIDTH, MIN_COL_WIDTH, Sheet, SheetId, Workbook};
-use crate::xlsx;
 use ratatui::crossterm::event::{MouseButton, MouseEventKind};
 
 pub const FILE_EXT: &str = ".sheet.yaml";
@@ -5335,25 +5334,10 @@ impl App {
     }
   }
 
-  /// Open a workbook: `.sheet.yaml`, or an office/ODS file (converted). Only `.xlsx` is
-  /// saved back to the same file; other office formats ask for a name on the first save.
+  /// Open a workbook file.
   fn load_document(&mut self, path: &Path) -> anyhow::Result<()> {
-    if xlsx::is_office_file(path) {
-      let book = xlsx::load(path)?;
-      let keep = xlsx::is_xlsx(path);
-      self.set_document(book, keep.then(|| path.to_path_buf()));
-      self.message = Some(if keep {
-        format!("Opened {} (converted from an office file)", path.display())
-      } else {
-        format!(
-          "Opened {} (converted; saving asks for a .sheet.yaml or .xlsx name)",
-          path.display()
-        )
-      });
-    } else {
-      self.set_document(file::load(path)?, Some(path.to_path_buf()));
-      self.message = Some(format!("Opened {}", path.display()));
-    }
+    self.set_document(file::load(path)?, Some(path.to_path_buf()));
+    self.message = Some(format!("Opened {}", path.display()));
     Ok(())
   }
 
@@ -5362,24 +5346,10 @@ impl App {
       self.start_prompt(PromptKind::SaveAs, "");
       return;
     };
-    let result = if xlsx::is_xlsx(&path) {
-      xlsx::save(&self.book, &path, &self.numbers).map(|left| {
-        if left.is_empty() {
-          String::new()
-        } else {
-          format!(
-            " (without {}: .xlsx keeps only what office spreadsheet files share)",
-            left.join(", ")
-          )
-        }
-      })
-    } else {
-      file::save(&self.book, &path).map(|()| String::new())
-    };
-    match result {
-      Ok(note) => {
+    match file::save(&self.book, &path) {
+      Ok(()) => {
         self.history.mark_saved();
-        self.message = Some(format!("Saved {}{note}", path.display()));
+        self.message = Some(format!("Saved {}", path.display()));
       }
       Err(e) => self.message = Some(format!("{e:#}")),
     }

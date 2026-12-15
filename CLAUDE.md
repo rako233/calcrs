@@ -45,11 +45,11 @@ From top to bottom:
   in chart images, same version as plotters'), `image`
   (Sixel/iTerm2 chart images through ratatui-image, no default features),
   `ratatui-image` (only its `Picker` for terminal detection: Kitty support, cell size in
-  pixels, tmux; default features off plus `crossterm`). Added 2026-12-15. `calamine`
-  (reading `.xlsx`/`.xlsm`/`.xls`/`.ods`), `rust_xlsxwriter` (writing `.xlsx`),
-  `miniz_oxide` (0.8, already in the tree: Flate streams of PDFs). Added 2026-12-15.
-  `zip` (9, deflate only) and `quick-xml` (0.42), both already in the tree through
-  calamine, to read the layout of `.xlsx` sheets. Added 2026-12-15.
+  pixels, tmux; default features off plus `crossterm`). Added 2026-12-15. `miniz_oxide`
+  (0.8, already in the tree: Flate streams of PDFs). Added 2026-12-15.
+- **No office spreadsheet files** (decided 2026-12-15): reading and writing `.xlsx`/`.xls`/`.ods`
+  (calamine, rust_xlsxwriter, zip, quick-xml) was built and removed again; data is
+  exchanged as CSV, YAML or JSON (see "Import and export").
 - Formatting: `rustfmt.toml` with 2-space indent and max width 100 (matches the modeline).
 - Modules:
   - `address`: `CellAddr` (0-based col/row internally, `A1` text form)
@@ -76,7 +76,6 @@ From top to bottom:
     cache)
   - `filter`: AutoFilter model (`AutoFilter`, `ColumnFilter`, `value_key`)
   - `validation`: data validation rules (`Validation`, `ValidationKind`)
-  - `xlsx`: office spreadsheet files (read with calamine, write with rust_xlsxwriter)
   - `pdf`: printing a sheet range to PDF (own writer, base-14 Helvetica), page setup
   - `numfmt`: number format codes (interned `Code`, rendering, `TEXT`)
   - `pivot`: pivot tables (definition, output cells and formulas)
@@ -375,53 +374,6 @@ prefilled; empty removes), Edit › Delete note (`<leader> k d`); `Op::SetNote`.
 in the cell's last character marks a note; on the cursor cell the status line shows
 "Note: …". Notes move with inserted/deleted rows/columns; copy/paste/cut/sort leave them.
 File: `note:` in the cell (a cell may have only a note).
-
-### Office spreadsheet files
-
-Decided 2026-12-15 (`xlsx.rs`).
-
-- **Reading** (calamine, `open_workbook_auto`): `.xlsx`, `.xlsm`, `.xls`, `.ods` open via
-  `App::load_document` (command line and `Ctrl+O`). Per sheet the values (numbers in
-  shortest form, booleans, dates as serials, errors and ambiguous text with `'`), formulas
-  (`=` plus the source, `_xlfn.`/`_xlws.` removed), cell styles (`worksheet_style`: bold,
-  italic, underline, strike, non-black font color, fill color, horizontal alignment, number
-  format code -> kind/decimals/thousands, quoted text and `[...]` ignored) and defined names
-  (`Sheet!$A$1:$B$2` forms; `_xlnm.*` skipped). From `.xlsx`/`.xlsm` also the layout,
-  read from the sheet XML with `zip` + `quick-xml` (`read_layouts`: workbook.xml and its
-  rels give each sheet's part; `<col>` widths (`px = trunc(w·7 + 0.5)`, calcrs width
-  `(px − 5)/7 + 1`, the usual 64 px default and `defaultColWidth` skipped) and hidden
-  columns, `<row hidden ht customHeight>`, the frozen `<pane xSplit ySplit>`, and comments
-  from the sheet's comments part as notes (author prefix dropped, whitespace joined)). Not
-  read: charts, conditional formats, filters, validation; no layout from `.xls`/`.ods`.
-- **Writing** (rust_xlsxwriter): saving to a path ending in `.xlsx` writes an office file instead of
-  YAML (`App::save`). Cells with content, cell formats, and the empty cells of range
-  formats up to 100 000 cells; each with its `effective_format` (levels and inference
-  resolved; conditional formats not included) as an office format (number codes:
-  `yyyy-mm-dd`, `hh:mm:ss`, `yyyy-mm-dd hh:mm`, `0.00%`, `0.00E+00`, currency with the
-  configured symbol, `#,##0.00`; without fixed decimals as many as the value needs).
-  Formulas are written with their current result (`set_result`; future functions are
-  prefixed by the crate). Also column widths (width - 1), hidden columns, rows hidden by
-  hand or by the filter, frozen panes, notes, the AutoFilter with its value lists or
-  conditions, data validation (stop/warning), names, the page setup (paper code,
-  orientation, fit to 1 page wide, gridlines, headings, repeat rows, print area), borders
-  (thin), format codes as number formats, conditional formats (every `RuleKind`: cell
-  rules with number/text/`=formula` values, text rules, blanks, errors, banding as
-  `MOD(ROW()-first,2)` formulas, formula rules, top/bottom, averages, duplicates/unique,
-  2/3 color scales, data bars, icon sets as ThreeArrows/ThreeTriangles/ThreeTrafficLights)
-  and charts (`office_chart`: line, column/bar/area with stacking, scatter (with lines),
-  pie, doughnut (hole 50%), radar, combo as column + line chart with secondary axis;
-  series from `series_cells`/`label_cells` and header names, tab10 colors, title, axis
-  titles (bar: the usual axes swapped), legend (hidden/right/bottom/top right), gridlines,
-  bounds, log scales, data labels, markers, scatter trendlines with equation; size 9 x 18
-  px per cell, anchored at the chart's cell). Histogram, box, waterfall and bubble charts,
-  error bars, steps and moving averages are left out (charts named in the message).
-  Written atomically.
-- Reading also takes borders (visible sides) and keeps number format codes the kinds
-  cannot show (`needs_code`: sections other than `;@` / a plain negative copy, colors or
-  conditions, quoted text other than a currency symbol, `\`, `@`, `?`, fractions, month or
-  day names, AM/PM, scaling commas) as `code`.
-- A workbook opened from `.xlsx` keeps its path (saves back as `.xlsx`); from `.xls`,
-  `.xlsm`, `.ods` it has no path, so the first save asks for a name.
 
 ### Print to PDF
 
@@ -1136,7 +1088,7 @@ words cut) and do not spill; numbers, booleans and errors never wrap.
   (`Workbook::row_height`). The app refits the active sheet whenever the history version
   or the sheet changed (`App::refresh_heights`, called before each frame; loading resets
   it), so heights follow typing, formats and column widths without undo entries; PDF
-  printing refits first, `.xlsx` saving computes them.
+  printing refits first.
 - Commands: `<leader> c w` wrap on/off (cell level toggle, `toggle_wrap`), `c t` / `c s`
   the selected rows one line taller / shorter (`row_taller`, `row_shorter`, stored as set
   by hand), `c a` back to automatic (`row_auto`); Format menu: Wrap text, Row taller, Row
@@ -1149,9 +1101,7 @@ words cut) and do not spill; numbers, booleans and errors never wrap.
   by `Workbook::row_y` (the screen line of a row, like `col_x`), so they stay put next to
   tall rows (hidden rows still count, as before).
 - PDF: rows are `row_height × 12 pt`, wrapped text is drawn line by line, page chunks
-  fill by height. `.xlsx`: `set_text_wrap`, row heights at 15 pt per line (written for
-  automatic heights too); reading takes `wrap_text` and custom row heights (rounded to
-  lines; heights equal to the automatic fit stay automatic).
+  fill by height.
 - File: style key `wrap: true`; per sheet `row_heights: { 4: 3 }` (row number from 1 ->
   lines, 1..=20).
 
@@ -1198,7 +1148,7 @@ Decided 2026-12-15 (`pivot.rs`), like the usual ones but with formulas as output
   definitions.
 - File: per sheet `pivots: [{ source: Data!A1:C100, rows: A, columns: B, values:
   [{ field: C, function: sum }], anchor: A1, output: A1:D6 }]` (fields as column letters of
-  the source sheet; `#REF!A1:C100` for a deleted source). `.xlsx` gets the cells only.
+  the source sheet; `#REF!A1:C100` for a deleted source).
 
 ### Number format codes
 
@@ -1246,7 +1196,7 @@ and in conditional rules.
   the first one), bottom = underline of the cell's characters, top = underline of the row
   above on screen. Skipped when no level of the sheet sets a border
   (`Workbook::has_borders`).
-- PDF: 0.6 pt black lines on the cell edges; `.xlsx`: thin borders both ways. File: style
+- PDF: 0.6 pt black lines on the cell edges. File: style
   key `border: all | none | top+bottom | ...`; style names `border-top-bottom`.
 
 ### Conditional formatting
