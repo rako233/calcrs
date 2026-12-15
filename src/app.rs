@@ -28,7 +28,7 @@ use crate::formula::{
 use crate::graphics::Graphics;
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
-use crate::menu::MENUS;
+use crate::menu::{CONTEXT, MENUS};
 use crate::pdf;
 use crate::pivot::Pivot;
 use crate::series;
@@ -131,6 +131,13 @@ pub enum Mode {
   Print,
   /// The pivot table dialog (`App::pivot_dialog`).
   Pivot,
+  /// The context menu (`menu::CONTEXT`) opened at screen position `x`, `y`, `item`
+  /// selected.
+  Context {
+    item: usize,
+    x: u16,
+    y: u16,
+  },
   /// Picking a value of a list rule (`App::pick_items`), `item` selected.
   Pick {
     item: usize,
@@ -193,7 +200,7 @@ impl Mode {
       Mode::Navigate => "NAVIGATE",
       Mode::Edit => "EDIT",
       Mode::Prompt(_) => "PROMPT",
-      Mode::Menu { .. } => "MENU",
+      Mode::Menu { .. } | Mode::Context { .. } => "MENU",
       Mode::Dialog => "FORMAT",
       Mode::Ranges { .. } => "RANGES",
       Mode::Sort => "SORT",
@@ -219,7 +226,7 @@ impl Mode {
     match self {
       Mode::Navigate => KeyMode::Navigate,
       Mode::Edit | Mode::Prompt(_) => KeyMode::Edit,
-      Mode::Menu { .. } => KeyMode::Menu,
+      Mode::Menu { .. } | Mode::Context { .. } => KeyMode::Menu,
       Mode::Dialog
       | Mode::Ranges { .. }
       | Mode::Sort
@@ -267,6 +274,9 @@ struct Clipboard {
   /// Set by cut: the source sheet, cleared on paste.
   cut: Option<SheetId>,
 }
+
+/// A menu box on screen: x, y, width, height and the first item shown.
+pub type MenuBox = (u16, u16, u16, u16, usize);
 
 /// What automatic row heights were fitted for: the history version and the sheet.
 type HeightsKey = ((usize, usize, Option<u64>), SheetId);
@@ -398,6 +408,9 @@ pub struct App {
   /// Scroll state of a drop-down taller than the screen: (menu, first visible item), kept by
   /// the UI.
   pub menu_scroll: std::cell::Cell<(usize, usize)>,
+  /// Where the UI drew the context menu: x, y, width, height of the box and the first
+  /// item shown (for mouse clicks).
+  pub context_box: std::cell::Cell<Option<MenuBox>>,
   /// Last search text (Find, find next/previous).
   find_query: String,
   /// Remembered cursor/scroll of sheets that are not active.
@@ -480,6 +493,7 @@ impl App {
       scroll: CellAddr::default(),
       page_rows: 20,
       menu_scroll: Default::default(),
+      context_box: Default::default(),
       find_query: String::new(),
       views: HashMap::new(),
       mode: Mode::Navigate,
@@ -663,6 +677,12 @@ impl App {
       }
       Mode::Edit => self.edit.insert(c),
       Mode::Prompt(_) => self.prompt.insert(c),
+      Mode::Context { x, y, .. } => {
+        if let Some(item) = CONTEXT.item_for_key(c) {
+          self.mode = Mode::Context { item, x, y };
+          self.select_context_item();
+        }
+      }
       // A letter selects the item with that accelerator.
       Mode::Menu { menu, .. } => {
         if let Some(item) = MENUS[menu].item_for_key(c) {
@@ -810,6 +830,16 @@ impl App {
           _ => {}
         }
       }
+      Mode::Context { item, x, y } => match a {
+        Action::MenuUp | Action::MenuDown => {
+          let step = if a == Action::MenuUp { -1 } else { 1 };
+          let item = CONTEXT.next_item(item, step);
+          self.mode = Mode::Context { item, x, y };
+        }
+        Action::MenuSelect => self.select_context_item(),
+        Action::MenuClose | Action::MenuLeft | Action::MenuRight => self.mode = Mode::Navigate,
+        _ => {}
+      },
       Mode::Dialog => self.run_dialog(a),
       Mode::Ranges { item } => self.run_ranges(a, item),
       Mode::Conditional { item } => self.run_conditional(a, item),
@@ -1198,6 +1228,26 @@ impl App {
     self.mode = Mode::Menu { menu, item };
   }
 
+  /// Open the context menu at a screen position.
+  fn open_context(&mut self, x: u16, y: u16) {
+    self.mode = Mode::Context {
+      item: CONTEXT.first_item(),
+      x,
+      y,
+    };
+  }
+
+  /// Close the context menu and run the selected item on the selection (or cursor cell).
+  fn select_context_item(&mut self) {
+    let Mode::Context { item, .. } = self.mode else {
+      return;
+    };
+    if let Some(a) = CONTEXT.items.get(item).and_then(|i| i.action) {
+      self.mode = Mode::Navigate;
+      self.run_navigate(a, None);
+    }
+  }
+
   /// Close the menu and run the selected item's action (disabled items do nothing).
   fn select_menu_item(&mut self) {
     let Mode::Menu { menu, item } = self.mode else {
@@ -1341,6 +1391,21 @@ impl App {
         underline: Some(!cur.underline.unwrap_or(false)),
         ..f
       }),
+      // From the keyboard: at the cursor cell (just below its first line).
+      Action::ContextMenu => {
+        let l = &self.table_layout;
+        let x = l
+          .cols
+          .iter()
+          .find(|c| c.0 == self.cursor.col)
+          .map_or(6, |c| c.1 + 1);
+        let y = l
+          .rows
+          .iter()
+          .find(|r| r.0 == self.cursor.row)
+          .map_or(3, |r| r.1);
+        self.open_context(x, y);
+      }
       Action::NewPivot => self.open_pivot_dialog(None),
       Action::EditPivot => match self.pivot_at_cursor() {
         Some(i) => self.open_pivot_dialog(Some(i)),
@@ -4205,6 +4270,33 @@ impl App {
   /// scrolls; dragging a chart moves it, its bottom-right corner (or the frame's corner of
   /// the selected chart) resizes it. Ignored in other modes.
   pub fn handle_mouse(&mut self, kind: MouseEventKind, x: u16, y: u16) {
+    // An open context menu: a click on an item runs it, a click elsewhere closes the menu
+    // (a right click opens it again there).
+    if let Mode::Context { .. } = self.mode {
+      match kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+          if let Some((bx, by, bw, bh, offset)) = self.context_box.get()
+            && x > bx
+            && x + 1 < bx + bw
+            && y > by
+            && y + 1 < by + bh
+          {
+            let item = offset + (y - by - 1) as usize;
+            if CONTEXT.items.get(item).is_some_and(|i| i.is_selectable()) {
+              if let Mode::Context { x: cx, y: cy, .. } = self.mode {
+                self.mode = Mode::Context { item, x: cx, y: cy };
+              }
+              self.select_context_item();
+            }
+            return;
+          }
+          self.mode = Mode::Navigate;
+          return;
+        }
+        MouseEventKind::Down(MouseButton::Right) => self.mode = Mode::Navigate,
+        _ => return,
+      }
+    }
     let chart_mode = matches!(self.mode, Mode::Chart { .. });
     if self.mode != Mode::Navigate && !chart_mode {
       return;
@@ -4276,6 +4368,26 @@ impl App {
           self.finish_chart_session();
           self.mode = Mode::Navigate;
         }
+      }
+      // Right click: the context menu for the selection when clicked inside it, otherwise
+      // for the clicked cell (the cursor moves there).
+      MouseEventKind::Down(MouseButton::Right) => {
+        let Some((addr, _)) = self.hit(x, y) else {
+          return;
+        };
+        if chart_mode {
+          self.finish_chart_session();
+          self.mode = Mode::Navigate;
+        }
+        self.drag = None;
+        let (lo, hi) = self.selection();
+        let inside = (lo.col..=hi.col).contains(&addr.col) && (lo.row..=hi.row).contains(&addr.row);
+        if !inside {
+          self.cursor = addr;
+          self.anchor = None;
+        }
+        self.message = None;
+        self.open_context(x, y);
       }
       MouseEventKind::ScrollDown if !chart_mode => self.move_cursor(0, 3),
       MouseEventKind::ScrollUp if !chart_mode => self.move_cursor(0, -3),
@@ -7282,6 +7394,85 @@ mod tests {
     press(&mut app, "ctrl+space p s");
     assert_eq!(app.mode, Mode::Navigate);
     assert_eq!(app.message.as_deref(), Some("No chart on this sheet"));
+  }
+
+  #[test]
+  fn context_menu() {
+    use ratatui::crossterm::event::{MouseButton as B, MouseEventKind as K};
+    let mut app = app();
+    app.table_layout = TableLayout {
+      cols: (0..9).map(|c| (c, 5 + 10 * c as u16, 10)).collect(),
+      rows: (0..20).map(|r| (r, 3 + r as u16)).collect(),
+    };
+    fill(&mut app, "A", &["1", "2", "3"]);
+    // A right click outside the selection moves the cursor there and opens the menu.
+    app.anchor = Some(addr("A1"));
+    app.cursor = addr("A3");
+    app.handle_mouse(K::Down(B::Right), 26, 4);
+    assert_eq!((app.cursor, app.anchor), (addr("C2"), None));
+    assert!(matches!(
+      app.mode,
+      Mode::Context {
+        item: 0,
+        x: 26,
+        y: 4
+      }
+    ));
+    // A letter runs its item: Bold on C2.
+    chars(&mut app, "b");
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(app.book.format(0, addr("C2")).bold, Some(true));
+    // Inside the selection it stays; arrows and Enter run an item on all of it.
+    app.anchor = Some(addr("A1"));
+    app.cursor = addr("A3");
+    app.handle_mouse(K::Down(B::Right), 6, 4);
+    assert_eq!(app.selection(), (addr("A1"), addr("A3")));
+    let italic = CONTEXT
+      .items
+      .iter()
+      .position(|i| i.action == Some(Action::ToggleItalic))
+      .unwrap();
+    for _ in 0..italic - 1 {
+      press(&mut app, "down");
+    }
+    press(&mut app, "enter");
+    for a in ["A1", "A2", "A3"] {
+      assert_eq!(app.book.format(0, addr(a)).italic, Some(true), "{a}");
+    }
+    // Esc closes; shift+f10 opens it at the cursor cell.
+    press(&mut app, "shift+f10");
+    assert!(
+      matches!(app.mode, Mode::Context { x: 6, y: 5, .. }),
+      "{:?}",
+      app.mode
+    );
+    press(&mut app, "esc");
+    assert_eq!(app.mode, Mode::Navigate);
+    // Mouse on the drawn box: a click on an item runs it, a click elsewhere closes.
+    press(&mut app, "ctrl+space .");
+    app
+      .context_box
+      .set(Some((10, 6, 30, CONTEXT.items.len() as u16 + 2, 0)));
+    let wrap = CONTEXT
+      .items
+      .iter()
+      .position(|i| i.action == Some(Action::ToggleWrap))
+      .unwrap();
+    app.handle_mouse(K::Down(B::Left), 15, 7 + wrap as u16);
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(app.book.format(0, addr("A1")).wrap, Some(true));
+    press(&mut app, "ctrl+space .");
+    app.handle_mouse(K::Down(B::Left), 2, 2);
+    assert_eq!(app.mode, Mode::Navigate);
+    // A click on a separator does nothing.
+    press(&mut app, "ctrl+space .");
+    let sep = CONTEXT
+      .items
+      .iter()
+      .position(|i| !i.is_selectable())
+      .unwrap();
+    app.handle_mouse(K::Down(B::Left), 15, 7 + sep as u16);
+    assert!(matches!(app.mode, Mode::Context { .. }));
   }
 
   #[test]

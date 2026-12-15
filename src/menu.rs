@@ -40,6 +40,39 @@ const fn todo(label: &'static str) -> MenuItem {
   }
 }
 
+/// The context menu of cells (right click, `shift+f10`): editing and formatting of the
+/// selection, or of the clicked cell.
+pub static CONTEXT: Menu = Menu {
+  title: "Cell",
+  items: &[
+    item("Cu&t", Action::Cut),
+    item("&Copy", Action::Copy),
+    item("&Paste", Action::Paste),
+    item("Paste format onl&y", Action::PasteFormat),
+    sep(),
+    item("&Bold", Action::ToggleBold),
+    item("&Italic", Action::ToggleItalic),
+    item("&Underline", Action::ToggleUnderline),
+    item("&Wrap text", Action::ToggleWrap),
+    sep(),
+    item("Border &outline", Action::BorderOutline),
+    item("Borders &all", Action::BorderAll),
+    item("Border botto&m", Action::BorderBottom),
+    item("No bor&ders", Action::BorderNone),
+    sep(),
+    item("&Format…", Action::FormatDialog),
+    item("C&lear formatting", Action::ClearFormat),
+    item("Add conditional rul&e…", Action::NewConditionalRule),
+    sep(),
+    item("Insert &rows", Action::InsertRows),
+    item("Insert column&s", Action::InsertCols),
+    item("Delete rows", Action::DeleteRows),
+    item("Delete colum&ns", Action::DeleteCols),
+    sep(),
+    item("Edit note…", Action::EditNote),
+  ],
+};
+
 pub static MENUS: &[Menu] = &[
   Menu {
     title: "&File",
@@ -256,7 +289,7 @@ mod tests {
       .map(|m| accelerator(m.title).unwrap())
       .collect();
     assert_eq!(titles.len(), titles.iter().collect::<HashSet<_>>().len());
-    for m in MENUS {
+    for m in MENUS.iter().chain([&CONTEXT]) {
       let keys: Vec<_> = m
         .items
         .iter()

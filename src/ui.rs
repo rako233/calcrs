@@ -21,7 +21,7 @@ use crate::{
   formula::help,
   graphics,
   keymap::{Action, KeyMode},
-  menu::{MENUS, SEPARATOR, plain_label, split_label},
+  menu::{CONTEXT, MENUS, Menu, SEPARATOR, plain_label, split_label},
   theme::Styles,
   transfer::DataFormat,
   value::Value,
@@ -60,6 +60,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
   draw_status(f, app, status);
   match app.mode {
     Mode::Menu { menu: m, item } => draw_dropdown(f, app, menu, m, item),
+    Mode::Context { item, x, y } => draw_context(f, app, item, x, y),
     Mode::Dialog => draw_format_dialog(f, app),
     Mode::Ranges { item } => draw_range_manager(f, app, item),
     Mode::Sort => draw_sort_dialog(f, app),
@@ -1981,8 +1982,44 @@ fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
 
 /// The open menu, drawn below its title over the table.
 fn draw_dropdown(f: &mut Frame, app: &App, bar: Rect, menu: usize, selected: usize) {
+  let x: u16 = bar.x
+    + MENUS[..menu]
+      .iter()
+      .map(|m| title_width(m.title))
+      .sum::<u16>();
+  draw_menu_box(f, app, &MENUS[menu], menu, (x, bar.y + 1), selected);
+}
+
+/// The context menu: below the clicked line, or above it when there is no room (and
+/// moved left at the right edge). The UI remembers where it is for mouse clicks.
+fn draw_context(f: &mut Frame, app: &App, selected: usize, x: u16, y: u16) {
+  let screen = f.area();
+  let h = CONTEXT.items.len() as u16 + 2;
+  // The status line stays visible.
+  let bottom = screen.height.saturating_sub(1);
+  let top = if y + 1 + h <= bottom {
+    y + 1
+  } else {
+    y.saturating_sub(h).max(1)
+  };
+  let (rect, offset) = draw_menu_box(f, app, &CONTEXT, usize::MAX, (x, top), selected);
+  app
+    .context_box
+    .set(Some((rect.x, rect.y, rect.width, rect.height, offset)));
+}
+
+/// A menu box at `(x, top)` (kept on screen; scrolls when taller than the space down to
+/// the status line). `key` tells menus apart for the remembered scroll offset. Returns the
+/// box and the first item shown.
+fn draw_menu_box(
+  f: &mut Frame,
+  app: &App,
+  m: &Menu,
+  key: usize,
+  (x, top): (u16, u16),
+  selected: usize,
+) -> (Rect, usize) {
   let st = &app.styles;
-  let m = &MENUS[menu];
   let hints: Vec<Option<String>> = m
     .items
     .iter()
@@ -2009,25 +2046,20 @@ fn draw_dropdown(f: &mut Frame, app: &App, bar: Rect, menu: usize, selected: usi
   let screen = f.area();
   let w = (inner_w as u16 + 2).min(screen.width);
   // Down to the line above the status line, which stays visible.
-  let h = (m.items.len() as u16 + 2).min(screen.height.saturating_sub(bar.y + 2));
-  let x: u16 = bar.x
-    + MENUS[..menu]
-      .iter()
-      .map(|m| title_width(m.title))
-      .sum::<u16>();
+  let h = (m.items.len() as u16 + 2).min(screen.height.saturating_sub(top + 1));
   let x = x.min(screen.width.saturating_sub(w));
-  let rect = Rect::new(x, bar.y + 1, w, h);
+  let rect = Rect::new(x, top, w, h);
 
   // Too tall for the screen: show a window that keeps the selected item visible.
   let visible = h.saturating_sub(2) as usize;
   let (last_menu, offset) = app.menu_scroll.get();
   let offset = menu_offset(
-    if last_menu == menu { offset } else { 0 },
+    if last_menu == key { offset } else { 0 },
     selected,
     visible,
     m.items.len(),
   );
-  app.menu_scroll.set((menu, offset));
+  app.menu_scroll.set((key, offset));
 
   let lines: Vec<Line> = m
     .items
@@ -2081,6 +2113,7 @@ fn draw_dropdown(f: &mut Frame, app: &App, bar: Rect, menu: usize, selected: usi
       buf[(ax, rect.bottom() - 1)].set_symbol("▼");
     }
   }
+  (rect, offset)
 }
 
 /// First visible item of a drop-down with `visible` rows: the previous offset, moved just
@@ -3023,6 +3056,30 @@ mod tests {
     (0..h)
       .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
       .collect()
+  }
+
+  #[test]
+  fn context_menu_below_or_above() {
+    let mut app = App::new(crate::config::Settings::default());
+    app.mode = Mode::Context {
+      item: 0,
+      x: 8,
+      y: 3,
+    };
+    let lines = screen(&mut app, 60, 40);
+    assert_eq!(lines[4].chars().nth(8), Some('┌'), "{lines:#?}");
+    assert!(lines[5].contains("│ Cut"), "{lines:#?}");
+    assert_eq!(app.context_box.get().map(|b| (b.0, b.1)), Some((8, 4)));
+    // Near the bottom it opens above the clicked line; at the right edge it moves left.
+    app.mode = Mode::Context {
+      item: 0,
+      x: 58,
+      y: 35,
+    };
+    screen(&mut app, 60, 40);
+    let (x, y, w, h, _) = app.context_box.get().unwrap();
+    assert_eq!(y + h, 35, "ends above the clicked line");
+    assert_eq!(x + w, 60, "kept on screen");
   }
 
   #[test]
