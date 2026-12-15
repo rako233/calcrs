@@ -16,6 +16,7 @@
 | Undo steps | how many steps are kept |
 | Key timeout (ms) | how long to wait for the next key of a key sequence (100..10000) |
 | System clipboard | on/off: copy also to the system clipboard (OSC 52) |
+| Mouse | on/off: click cells, scroll, drag charts. While on, the terminal's text selection and middle-click paste need `Shift` |
 
 A preview line shows a number, an amount and a date with your choices. `Enter` saves and
 applies everything immediately, `Esc` cancels (and restores the previous theme).
@@ -64,14 +65,16 @@ palette:
 - Elements: `menu`, `menu_key` (underlined letters), `menu_active` (open menu title),
   `menu_selected`, `menu_disabled`, `edit_address`, `edit_content`, `header`,
   `header_active` (headers of the selection), `cell`, `cell_cursor`, `cell_selected`,
-  `cell_error`, `tabs`, `tab_active`, `status`. Elements left out use the built-in default.
+  `cell_error`, `tabs`, `tab_active`, `status`, `chart` (chart images: `fg` text and axes,
+  `bg` background, `#rrggbb` only; default black on white). Elements left out use the
+  built-in default.
 - `palette:` (optional) defines the 16 colors of the cell formats (`black`, `red`, …,
   `bright_white`) on 24 bit terminals; without it the terminal's own colors are used.
 
 ## Your own key bindings
 
-Key bindings are changed in `config.yaml`, per mode (`navigate`, `edit`, `menu`, `dialog`;
-prompts use `edit`):
+Key bindings are changed in `config.yaml`, per mode (`navigate`, `edit`, `menu`, `dialog`,
+`chart`; prompts use `edit`):
 
 ```yaml
 keymap:

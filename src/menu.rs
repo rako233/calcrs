@@ -131,6 +131,11 @@ pub static MENUS: &[Menu] = &[
       item("Sort &ascending", Action::SortAscending),
       item("Sort &descending", Action::SortDescending),
       item("&Sort…", Action::SortDialog),
+      sep(),
+      item("New &chart…", Action::NewChart),
+      item("Se&lect chart", Action::SelectChart),
+      item("&Edit chart…", Action::EditChart),
+      item("Dele&te chart", Action::DeleteChart),
     ],
   },
 ];

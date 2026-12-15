@@ -7,6 +7,9 @@ edition = "2024"
 anyhow = "1.0.105"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 dirs = "7.0.0"
+plotters = { version = "0.3.7", default-features = false, features = ["bitmap_backend", "ab_glyph", "line_series", "point_series"] }
+png = "0.18.1"
 ratatui = "0.30.2"
+ratatui-image = { version = "13.0.0-rc.1", default-features = false, features = ["crossterm"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_norway = "0.9.42"

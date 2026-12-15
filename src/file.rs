@@ -10,6 +10,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::address::{CellAddr, col_from_letters, col_to_letters};
+use crate::chart::{self, Chart, ChartKind};
 use crate::conditional::{CondFormat, RuleKind};
 use crate::format::{
   Align, Color, Format, MAX_DECIMALS, NumberKind, NumberSettings, RangeFormat, display_value,
@@ -163,6 +164,161 @@ struct CondData {
   style: String,
 }
 
+/// A chart: type, data range and where it floats over the sheet.
+#[derive(Serialize, Deserialize)]
+struct ChartFile {
+  /// `line`, `column`, `bar`, `scatter`.
+  #[serde(rename = "type")]
+  kind: String,
+  /// Data range, e.g. `A1:C13`.
+  data: String,
+  /// Top-left cell the chart covers.
+  anchor: String,
+  /// Size in screen columns x rows, e.g. `60x18`.
+  size: String,
+  /// `columns` (default) or `rows`: how the series run.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  series_in: Option<String>,
+  /// The first row (column with series in rows) holds the series names.
+  #[serde(default, skip_serializing_if = "is_false")]
+  header: bool,
+  /// The first column (row) holds the category labels / x values.
+  #[serde(default, skip_serializing_if = "is_false")]
+  labels: bool,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  title: String,
+  /// Axis titles (horizontal, vertical).
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  x_title: String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  y_title: String,
+  #[serde(default = "yes", skip_serializing_if = "is_true")]
+  legend: bool,
+  /// `stacked` or `percent` (column, bar, area); omitted = side by side.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  stacking: Option<String>,
+  /// Line charts: dots at the data points.
+  #[serde(default, skip_serializing_if = "is_false")]
+  markers: bool,
+  /// Manual axis bounds (omitted = automatic); `x_*` for scatter charts.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  value_min: Option<f64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  value_max: Option<f64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  x_min: Option<f64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  x_max: Option<f64>,
+}
+
+fn is_false(b: &bool) -> bool {
+  !*b
+}
+
+fn is_true(b: &bool) -> bool {
+  *b
+}
+
+fn yes() -> bool {
+  true
+}
+
+impl ChartFile {
+  fn from(c: &Chart) -> Self {
+    Self {
+      kind: c.kind.name().to_string(),
+      data: format!("{}:{}", c.lo, c.hi),
+      anchor: c.anchor.to_string(),
+      size: format!("{}x{}", c.width, c.height),
+      series_in: c.by_rows.then(|| "rows".to_string()),
+      header: c.header,
+      labels: c.labels,
+      title: c.title.clone(),
+      x_title: c.x_title.clone(),
+      y_title: c.y_title.clone(),
+      legend: c.legend,
+      stacking: (c.stacking != chart::Stacking::None).then(|| c.stacking.name().to_string()),
+      markers: c.markers,
+      value_min: c.scale.value_min,
+      value_max: c.scale.value_max,
+      x_min: c.scale.x_min,
+      x_max: c.scale.x_max,
+    }
+  }
+
+  fn to_chart(&self, sheet: &str) -> anyhow::Result<Chart> {
+    let what = || format!("chart {} in sheet '{sheet}'", self.data);
+    let kind = ChartKind::parse(&self.kind)
+      .with_context(|| format!("{}: unknown type '{}'", what(), self.kind))?;
+    let (lo, hi) =
+      parse_range(&self.data).with_context(|| format!("{}: invalid data range", what()))?;
+    let anchor = CellAddr::parse(&self.anchor.trim().to_ascii_uppercase())
+      .with_context(|| format!("{}: invalid anchor '{}'", what(), self.anchor))?;
+    let size = |t: &str, lo: u16| {
+      t.trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|n| (lo..=chart::MAX_SIZE).contains(n))
+    };
+    let (width, height) = self
+      .size
+      .split_once(['x', 'X'])
+      .and_then(|(w, h)| Some((size(w, chart::MIN_WIDTH)?, size(h, chart::MIN_HEIGHT)?)))
+      .with_context(|| {
+        format!(
+          "{}: invalid size '{}' (columns x rows, {}..{} x {}..{})",
+          what(),
+          self.size,
+          chart::MIN_WIDTH,
+          chart::MAX_SIZE,
+          chart::MIN_HEIGHT,
+          chart::MAX_SIZE
+        )
+      })?;
+    let by_rows = match self.series_in.as_deref().map(str::trim) {
+      None | Some("columns") => false,
+      Some("rows") => true,
+      Some(o) => bail!("{}: series_in must be columns or rows, not '{o}'", what()),
+    };
+    let scale = chart::Scale {
+      value_min: self.value_min,
+      value_max: self.value_max,
+      x_min: self.x_min,
+      x_max: self.x_max,
+    };
+    scale
+      .check()
+      .map_err(|e| anyhow::anyhow!("{}: {e}", what()))?;
+    let stacking = match &self.stacking {
+      None => chart::Stacking::None,
+      Some(s) => chart::Stacking::parse(s).with_context(|| {
+        format!(
+          "{}: stacking must be none, stacked or percent, not '{s}'",
+          what()
+        )
+      })?,
+    };
+    Ok(Chart {
+      kind,
+      scale,
+      stacking,
+      markers: self.markers,
+      x_title: self.x_title.clone(),
+      y_title: self.y_title.clone(),
+      lo,
+      hi,
+      by_rows,
+      header: self.header,
+      labels: self.labels,
+      title: self.title.clone(),
+      legend: self.legend,
+      anchor,
+      width,
+      height,
+    })
+  }
+}
+
 #[derive(Serialize, Deserialize)]
 struct RangeData {
   /// `A1:C10` (or a single cell `B2`).
@@ -188,6 +344,9 @@ struct SheetData {
   /// Frozen panes: the first cell that scrolls (`B2` freezes row 1 and column A).
   #[serde(default, skip_serializing_if = "Option::is_none")]
   freeze: Option<String>,
+  /// Charts floating over the sheet (later ones on top).
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  charts: Vec<ChartFile>,
   #[serde(default)]
   cells: Cells,
 }
@@ -343,6 +502,7 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
             }
           })
           .collect(),
+        charts: s.charts.iter().map(ChartFile::from).collect(),
         cells: Cells(cells.into_iter().collect()),
       }
     })
@@ -427,6 +587,11 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
         .with_context(|| format!("sheet '{sheet_name}': invalid freeze cell '{f}'"))?,
       None => CellAddr::default(),
     };
+    let charts = s
+      .charts
+      .iter()
+      .map(|c| c.to_chart(&sheet_name))
+      .collect::<anyhow::Result<Vec<_>>>()?;
     let mut cells = Vec::new();
     let mut formats = Vec::new();
     for (addr, c) in s.cells.0 {
@@ -446,6 +611,7 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       format,
       freeze,
       conditional,
+      charts,
       col_widths: s
         .column_widths
         .map(|w| {
@@ -801,6 +967,71 @@ mod tests {
       panic!("accepted")
     };
     assert!(format!("{e:#}").contains("Two or three colors"), "{e:#}");
+  }
+
+  #[test]
+  fn charts_roundtrip() {
+    let mut wb = Workbook::new();
+    let mut c = Chart::new(a("A1"), a("C10"), |_| chart::CellKind::Number);
+    c.kind = ChartKind::Column;
+    c.title = "Sales".into();
+    c.header = true;
+    wb.sheets[0].charts = vec![c.clone()];
+    let yaml = to_yaml(&wb).unwrap();
+    assert!(
+      yaml.contains(
+        "  charts:\n  - type: column\n    data: A1:C10\n    anchor: E1\n    size: 60x18\n    header: true\n    title: Sales\n"
+      ),
+      "{yaml}"
+    );
+    assert_eq!(from_yaml(&yaml).unwrap().sheets[0].charts, [c.clone()]);
+    for (from, to) in [
+      ("type: column", "type: radar"),
+      ("size: 60x18", "size: 3x18"),
+      ("anchor: E1", "anchor: E"),
+      ("data: A1:C10", "data: A1:"),
+    ] {
+      let bad = yaml.replace(from, to);
+      assert!(from_yaml(&bad).is_err(), "{to}");
+    }
+    let rows = yaml.replace("header: true", "series_in: rows\n    legend: false");
+    let c2 = &from_yaml(&rows).unwrap().sheets[0].charts[0];
+    assert!(c2.by_rows && !c2.legend && !c2.header);
+    // Manual axis bounds.
+    let mut wb = Workbook::new();
+    c.scale.value_min = Some(0.0);
+    c.scale.value_max = Some(2.5);
+    wb.sheets[0].charts = vec![c.clone()];
+    let yaml = to_yaml(&wb).unwrap();
+    assert!(
+      yaml.contains("    value_min: 0.0\n    value_max: 2.5\n"),
+      "{yaml}"
+    );
+    assert!(!yaml.contains("x_min"));
+    assert_eq!(from_yaml(&yaml).unwrap().sheets[0].charts, [c.clone()]);
+    let bad = yaml.replace("value_max: 2.5", "value_max: -1");
+    assert!(from_yaml(&bad).is_err(), "min above max");
+    // Stacking, markers and axis titles.
+    let mut wb = Workbook::new();
+    c.stacking = chart::Stacking::Percent;
+    c.markers = true;
+    c.x_title = "Month".into();
+    c.y_title = "Share".into();
+    wb.sheets[0].charts = vec![c.clone()];
+    let yaml = to_yaml(&wb).unwrap();
+    assert!(
+      yaml.contains(
+        "    x_title: Month\n    y_title: Share\n    stacking: percent\n    markers: true\n"
+      ),
+      "{yaml}"
+    );
+    assert_eq!(from_yaml(&yaml).unwrap().sheets[0].charts, [c]);
+    assert!(from_yaml(&yaml.replace("stacking: percent", "stacking: tall")).is_err());
+    let pie = yaml.replace("type: column", "type: pie");
+    assert_eq!(
+      from_yaml(&pie).unwrap().sheets[0].charts[0].kind,
+      ChartKind::Pie
+    );
   }
 
   #[test]

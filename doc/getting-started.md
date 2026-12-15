@@ -51,7 +51,8 @@ use exact colors, elsewhere the nearest of 256 colors.
 | EDIT | editing a cell in the edit line | `Enter`, `F2` or just start typing; `Enter`/`Tab` confirm, `Esc` cancels |
 | MENU | the drop-down menus | `F10`, `Alt+F/E/S/O/D`; `Esc` closes |
 | PROMPT | one-line input in the status line (file name, sheet name, search, ...) | `Enter` accepts, `Esc` cancels |
-| FORMAT, RANGES, SORT, CONDITIONAL, RULE, SETTINGS | dialogs | `Enter` OK, `Esc` cancel |
+| FORMAT, RANGES, SORT, CONDITIONAL, RULE, SETTINGS, CHART SETUP | dialogs | `Enter` OK, `Esc` cancel |
+| CHART | a selected chart: move and resize it | `<leader> p s`; `Esc` done |
 
 ## The leader key
 

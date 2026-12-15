@@ -62,6 +62,10 @@ key bindings and on the command line.
 | `<leader> s d` | delete sheet | `delete_sheet` |
 | `Ctrl+Shift+PageUp` / `PageDown`, `<leader> s H` / `s L` | move sheet left / right | `move_sheet_left` / `move_sheet_right` |
 | `<leader> s f` / `s t` / `s c` | freeze panes / top row / first column | `freeze_panes` / `freeze_top_row` / `freeze_first_column` |
+| `<leader> p n` | new chart | `new_chart` |
+| `<leader> p s` | select chart (chart mode) | `select_chart` |
+| `<leader> p e` | edit chart | `edit_chart` |
+| `<leader> p d` | delete chart at the cursor | `delete_chart` |
 | `Ctrl+S`, `<leader> w` | save | `save` |
 | `F12` | save as | `save_as` |
 | `Ctrl+O` | open | `open` |
@@ -72,6 +76,20 @@ key bindings and on the command line.
 | `Ctrl+Q`, `<leader> q` | quit | `quit` |
 | `F10`, `<leader> m` | menu | `menu` |
 | `Alt+F` / `E` / `S` / `O` / `D` | File / Edit / Sheet / Format / Data menu | `menu_file` … `menu_data` |
+
+## Chart mode
+
+A selected chart (see [Charts](charts.md)).
+
+| Key | Action | Name |
+|---|---|---|
+| arrows | move by one cell | `chart_left` / `chart_right` / `chart_up` / `chart_down` |
+| `Shift+Left` / `Shift+Right` | narrower / wider | `chart_narrower` / `chart_wider` |
+| `Shift+Up` / `Shift+Down` | shorter / taller | `chart_shorter` / `chart_taller` |
+| `Tab` / `Shift+Tab` | next / previous chart | `chart_next` / `chart_previous` |
+| `Enter` | edit (Chart dialog) | `chart_edit` |
+| `Delete` | delete | `chart_delete` |
+| `Esc` | done | `chart_done` |
 
 ## Edit mode (also prompts)
 
@@ -103,7 +121,8 @@ Go to first cell
 Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column
 **Format**: Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
 rule…, Conditional formats…, Column wider, Column narrower, Fit column width
-**Data**: Sort ascending, Sort descending, Sort…
+**Data**: Sort ascending, Sort descending, Sort…, New chart…, Select chart, Edit chart…,
+Delete chart
 
 ## Dialogs
 

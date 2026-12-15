@@ -1,0 +1,1639 @@
+//! Charts: objects floating over a sheet (anchor cell + size in screen cells), drawn from a
+//! data range with `plotters` in a matplotlib-like style and shown with the Kitty graphics
+//! protocol (see `graphics`).
+
+use std::hash::{Hash, Hasher};
+
+use plotters::prelude::*;
+
+use crate::address::CellAddr;
+
+/// Chart types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChartKind {
+  Line,
+  /// Vertical bars.
+  Column,
+  /// Horizontal bars.
+  Bar,
+  /// Filled area under each series (or stacked).
+  Area,
+  Scatter,
+  /// Shares of the first series.
+  Pie,
+}
+
+impl ChartKind {
+  pub const ALL: [ChartKind; 6] = [
+    ChartKind::Line,
+    ChartKind::Column,
+    ChartKind::Bar,
+    ChartKind::Area,
+    ChartKind::Scatter,
+    ChartKind::Pie,
+  ];
+
+  /// Types whose series can be stacked.
+  pub fn stacks(self) -> bool {
+    matches!(self, ChartKind::Column | ChartKind::Bar | ChartKind::Area)
+  }
+
+  /// Name in files and the dialog.
+  pub fn name(self) -> &'static str {
+    match self {
+      ChartKind::Line => "line",
+      ChartKind::Column => "column",
+      ChartKind::Bar => "bar",
+      ChartKind::Area => "area",
+      ChartKind::Scatter => "scatter",
+      ChartKind::Pie => "pie",
+    }
+  }
+
+  pub fn parse(s: &str) -> Option<Self> {
+    Self::ALL
+      .into_iter()
+      .find(|k| k.name().eq_ignore_ascii_case(s.trim()))
+  }
+}
+
+/// How the series of column, bar and area charts are combined.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Stacking {
+  /// Side by side (bars) or overlapping (areas).
+  #[default]
+  None,
+  /// On top of each other.
+  Stacked,
+  /// On top of each other, as shares of each category's total (100%).
+  Percent,
+}
+
+impl Stacking {
+  pub const ALL: [Stacking; 3] = [Stacking::None, Stacking::Stacked, Stacking::Percent];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      Stacking::None => "none",
+      Stacking::Stacked => "stacked",
+      Stacking::Percent => "percent",
+    }
+  }
+
+  pub fn parse(s: &str) -> Option<Self> {
+    Self::ALL
+      .into_iter()
+      .find(|k| k.name().eq_ignore_ascii_case(s.trim()))
+  }
+}
+
+/// Default size of a new chart in screen columns and rows (about 3:2 on most fonts).
+pub const DEFAULT_WIDTH: u16 = 60;
+pub const DEFAULT_HEIGHT: u16 = 18;
+/// Size limits; the upper one comes from the Kitty placeholder diacritics (297 positions).
+pub const MIN_WIDTH: u16 = 10;
+pub const MIN_HEIGHT: u16 = 4;
+pub const MAX_SIZE: u16 = 290;
+
+/// Manual axis bounds; `None` = automatic. `x_*` only apply to scatter charts (the other
+/// types have categories on that axis).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Scale {
+  pub value_min: Option<f64>,
+  pub value_max: Option<f64>,
+  pub x_min: Option<f64>,
+  pub x_max: Option<f64>,
+}
+
+impl Eq for Scale {}
+
+impl Hash for Scale {
+  fn hash<H: Hasher>(&self, h: &mut H) {
+    for v in [self.value_min, self.value_max, self.x_min, self.x_max] {
+      v.map(f64::to_bits).hash(h);
+    }
+  }
+}
+
+impl Scale {
+  /// Bounds must be finite and min below max where both are set.
+  pub fn check(&self) -> Result<(), String> {
+    for (name, v) in [
+      ("Value min", self.value_min),
+      ("Value max", self.value_max),
+      ("X min", self.x_min),
+      ("X max", self.x_max),
+    ] {
+      if v.is_some_and(|v| !v.is_finite()) {
+        return Err(format!("{name} must be a number"));
+      }
+    }
+    if let (Some(a), Some(b)) = (self.value_min, self.value_max)
+      && a >= b
+    {
+      return Err("Value min must be below value max".into());
+    }
+    if let (Some(a), Some(b)) = (self.x_min, self.x_max)
+      && a >= b
+    {
+      return Err("X min must be below X max".into());
+    }
+    Ok(())
+  }
+}
+
+/// Apply manual bounds to an automatic range; keeps min below max (a single manual bound
+/// beyond the data gets a range of the data's span, at least 1).
+fn bounded(auto: (f64, f64), min: Option<f64>, max: Option<f64>) -> (f64, f64) {
+  let span = (auto.1 - auto.0).abs().max(1.0);
+  match (min, max) {
+    (Some(a), Some(b)) => (a, b),
+    (Some(a), None) => (a, if auto.1 > a { auto.1 } else { a + span }),
+    (None, Some(b)) => (if auto.0 < b { auto.0 } else { b - span }, b),
+    (None, None) => auto,
+  }
+}
+
+/// A chart on a sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Chart {
+  pub kind: ChartKind,
+  /// Data range (corners, `lo` top-left).
+  pub lo: CellAddr,
+  pub hi: CellAddr,
+  /// Series run along rows instead of columns.
+  pub by_rows: bool,
+  /// The first row (columns) / first column (rows) holds the series names.
+  pub header: bool,
+  /// The first column (columns) / first row (rows) holds the category labels (x values for
+  /// scatter charts).
+  pub labels: bool,
+  pub title: String,
+  /// Titles of the horizontal and the vertical axis (as on screen).
+  pub x_title: String,
+  pub y_title: String,
+  pub legend: bool,
+  /// Column, bar and area charts: side by side, stacked or 100% stacked.
+  pub stacking: Stacking,
+  /// Line charts: a dot at every data point.
+  pub markers: bool,
+  /// Manual axis bounds.
+  pub scale: Scale,
+  /// Top-left cell the chart covers.
+  pub anchor: CellAddr,
+  /// Size in screen columns and rows.
+  pub width: u16,
+  pub height: u16,
+}
+
+impl Chart {
+  /// A new chart for a data range, with header/labels/orientation guessed from its content
+  /// (`kind_of` tells what a cell holds), placed right of the data.
+  pub fn new(lo: CellAddr, hi: CellAddr, kind_of: impl Fn(CellAddr) -> CellKind) -> Self {
+    let mut c = Chart {
+      kind: ChartKind::Line,
+      lo,
+      hi,
+      by_rows: false,
+      header: false,
+      labels: false,
+      title: String::new(),
+      x_title: String::new(),
+      y_title: String::new(),
+      legend: true,
+      stacking: Stacking::None,
+      markers: false,
+      scale: Scale::default(),
+      anchor: CellAddr::new(hi.col + 2, lo.row),
+      width: DEFAULT_WIDTH,
+      height: DEFAULT_HEIGHT,
+    };
+    c.guess(kind_of);
+    c
+  }
+
+  /// Guess orientation (like Excel: series along the longer side), header and labels.
+  pub fn guess(&mut self, kind_of: impl Fn(CellAddr) -> CellKind) {
+    let (w, h) = (self.hi.col - self.lo.col + 1, self.hi.row - self.lo.row + 1);
+    self.by_rows = w > h;
+    // In "columns" orientation: header = first row, labels = first column.
+    let this = self.clone();
+    let at = |series: u32, item: u32| this.cell(series, item);
+    let (n_series, n_items) = self.dims();
+    let text = |a| kind_of(a) == CellKind::Text;
+    // Labels: the first line holds text (or dates) below its first cell.
+    let mut labels = n_series > 1 && (1..n_items).any(|i| text(at(0, i)));
+    // Header: text in the first item line (after the labels column).
+    let first = u32::from(labels);
+    let header = n_items > 1 && (first..n_series).any(|s| text(at(s, 0)));
+    // An empty corner above labels and left of names is the classic table layout.
+    if !labels && header && n_series > 1 && kind_of(at(0, 0)) == CellKind::Empty {
+      labels = true;
+    }
+    self.labels = labels;
+    self.header = header;
+  }
+
+  /// Number of lines along the series axis and along the items axis (whole range).
+  fn dims(&self) -> (u32, u32) {
+    let (w, h) = (self.hi.col - self.lo.col + 1, self.hi.row - self.lo.row + 1);
+    if self.by_rows { (h, w) } else { (w, h) }
+  }
+
+  /// Cell of series line `s` and item `i` (both counted from the range's corner).
+  fn cell(&self, s: u32, i: u32) -> CellAddr {
+    if self.by_rows {
+      CellAddr::new(self.lo.col + i, self.lo.row + s)
+    } else {
+      CellAddr::new(self.lo.col + s, self.lo.row + i)
+    }
+  }
+
+  /// Read the chart's data: `number` gives a cell's number (if it is one), `text` its
+  /// displayed text.
+  pub fn data(
+    &self,
+    number: impl Fn(CellAddr) -> Option<f64>,
+    text: impl Fn(CellAddr) -> String,
+  ) -> ChartData {
+    let (n_series, n_items) = self.dims();
+    let s0 = u32::from(self.labels);
+    let i0 = u32::from(self.header);
+    let items = i0..n_items;
+    let categories = items
+      .clone()
+      .map(|i| {
+        if self.labels {
+          text(self.cell(0, i))
+        } else {
+          (i - i0 + 1).to_string()
+        }
+      })
+      .collect();
+    let xs = items
+      .clone()
+      .map(|i| {
+        if self.labels {
+          number(self.cell(0, i))
+        } else {
+          Some((i - i0 + 1) as f64)
+        }
+      })
+      .collect();
+    let series = (s0..n_series)
+      .map(|s| Series {
+        name: if self.header {
+          text(self.cell(s, 0))
+        } else {
+          format!("Series {}", s - s0 + 1)
+        },
+        values: items.clone().map(|i| number(self.cell(s, i))).collect(),
+      })
+      .collect();
+    ChartData {
+      categories,
+      xs,
+      series,
+    }
+  }
+
+  /// What to render for this chart with the given data, pixel size, font and colors.
+  pub fn job(
+    &self,
+    data: ChartData,
+    (px_w, px_h): (u32, u32),
+    font_px: u32,
+    colors: ChartColors,
+  ) -> RenderJob {
+    RenderJob {
+      kind: self.kind,
+      title: self.title.clone(),
+      x_title: self.x_title.clone(),
+      y_title: self.y_title.clone(),
+      legend: self.legend,
+      stacking: self.stacking,
+      markers: self.markers,
+      scale: self.scale,
+      data,
+      px_w,
+      px_h,
+      font_px,
+      colors,
+    }
+  }
+
+  /// Whether the chart covers a row.
+  pub fn covers_row(&self, row: u32) -> bool {
+    row >= self.anchor.row && row < self.anchor.row + self.height as u32
+  }
+}
+
+/// What a cell holds, for guessing a chart's layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellKind {
+  Empty,
+  Number,
+  /// Text, or a number shown as date/time (category labels).
+  Text,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Series {
+  pub name: String,
+  /// One value per category; `None` for cells that are not numbers (gaps).
+  pub values: Vec<Option<f64>>,
+}
+
+/// Data read from the sheet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartData {
+  pub categories: Vec<String>,
+  /// Numeric x values (scatter charts): the labels as numbers, or 1, 2, ...
+  pub xs: Vec<Option<f64>>,
+  pub series: Vec<Series>,
+}
+
+impl Hash for ChartData {
+  fn hash<H: Hasher>(&self, h: &mut H) {
+    self.categories.hash(h);
+    let bits = |v: &Option<f64>| v.map(f64::to_bits);
+    self.xs.iter().map(bits).for_each(|b| b.hash(h));
+    for s in &self.series {
+      s.name.hash(h);
+      s.values.iter().map(bits).for_each(|b| b.hash(h));
+    }
+  }
+}
+
+/// Colors of a rendered chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChartColors {
+  /// Text, axes and legend border.
+  pub fg: (u8, u8, u8),
+  pub bg: (u8, u8, u8),
+}
+
+impl Default for ChartColors {
+  /// matplotlib: black on white.
+  fn default() -> Self {
+    Self {
+      fg: (0, 0, 0),
+      bg: (255, 255, 255),
+    }
+  }
+}
+
+/// matplotlib's default color cycle (`tab10`).
+const TAB10: [(u8, u8, u8); 10] = [
+  (0x1f, 0x77, 0xb4),
+  (0xff, 0x7f, 0x0e),
+  (0x2c, 0xa0, 0x2c),
+  (0xd6, 0x27, 0x28),
+  (0x94, 0x67, 0xbd),
+  (0x8c, 0x56, 0x4b),
+  (0xe3, 0x77, 0xc2),
+  (0x7f, 0x7f, 0x7f),
+  (0xbc, 0xbd, 0x22),
+  (0x17, 0xbe, 0xcf),
+];
+
+const FONT: &str = "sans-serif";
+static FONT_DATA: &[u8] = include_bytes!("../assets/fonts/DejaVuSans.ttf");
+
+/// Register the bundled font with plotters (once).
+fn register_font() {
+  static ONCE: std::sync::Once = std::sync::Once::new();
+  ONCE.call_once(|| {
+    let _ = plotters::style::register_font(FONT, FontStyle::Normal, FONT_DATA);
+  });
+}
+
+/// What to render: chart settings, data, pixel size and colors. Its hash identifies the image.
+#[derive(Debug, Clone, PartialEq, Hash)]
+pub struct RenderJob {
+  pub kind: ChartKind,
+  pub title: String,
+  pub x_title: String,
+  pub y_title: String,
+  pub legend: bool,
+  pub stacking: Stacking,
+  pub markers: bool,
+  pub scale: Scale,
+  pub data: ChartData,
+  pub px_w: u32,
+  pub px_h: u32,
+  /// Height of a terminal cell in pixels: text is sized like the terminal's.
+  pub font_px: u32,
+  pub colors: ChartColors,
+}
+
+impl RenderJob {
+  pub fn key(&self) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    self.hash(&mut h);
+    h.finish()
+  }
+
+  /// Render to PNG bytes.
+  pub fn png(&self) -> Result<Vec<u8>, String> {
+    let rgb = self.rgb()?;
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, self.px_w, self.px_h);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    let mut w = enc.write_header().map_err(|e| e.to_string())?;
+    w.write_image_data(&rgb).map_err(|e| e.to_string())?;
+    drop(w);
+    Ok(out)
+  }
+
+  /// Render to RGB pixels.
+  ///
+  /// plotters draws background, axes, bars, areas and texts. Lines, markers and points are
+  /// stroked afterwards by `stroke` (plotters turns thick lines into one polygon with
+  /// whole-pixel vertices and mitred corners, so their width varies), pies are rasterized by
+  /// `fill_pie`; then labels and the legend go on top in a second plotters pass.
+  pub fn rgb(&self) -> Result<Vec<u8>, String> {
+    register_font();
+    let (w, h) = (self.px_w, self.px_h);
+    let mut buf = vec![0u8; w as usize * h as usize * 3];
+    let overlay = {
+      let root = BitMapBackend::with_buffer(&mut buf, (w, h)).into_drawing_area();
+      let overlay = draw(&root, self).map_err(|e| e.to_string())?;
+      root.present().map_err(|e| e.to_string())?;
+      overlay
+    };
+    if let Some(pie) = &overlay.pie {
+      fill_pie(&mut buf, w, h, pie);
+    }
+    for s in &overlay.strokes {
+      stroke(&mut buf, w, h, s);
+    }
+    if overlay.legend.is_some() || !overlay.labels.is_empty() {
+      let samples = {
+        let root = BitMapBackend::with_buffer(&mut buf, (w, h)).into_drawing_area();
+        for l in &overlay.labels {
+          let style = (FONT, l.size)
+            .into_font()
+            .color(&rgb(l.color))
+            .pos(plotters::style::text_anchor::Pos::new(l.h, l.v));
+          root
+            .draw(&Text::new(l.text.as_str(), l.pos, style))
+            .map_err(|e| e.to_string())?;
+        }
+        let samples = match &overlay.legend {
+          Some(legend) => draw_legend(&root, legend, self).map_err(|e| e.to_string())?,
+          None => Vec::new(),
+        };
+        root.present().map_err(|e| e.to_string())?;
+        samples
+      };
+      for s in &samples {
+        stroke(&mut buf, w, h, s);
+      }
+    }
+    Ok(buf)
+  }
+}
+
+type DrawResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use plotters::style::text_anchor::{HPos, VPos};
+
+/// A polyline in pixel coordinates, stroked with antialiasing and round joins. A single
+/// point gives a filled disc of diameter `width` (markers, scatter points).
+#[derive(Debug, Clone)]
+struct Stroke {
+  pts: Vec<(f64, f64)>,
+  width: f64,
+  color: (u8, u8, u8),
+  /// Pixels outside (x0, y0, x1, y1) are not touched (the plot area).
+  clip: (f64, f64, f64, f64),
+}
+
+/// How a series looks in the legend.
+#[derive(Debug, Clone, Copy)]
+enum Sample {
+  /// A line, with a marker of that diameter.
+  Line(Option<f64>),
+  Block,
+  /// A dot of that diameter.
+  Dot(f64),
+}
+
+/// Legend content and where it goes: a corner of the plot area (x0, y0, x1, y1).
+#[derive(Debug, Clone)]
+struct LegendSpec {
+  entries: Vec<(String, Sample, (u8, u8, u8))>,
+  corner: SeriesLabelPosition,
+  area: (i32, i32, i32, i32),
+  line_width: f64,
+}
+
+/// A text placed in the second pass (pie labels).
+#[derive(Clone)]
+struct Label {
+  text: String,
+  pos: (i32, i32),
+  h: HPos,
+  v: VPos,
+  size: f64,
+  color: (u8, u8, u8),
+}
+
+/// A pie: center, radius, start angle (radians, clockwise from 3 o'clock on screen) and the
+/// slices as (end angle relative to the start, color).
+#[derive(Debug, Clone)]
+struct PieSpec {
+  center: (f64, f64),
+  r: f64,
+  start: f64,
+  slices: Vec<(f64, (u8, u8, u8))>,
+}
+
+/// What `draw` leaves for later passes.
+#[derive(Default)]
+struct Overlay {
+  strokes: Vec<Stroke>,
+  legend: Option<LegendSpec>,
+  pie: Option<PieSpec>,
+  labels: Vec<Label>,
+}
+
+/// Stroke a polyline into an RGB buffer: each pixel's coverage comes from its distance to the
+/// nearest segment (so the width is the same everywhere, joins and ends are round), taken as
+/// the maximum over all segments and blended once.
+fn stroke(buf: &mut [u8], w: u32, h: u32, s: &Stroke) {
+  if s.pts.is_empty() {
+    return;
+  }
+  let r = s.width / 2.0;
+  let pad = r + 1.0;
+  let (cx0, cy0, cx1, cy1) = s.clip;
+  let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+  for &(x, y) in &s.pts {
+    x0 = x0.min(x - pad);
+    y0 = y0.min(y - pad);
+    x1 = x1.max(x + pad);
+    y1 = y1.max(y + pad);
+  }
+  let bx0 = x0.max(cx0).max(0.0).floor() as i64;
+  let by0 = y0.max(cy0).max(0.0).floor() as i64;
+  let bx1 = (x1.min(cx1).min(w as f64).ceil() as i64).min(w as i64);
+  let by1 = (y1.min(cy1).min(h as f64).ceil() as i64).min(h as i64);
+  if bx1 <= bx0 || by1 <= by0 {
+    return;
+  }
+  let bw = (bx1 - bx0) as usize;
+  let mut cov = vec![0f32; bw * (by1 - by0) as usize];
+  let segs: Vec<((f64, f64), (f64, f64))> = if s.pts.len() == 1 {
+    vec![(s.pts[0], s.pts[0])]
+  } else {
+    s.pts.windows(2).map(|p| (p[0], p[1])).collect()
+  };
+  for (a, b) in segs {
+    let sx0 = ((a.0.min(b.0) - pad).floor() as i64).max(bx0);
+    let sx1 = ((a.0.max(b.0) + pad).ceil() as i64).min(bx1);
+    let sy0 = ((a.1.min(b.1) - pad).floor() as i64).max(by0);
+    let sy1 = ((a.1.max(b.1) + pad).ceil() as i64).min(by1);
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    for py in sy0..sy1 {
+      for px in sx0..sx1 {
+        let (qx, qy) = (px as f64 + 0.5, py as f64 + 0.5);
+        let t = if len2 > 0.0 {
+          (((qx - a.0) * dx + (qy - a.1) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+          0.0
+        };
+        let (ex, ey) = (qx - (a.0 + t * dx), qy - (a.1 + t * dy));
+        let d = (ex * ex + ey * ey).sqrt();
+        let c = (r + 0.5 - d).clamp(0.0, 1.0) as f32;
+        let i = (py - by0) as usize * bw + (px - bx0) as usize;
+        if c > cov[i] {
+          cov[i] = c;
+        }
+      }
+    }
+  }
+  for (i, &c) in cov.iter().enumerate() {
+    if c <= 0.0 {
+      continue;
+    }
+    let (px, py) = (bx0 as usize + i % bw, by0 as usize + i / bw);
+    let o = (py * w as usize + px) * 3;
+    for (k, v) in [s.color.0, s.color.1, s.color.2].into_iter().enumerate() {
+      let old = buf[o + k] as f32;
+      buf[o + k] = (old + (v as f32 - old) * c).round() as u8;
+    }
+  }
+}
+
+/// Fill a pie with antialiased edges (4 x 4 samples per pixel).
+fn fill_pie(buf: &mut [u8], w: u32, h: u32, p: &PieSpec) {
+  const S: usize = 4;
+  let (cx, cy) = p.center;
+  let x0 = ((cx - p.r - 1.0).floor().max(0.0)) as usize;
+  let y0 = ((cy - p.r - 1.0).floor().max(0.0)) as usize;
+  let x1 = ((cx + p.r + 1.0).ceil() as usize).min(w as usize);
+  let y1 = ((cy + p.r + 1.0).ceil() as usize).min(h as usize);
+  let r2 = p.r * p.r;
+  let tau = std::f64::consts::TAU;
+  for py in y0..y1 {
+    for px in x0..x1 {
+      let mut acc = [0f64; 3];
+      let mut hits = 0;
+      for sy in 0..S {
+        for sx in 0..S {
+          let dx = px as f64 + (sx as f64 + 0.5) / S as f64 - cx;
+          let dy = py as f64 + (sy as f64 + 0.5) / S as f64 - cy;
+          if dx * dx + dy * dy > r2 {
+            continue;
+          }
+          let t = (dy.atan2(dx) - p.start).rem_euclid(tau);
+          let c = p
+            .slices
+            .iter()
+            .find(|(end, _)| t < *end)
+            .or(p.slices.last())
+            .map_or((0, 0, 0), |(_, c)| *c);
+          acc[0] += c.0 as f64;
+          acc[1] += c.1 as f64;
+          acc[2] += c.2 as f64;
+          hits += 1;
+        }
+      }
+      if hits == 0 {
+        continue;
+      }
+      let n = (S * S) as f64;
+      let cov = hits as f64 / n;
+      let o = (py * w as usize + px) * 3;
+      for k in 0..3 {
+        let old = buf[o + k] as f64;
+        buf[o + k] = (old * (1.0 - cov) + acc[k] / n).round() as u8;
+      }
+    }
+  }
+}
+
+/// Draw the legend box, names and block samples; returns the line/dot samples to stroke.
+fn draw_legend<DB: DrawingBackend>(
+  root: &DrawingArea<DB, plotters::coord::Shift>,
+  lg: &LegendSpec,
+  job: &RenderJob,
+) -> DrawResult<Vec<Stroke>>
+where
+  DB::ErrorType: 'static,
+{
+  let fg = rgb(job.colors.fg);
+  let bg = rgb(job.colors.bg);
+  let fs = job.font_px.max(8) as f64;
+  let font = (FONT, fs * 0.85).into_font().color(&fg);
+  let row = (fs * 1.3).round() as i32;
+  let pad = (fs * 0.4).round() as i32;
+  let sample_w = (fs * 1.6).round() as i32;
+  let gap = (fs * 0.4).round() as i32;
+  let text_w = lg
+    .entries
+    .iter()
+    .map(|(name, _, _)| {
+      root
+        .estimate_text_size(name, &font)
+        .map_or(0, |(w, _)| w as i32)
+    })
+    .max()
+    .unwrap_or(0);
+  let (bw, bh) = (
+    pad * 2 + sample_w + gap + text_w,
+    pad * 2 + row * lg.entries.len() as i32,
+  );
+  let margin = (fs * 0.5).round() as i32;
+  let (ax0, ay0, ax1, ay1) = lg.area;
+  let (right, upper) = match lg.corner {
+    SeriesLabelPosition::UpperLeft => (false, true),
+    SeriesLabelPosition::LowerRight => (true, false),
+    SeriesLabelPosition::LowerLeft => (false, false),
+    _ => (true, true),
+  };
+  let x0 = if right {
+    ax1 - margin - bw
+  } else {
+    ax0 + margin
+  };
+  let y0 = if upper {
+    ay0 + margin
+  } else {
+    ay1 - margin - bh
+  };
+  root.draw(&Rectangle::new(
+    [(x0, y0), (x0 + bw, y0 + bh)],
+    bg.mix(0.85).filled(),
+  ))?;
+  root.draw(&Rectangle::new(
+    [(x0, y0), (x0 + bw, y0 + bh)],
+    ShapeStyle::from(&fg.mix(0.3)).stroke_width(1),
+  ))?;
+  let mut strokes = Vec::new();
+  let no_clip = (0.0, 0.0, f64::MAX, f64::MAX);
+  for (i, (name, sample, color)) in lg.entries.iter().enumerate() {
+    let cy = y0 + pad + row * i as i32 + row / 2;
+    let sx = x0 + pad;
+    let mid = ((sx + sample_w / 2) as f64, cy as f64);
+    match *sample {
+      Sample::Line(marker) => {
+        strokes.push(Stroke {
+          pts: vec![(sx as f64, cy as f64), ((sx + sample_w) as f64, cy as f64)],
+          width: lg.line_width,
+          color: *color,
+          clip: no_clip,
+        });
+        if let Some(d) = marker {
+          strokes.push(Stroke {
+            pts: vec![mid],
+            width: d,
+            color: *color,
+            clip: no_clip,
+          });
+        }
+      }
+      Sample::Block => {
+        let half = (fs * 0.35).round() as i32;
+        root.draw(&Rectangle::new(
+          [
+            (sx + sample_w / 4, cy - half),
+            (sx + sample_w * 3 / 4, cy + half),
+          ],
+          rgb(*color).filled(),
+        ))?;
+      }
+      Sample::Dot(d) => strokes.push(Stroke {
+        pts: vec![mid],
+        width: d,
+        color: *color,
+        clip: no_clip,
+      }),
+    }
+    let style = font.pos(plotters::style::text_anchor::Pos::new(
+      HPos::Left,
+      VPos::Center,
+    ));
+    root.draw(&Text::new(name.as_str(), (sx + sample_w + gap, cy), style))?;
+  }
+  Ok(strokes)
+}
+
+/// Pixel rectangle of a chart's plot area.
+fn plot_rect<DB: DrawingBackend, X: Ranged<ValueType = f64>, Y: Ranged<ValueType = f64>>(
+  chart: &ChartContext<'_, DB, Cartesian2d<X, Y>>,
+) -> (i32, i32, i32, i32) {
+  let (xr, yr) = chart.plotting_area().get_pixel_range();
+  (xr.start, yr.start, xr.end, yr.end)
+}
+
+fn rgb(c: (u8, u8, u8)) -> RGBColor {
+  RGBColor(c.0, c.1, c.2)
+}
+
+/// (base, top) of each series' value per category. Without stacking the base is 0.
+/// Stacked bars put positive values on top of each other upwards from 0 and negative ones
+/// downwards; stacked areas add up like matplotlib's `stackplot` (gaps count as 0). Percent
+/// stacking first divides by the category's total of absolute values.
+fn segments(d: &ChartData, kind: ChartKind, stacking: Stacking) -> Vec<Vec<Option<(f64, f64)>>> {
+  let n = d.categories.len();
+  let value = |s: &Series, i: usize| s.values.get(i).copied().flatten();
+  if stacking == Stacking::None || !kind.stacks() {
+    return d
+      .series
+      .iter()
+      .map(|s| (0..n).map(|i| value(s, i).map(|v| (0.0, v))).collect())
+      .collect();
+  }
+  let totals: Vec<f64> = (0..n)
+    .map(|i| {
+      d.series
+        .iter()
+        .filter_map(|s| value(s, i))
+        .map(f64::abs)
+        .sum()
+    })
+    .collect();
+  let scaled = |i: usize, v: f64| match stacking {
+    Stacking::Percent if totals[i] > 0.0 => v / totals[i] * 100.0,
+    Stacking::Percent => 0.0,
+    _ => v,
+  };
+  let mut pos = vec![0.0; n];
+  let mut neg = vec![0.0; n];
+  d.series
+    .iter()
+    .map(|s| {
+      (0..n)
+        .map(|i| {
+          if kind == ChartKind::Area {
+            let v = scaled(i, value(s, i).unwrap_or(0.0));
+            let base = pos[i];
+            pos[i] += v;
+            return Some((base, pos[i]));
+          }
+          let v = scaled(i, value(s, i)?);
+          let acc = if v >= 0.0 { &mut pos[i] } else { &mut neg[i] };
+          let base = *acc;
+          *acc += v;
+          Some((base, *acc))
+        })
+        .collect()
+    })
+    .collect()
+}
+
+/// "No numbers to chart" in the middle.
+fn no_data<DB: DrawingBackend>(
+  root: &DrawingArea<DB, plotters::coord::Shift>,
+  job: &RenderJob,
+) -> DrawResult<Overlay>
+where
+  DB::ErrorType: 'static,
+{
+  let fs = job.font_px.max(8) as f64;
+  let style =
+    (FONT, fs)
+      .into_font()
+      .color(&rgb(job.colors.fg))
+      .pos(plotters::style::text_anchor::Pos::new(
+        HPos::Center,
+        VPos::Center,
+      ));
+  let (w, h) = root.dim_in_pixel();
+  root.draw(&Text::new(
+    "No numbers to chart",
+    (w as i32 / 2, h as i32 / 2),
+    style,
+  ))?;
+  Ok(Overlay::default())
+}
+
+fn draw<DB: DrawingBackend>(
+  root: &DrawingArea<DB, plotters::coord::Shift>,
+  job: &RenderJob,
+) -> DrawResult<Overlay>
+where
+  DB::ErrorType: 'static,
+{
+  let fg = rgb(job.colors.fg);
+  let bg = rgb(job.colors.bg);
+  root.fill(&bg)?;
+  if job.kind == ChartKind::Pie {
+    return draw_pie(root, job);
+  }
+  let fs = job.font_px.max(8) as f64;
+  let font = |scale: f64| (FONT, fs * scale).into_font().color(&fg);
+  let line_w = (fs / 10.0).round().max(1.0) as u32;
+  // Data lines: about matplotlib's 1.5 pt; markers and points about 4 times that.
+  let data_w = (fs / 8.0).max(1.5);
+  let marker_d = (data_w * 3.2).max(5.0);
+  let dot_d = (fs / 2.0).max(4.0);
+
+  let kind = job.kind;
+  let d = &job.data;
+  let n = d.categories.len();
+  let segs = segments(d, kind, job.stacking);
+  let filled = matches!(kind, ChartKind::Column | ChartKind::Bar | ChartKind::Area);
+  let stacked = kind.stacks() && job.stacking != Stacking::None;
+  let percent = kind.stacks() && job.stacking == Stacking::Percent;
+  let vals: Vec<f64> = if filled {
+    segs
+      .iter()
+      .flatten()
+      .flatten()
+      .flat_map(|&(b, t)| [b, t])
+      .collect()
+  } else {
+    d.series
+      .iter()
+      .flat_map(|s| s.values.iter().flatten().copied())
+      .collect()
+  };
+  if n == 0 || vals.is_empty() {
+    return no_data(root, job);
+  }
+  let (mut lo, mut hi) = vals
+    .iter()
+    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+      (lo.min(*v), hi.max(*v))
+    });
+  if filled {
+    lo = lo.min(0.0);
+    hi = hi.max(0.0);
+  }
+  let span = if hi > lo { hi - lo } else { lo.abs().max(1.0) };
+  // matplotlib's 5% margins (not beyond zero for filled charts starting there, and not
+  // beyond 0..100% for percent stacking).
+  let pad = span * 0.05;
+  let auto = if percent {
+    (lo, hi)
+  } else {
+    (
+      if filled && lo == 0.0 { 0.0 } else { lo - pad },
+      if filled && hi == 0.0 { 0.0 } else { hi + pad },
+    )
+  };
+  let (vlo, vhi) = bounded(auto, job.scale.value_min, job.scale.value_max);
+
+  let horizontal = kind == ChartKind::Bar;
+  let mut builder = ChartBuilder::on(root);
+  builder.margin((fs * 0.8) as i32);
+  if !job.title.is_empty() {
+    builder.caption(&job.title, font(1.15));
+  }
+  let title_room = |t: &str| if t.is_empty() { 0.0 } else { fs * 1.5 };
+  let label_area_x = (fs * 1.8 + title_room(&job.x_title)) as u32;
+  // Room for the longest value or category label on the vertical axis.
+  let longest_cat = d
+    .categories
+    .iter()
+    .map(|c| c.chars().count())
+    .max()
+    .unwrap_or(1);
+  // Integer digits, sign and (for small spans) decimals of the value ticks.
+  let int_digits = |v: f64| format!("{}", v.abs().floor() as i64).len();
+  let value_chars = int_digits(vlo).max(int_digits(vhi))
+    + usize::from(vlo < 0.0)
+    + if vhi - vlo < 10.0 { 2 } else { 0 }
+    + usize::from(percent)
+    + 1;
+  let y_chars = if horizontal {
+    longest_cat.min(20)
+  } else {
+    value_chars
+  };
+  let label_area_y = (fs * 0.62 * y_chars as f64 + fs * 0.8 + title_room(&job.y_title)) as u32;
+  builder
+    .x_label_area_size(label_area_x)
+    .y_label_area_size(label_area_y);
+
+  // Category axis: categories at 0..n-1 (top to bottom for horizontal bars); scatter
+  // charts have numbers there.
+  let cat_pos = |i: usize| {
+    if horizontal {
+      (n - 1 - i) as f64
+    } else {
+      i as f64
+    }
+  };
+  let (clo, chi) = match kind {
+    ChartKind::Scatter => {
+      let xs = d.xs.iter().flatten();
+      let (a, b) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+        (a.min(*x), b.max(*x))
+      });
+      let auto = if a.is_finite() {
+        let p = if b > a { (b - a) * 0.05 } else { 1.0 };
+        (a - p, b + p)
+      } else {
+        (0.0, 1.0)
+      };
+      bounded(auto, job.scale.x_min, job.scale.x_max)
+    }
+    // Lines span the categories with matplotlib's margins.
+    ChartKind::Line => {
+      let m = ((n as f64 - 1.0) * 0.05).max(0.5);
+      (-m, n as f64 - 1.0 + m)
+    }
+    // Areas fill from the first to the last category.
+    ChartKind::Area if n > 1 => (0.0, n as f64 - 1.0),
+    _ => (-0.5, n as f64 - 0.5),
+  };
+  let mut chart = if horizontal {
+    builder.build_cartesian_2d(vlo..vhi, clo..chi)?
+  } else {
+    builder.build_cartesian_2d(clo..chi, vlo..vhi)?
+  };
+  let cat_label = |c: &f64| -> String {
+    let i = c.round();
+    if (c - i).abs() > 1e-6 || i < 0.0 || i as usize >= n {
+      return String::new();
+    }
+    let i = i as usize;
+    d.categories[if horizontal { n - 1 - i } else { i }].clone()
+  };
+  let value_label = |v: &f64| {
+    if percent {
+      format!("{}%", tick(v))
+    } else {
+      tick(v)
+    }
+  };
+  let axis = ShapeStyle::from(&fg).stroke_width(line_w);
+  let max_labels = n.clamp(1, 12);
+  {
+    let mut mesh = chart.configure_mesh();
+    mesh
+      .disable_mesh()
+      .axis_style(axis)
+      .label_style(font(0.9))
+      .axis_desc_style(font(0.95));
+    if !job.x_title.is_empty() {
+      mesh.x_desc(&job.x_title);
+    }
+    if !job.y_title.is_empty() {
+      mesh.y_desc(&job.y_title);
+    }
+    if horizontal {
+      mesh
+        .x_labels(6)
+        .x_label_formatter(&value_label)
+        .y_labels(max_labels)
+        .y_label_formatter(&cat_label);
+    } else {
+      mesh.y_labels(6).y_label_formatter(&value_label);
+      if kind == ChartKind::Scatter {
+        mesh.x_labels(8).x_label_formatter(&tick);
+      } else {
+        mesh.x_labels(max_labels).x_label_formatter(&cat_label);
+      }
+    }
+    mesh.draw()?;
+  }
+
+  // (category, value) -> plotters coordinate and -> pixel (floating point, plotters' mapping
+  // without rounding).
+  let coord = move |c: f64, v: f64| if horizontal { (v, c) } else { (c, v) };
+  let ((xlo, xhi), (ylo, yhi)) = if horizontal {
+    ((vlo, vhi), (clo, chi))
+  } else {
+    ((clo, chi), (vlo, vhi))
+  };
+  let (p0, p1) = (
+    chart.backend_coord(&(xlo, ylo)),
+    chart.backend_coord(&(xhi, yhi)),
+  );
+  let to_px = move |c: f64, v: f64| {
+    let (x, y) = coord(c, v);
+    (
+      p0.0 as f64 + (x - xlo) / (xhi - xlo) * (p1.0 - p0.0) as f64,
+      p0.1 as f64 + (y - ylo) / (yhi - ylo) * (p1.1 - p0.1) as f64,
+    )
+  };
+  // Legend placement works on points in 0..1 screen coordinates (y up).
+  let norm = move |c: f64, v: f64| {
+    let (x, y) = coord(c, v);
+    ((x - xlo) / (xhi - xlo), (y - ylo) / (yhi - ylo))
+  };
+  let area = plot_rect(&chart);
+  // Lines stay inside the frame.
+  let inset = line_w as f64;
+  let clip = (
+    area.0 as f64 + inset,
+    area.1 as f64 + inset,
+    area.2 as f64 - inset,
+    area.3 as f64 - inset,
+  );
+  let mut overlay = Overlay::default();
+  let mut entries = Vec::new();
+  let mut occupied: Vec<(f64, f64)> = Vec::new();
+  let k = d.series.len() as f64;
+  for (si, s) in d.series.iter().enumerate() {
+    let tc = TAB10[si % TAB10.len()];
+    let c = rgb(tc);
+    match kind {
+      ChartKind::Line => {
+        // Gaps split the line.
+        let mut runs: Vec<Vec<(f64, f64)>> = vec![Vec::new()];
+        for (i, v) in s.values.iter().enumerate() {
+          match v {
+            Some(v) => runs.last_mut().expect("non-empty").push((i as f64, *v)),
+            None => runs.push(Vec::new()),
+          }
+        }
+        for run in runs.into_iter().filter(|r| !r.is_empty()) {
+          for w in run.windows(2) {
+            for t in 1..8 {
+              let t = t as f64 / 8.0;
+              occupied.push(norm(
+                w[0].0 + (w[1].0 - w[0].0) * t,
+                w[0].1 + (w[1].1 - w[0].1) * t,
+              ));
+            }
+          }
+          occupied.extend(run.iter().map(|&(c, v)| norm(c, v)));
+          let pts: Vec<(f64, f64)> = run.iter().map(|&(c, v)| to_px(c, v)).collect();
+          if job.markers {
+            for p in &pts {
+              overlay.strokes.push(Stroke {
+                pts: vec![*p],
+                width: marker_d,
+                color: tc,
+                clip,
+              });
+            }
+          }
+          overlay.strokes.push(Stroke {
+            pts,
+            width: data_w,
+            color: tc,
+            clip,
+          });
+        }
+        entries.push((
+          s.name.clone(),
+          Sample::Line(job.markers.then_some(marker_d)),
+          tc,
+        ));
+      }
+      ChartKind::Scatter => {
+        for (x, v) in d.xs.iter().zip(&s.values) {
+          if let (Some(x), Some(v)) = (x, v) {
+            occupied.push(norm(*x, *v));
+            overlay.strokes.push(Stroke {
+              pts: vec![to_px(*x, *v)],
+              width: dot_d,
+              color: tc,
+              clip,
+            });
+          }
+        }
+        entries.push((s.name.clone(), Sample::Dot(dot_d), tc));
+      }
+      ChartKind::Column | ChartKind::Bar => {
+        let w = 0.8 / k;
+        let rects: Vec<_> = segs[si]
+          .iter()
+          .enumerate()
+          .filter_map(|(i, seg)| {
+            let (b, t) = (*seg)?;
+            let p = cat_pos(i);
+            let (c0, c1) = if stacked {
+              (p - 0.4, p + 0.4)
+            } else if horizontal {
+              // Series top to bottom within the category.
+              let top = p + 0.4 - si as f64 * w;
+              (top - w, top)
+            } else {
+              let left = p - 0.4 + si as f64 * w;
+              (left, left + w)
+            };
+            for step in 0..=10 {
+              let v = b + (t - b) * step as f64 / 10.0;
+              occupied.push(norm((c0 + c1) / 2.0, v));
+            }
+            Some(Rectangle::new([coord(c0, b), coord(c1, t)], c.filled()))
+          })
+          .collect();
+        chart.draw_series(rects)?;
+        entries.push((s.name.clone(), Sample::Block, tc));
+      }
+      ChartKind::Area => {
+        // Overlapping areas are see-through; stacked ones nearly solid.
+        let alpha = if stacked { 0.85 } else { 0.4 };
+        let mut runs: Vec<Vec<(f64, f64, f64)>> = vec![Vec::new()];
+        for (i, seg) in segs[si].iter().enumerate() {
+          match seg {
+            Some((b, t)) => runs
+              .last_mut()
+              .expect("non-empty")
+              .push((cat_pos(i), *b, *t)),
+            None => runs.push(Vec::new()),
+          }
+        }
+        for run in runs.into_iter().filter(|r| !r.is_empty()) {
+          let mut poly: Vec<(f64, f64)> = run.iter().map(|&(c, _, t)| coord(c, t)).collect();
+          poly.extend(run.iter().rev().map(|&(c, b, _)| coord(c, b)));
+          chart.draw_series(std::iter::once(Polygon::new(poly, c.mix(alpha).filled())))?;
+          for &(c, b, t) in &run {
+            for step in 0..=10 {
+              occupied.push(norm(c, b + (t - b) * step as f64 / 10.0));
+            }
+          }
+          overlay.strokes.push(Stroke {
+            pts: run.iter().map(|&(c, _, t)| to_px(c, t)).collect(),
+            width: data_w * 0.8,
+            color: tc,
+            clip,
+          });
+        }
+        entries.push((s.name.clone(), Sample::Block, tc));
+      }
+      ChartKind::Pie => unreachable!("pies are drawn by draw_pie"),
+    }
+  }
+  frame(&chart, axis)?;
+  if job.legend {
+    overlay.legend = Some(LegendSpec {
+      entries,
+      corner: legend_corner(occupied.into_iter()),
+      area,
+      line_width: data_w,
+    });
+  }
+  Ok(overlay)
+}
+
+/// A pie of the first series' positive values, starting at 12 o'clock and going clockwise
+/// (like Excel), with category names outside and percentages inside.
+fn draw_pie<DB: DrawingBackend>(
+  root: &DrawingArea<DB, plotters::coord::Shift>,
+  job: &RenderJob,
+) -> DrawResult<Overlay>
+where
+  DB::ErrorType: 'static,
+{
+  let fs = job.font_px.max(8) as f64;
+  let fg = rgb(job.colors.fg);
+  let d = &job.data;
+  let slices: Vec<(String, f64)> = d
+    .series
+    .first()
+    .map(|s| {
+      d.categories
+        .iter()
+        .zip(&s.values)
+        .filter_map(|(c, v)| v.filter(|v| *v > 0.0).map(|v| (c.clone(), v)))
+        .collect()
+    })
+    .unwrap_or_default();
+  if slices.is_empty() {
+    return no_data(root, job);
+  }
+  let (w, h) = root.dim_in_pixel();
+  let (w, h) = (w as f64, h as f64);
+  let mut top = fs * 0.6;
+  if !job.title.is_empty() {
+    let style =
+      (FONT, fs * 1.15)
+        .into_font()
+        .color(&fg)
+        .pos(plotters::style::text_anchor::Pos::new(
+          HPos::Center,
+          VPos::Top,
+        ));
+    root.draw(&Text::new(
+      job.title.as_str(),
+      ((w / 2.0) as i32, (fs * 0.6) as i32),
+      style,
+    ))?;
+    top += fs * 1.8;
+  }
+  let label_size = fs * 0.9;
+  let label_font = TextStyle::from((FONT, label_size).into_font());
+  let label_w = slices
+    .iter()
+    .map(|(name, _)| {
+      root
+        .estimate_text_size(name, &label_font)
+        .map_or(0.0, |(w, _)| w as f64)
+    })
+    .fold(0.0, f64::max);
+  let margin = fs * 0.6;
+  let r = ((w - 2.0 * (label_w + 2.0 * margin)) / 2.0)
+    .min((h - top - 2.0 * margin - 2.0 * label_size) / 2.0)
+    .max(8.0);
+  let center = (w / 2.0, top + (h - top) / 2.0);
+  let total: f64 = slices.iter().map(|(_, v)| v).sum();
+  let tau = std::f64::consts::TAU;
+  let start = -tau / 4.0;
+  let mut spec = PieSpec {
+    center,
+    r,
+    start,
+    slices: Vec::new(),
+  };
+  let mut labels = Vec::new();
+  let mut acc = 0.0;
+  let n = slices.len();
+  for (i, (name, v)) in slices.iter().enumerate() {
+    // The color cycle repeats; the last slice must not match the first, which it touches.
+    let mut ci = i % TAB10.len();
+    if i == n - 1 && n > 1 && ci == 0 {
+      ci = 1;
+    }
+    let color = TAB10[ci];
+    let frac = v / total;
+    let a0 = acc * tau;
+    acc += frac;
+    let a1 = acc * tau;
+    spec.slices.push((a1, color));
+    let mid = start + (a0 + a1) / 2.0;
+    let (cos, sin) = (mid.cos(), mid.sin());
+    let at = |rr: f64| {
+      (
+        (center.0 + rr * cos).round() as i32,
+        (center.1 + rr * sin).round() as i32,
+      )
+    };
+    let hpos = if cos > 0.15 {
+      HPos::Left
+    } else if cos < -0.15 {
+      HPos::Right
+    } else {
+      HPos::Center
+    };
+    let vpos = if sin < -0.85 {
+      VPos::Bottom
+    } else if sin > 0.85 {
+      VPos::Top
+    } else {
+      VPos::Center
+    };
+    labels.push(Label {
+      text: name.clone(),
+      pos: at(r + fs * 0.4),
+      h: hpos,
+      v: vpos,
+      size: label_size,
+      color: job.colors.fg,
+    });
+    if frac >= 0.04 {
+      let pct = frac * 100.0;
+      let text = if pct >= 10.0 {
+        format!("{pct:.0}%")
+      } else {
+        format!("{pct:.1}%")
+      };
+      // Black or white, whichever reads better on the slice.
+      let lum = 0.299 * color.0 as f64 + 0.587 * color.1 as f64 + 0.114 * color.2 as f64;
+      labels.push(Label {
+        text,
+        pos: at(r * 0.62),
+        h: HPos::Center,
+        v: VPos::Center,
+        size: fs * 0.8,
+        color: if lum > 150.0 {
+          (0, 0, 0)
+        } else {
+          (255, 255, 255)
+        },
+      });
+    }
+  }
+  Ok(Overlay {
+    pie: Some(spec),
+    labels,
+    ..Overlay::default()
+  })
+}
+
+/// Tick label: integers without decimals, others with up to 6 (trailing zeros removed).
+fn tick(v: &f64) -> String {
+  if (v - v.round()).abs() < 1e-9 {
+    return format!("{}", v.round() as i64);
+  }
+  let s = format!("{v:.6}");
+  s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// The legend's corner with the fewest data points nearby (like matplotlib's `best`). Points
+/// are in 0..1 plot coordinates (y up); filled shapes come as several points.
+fn legend_corner(pts: impl Iterator<Item = (f64, f64)>) -> SeriesLabelPosition {
+  // Corner regions: a third of the width, 40% of the height.
+  let corners = [
+    (SeriesLabelPosition::UpperRight, true, true),
+    (SeriesLabelPosition::UpperLeft, false, true),
+    (SeriesLabelPosition::LowerRight, true, false),
+    (SeriesLabelPosition::LowerLeft, false, false),
+  ];
+  let mut counts = [0usize; 4];
+  for (x, y) in pts {
+    for (i, &(_, right, upper)) in corners.iter().enumerate() {
+      let in_x = if right { x > 0.62 } else { x < 0.38 };
+      let in_y = if upper { y > 0.55 } else { y < 0.45 };
+      if in_x && in_y {
+        counts[i] += 1;
+      }
+    }
+  }
+  let best = (0..4).min_by_key(|&i| counts[i]).unwrap_or(0);
+  corners[best].0.clone()
+}
+
+/// matplotlib draws all four spines.
+fn frame<DB: DrawingBackend, X: Ranged<ValueType = f64>, Y: Ranged<ValueType = f64>>(
+  chart: &ChartContext<'_, DB, Cartesian2d<X, Y>>,
+  axis: ShapeStyle,
+) -> DrawResult
+where
+  DB::ErrorType: 'static,
+{
+  let pa = chart.plotting_area();
+  let (w, h) = pa.dim_in_pixel();
+  let px = pa.strip_coord_spec();
+  px.draw(&Rectangle::new(
+    [(0, 0), (w as i32 - 1, h as i32 - 1)],
+    axis.stroke_width(axis.stroke_width),
+  ))?;
+  Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn a(s: &str) -> CellAddr {
+    CellAddr::parse(s).unwrap()
+  }
+
+  /// A 3x4 table: corner empty, names in row 1, months in column A.
+  fn table(addr: CellAddr) -> CellKind {
+    match (addr.col, addr.row) {
+      (0, 0) => CellKind::Empty,
+      (_, 0) | (0, _) => CellKind::Text,
+      _ => CellKind::Number,
+    }
+  }
+
+  #[test]
+  fn guesses_layout() {
+    let c = Chart::new(a("A1"), a("C4"), table);
+    assert!(!c.by_rows && c.header && c.labels);
+    assert_eq!(c.anchor, a("E1"));
+    // Only numbers: no header, no labels.
+    let c = Chart::new(a("A1"), a("B5"), |_| CellKind::Number);
+    assert!(!c.header && !c.labels && !c.by_rows);
+    // Wide table: series in rows.
+    let c = Chart::new(a("A1"), a("F2"), |addr| {
+      if addr.col == 0 {
+        CellKind::Text
+      } else {
+        CellKind::Number
+      }
+    });
+    assert!(c.by_rows && c.header && !c.labels, "{c:?}");
+  }
+
+  #[test]
+  fn reads_data() {
+    let c = Chart::new(a("A1"), a("C4"), table);
+    let d = c.data(
+      |addr| (addr.col > 0 && addr.row > 0 && addr != a("C3")).then_some(addr.row as f64),
+      |addr| format!("{addr}"),
+    );
+    assert_eq!(d.categories, ["A2", "A3", "A4"]);
+    assert_eq!(d.series.len(), 2);
+    assert_eq!(d.series[0].name, "B1");
+    assert_eq!(d.series[1].values, [Some(1.0), None, Some(3.0)]);
+  }
+
+  #[test]
+  fn manual_bounds_override_the_automatic_range() {
+    assert_eq!(bounded((2.0, 8.0), None, None), (2.0, 8.0));
+    assert_eq!(bounded((2.0, 8.0), Some(0.0), Some(100.0)), (0.0, 100.0));
+    assert_eq!(bounded((2.0, 8.0), Some(0.0), None), (0.0, 8.0));
+    assert_eq!(bounded((2.0, 8.0), None, Some(5.0)), (2.0, 5.0));
+    // A single bound beyond the data still gives min < max.
+    assert_eq!(bounded((2.0, 8.0), Some(10.0), None), (10.0, 16.0));
+    assert_eq!(bounded((2.0, 8.0), None, Some(-1.0)), (-7.0, -1.0));
+    let mut s = Scale {
+      value_min: Some(5.0),
+      value_max: Some(5.0),
+      ..Scale::default()
+    };
+    assert!(s.check().is_err());
+    s.value_max = Some(6.0);
+    s.x_min = Some(f64::NAN);
+    assert!(s.check().is_err());
+    s.x_min = None;
+    assert!(s.check().is_ok());
+  }
+
+  #[test]
+  fn strokes_have_the_same_width_in_every_direction() {
+    // Ink of a line of length 80 and width 4, horizontal and diagonal: equal up to the ends.
+    let ink = |pts: Vec<(f64, f64)>| {
+      let mut buf = vec![255u8; 100 * 100 * 3];
+      stroke(
+        &mut buf,
+        100,
+        100,
+        &Stroke {
+          pts,
+          width: 4.0,
+          color: (0, 0, 0),
+          clip: (0.0, 0.0, 100.0, 100.0),
+        },
+      );
+      buf.iter().map(|&v| (255 - v) as f64 / 255.0).sum::<f64>() / 3.0
+    };
+    let d = 80.0 / 2f64.sqrt();
+    let flat = ink(vec![(10.0, 50.0), (90.0, 50.0)]);
+    let diag = ink(vec![(10.0, 10.0), (10.0 + d, 10.0 + d)]);
+    // 80 * 4 plus the round caps (pi * 2^2).
+    let expected = 320.0 + std::f64::consts::PI * 4.0;
+    // Within 3% (point sampling on the pixel grid; the diagonal runs through pixel centers).
+    assert!((flat - expected).abs() < expected * 0.03, "{flat}");
+    assert!((diag - expected).abs() < expected * 0.03, "{diag}");
+    // A right-angle joint: the round outer corner adds a quarter disc (pi r^2 / 4), the
+    // inner overlap (r^2) is inked once, not twice.
+    let bent = ink(vec![(10.0, 50.0), (50.0, 50.0), (50.0, 90.0)]);
+    let joint = std::f64::consts::PI - 4.0;
+    assert!((bent - flat - joint).abs() < 0.5, "{bent} vs {flat}");
+  }
+
+  fn segment_data(values: &[&[Option<f64>]]) -> ChartData {
+    let n = values[0].len();
+    ChartData {
+      categories: (0..n).map(|i| i.to_string()).collect(),
+      xs: vec![None; n],
+      series: values
+        .iter()
+        .map(|v| Series {
+          name: String::new(),
+          values: v.to_vec(),
+        })
+        .collect(),
+    }
+  }
+
+  #[test]
+  fn stacking_segments() {
+    let d = segment_data(&[
+      &[Some(1.0), Some(2.0)],
+      &[Some(3.0), None],
+      &[Some(-1.0), Some(2.0)],
+    ]);
+    let none = segments(&d, ChartKind::Column, Stacking::None);
+    assert_eq!(none[1], [Some((0.0, 3.0)), None]);
+    // Stacked bars: positives up, negatives down from 0; gaps stay gaps.
+    let st = segments(&d, ChartKind::Column, Stacking::Stacked);
+    assert_eq!(st[0], [Some((0.0, 1.0)), Some((0.0, 2.0))]);
+    assert_eq!(st[1], [Some((1.0, 4.0)), None]);
+    assert_eq!(st[2], [Some((0.0, -1.0)), Some((2.0, 4.0))]);
+    // Percent: shares of the absolute total (5 and 4).
+    let pc = segments(&d, ChartKind::Bar, Stacking::Percent);
+    assert_eq!(pc[1][0], Some((20.0, 80.0)));
+    assert_eq!(pc[2][1], Some((50.0, 100.0)));
+    // Areas: gaps count as 0, values simply add up.
+    let ar = segments(&d, ChartKind::Area, Stacking::Stacked);
+    assert_eq!(ar[1][1], Some((2.0, 2.0)));
+    assert_eq!(ar[2][0], Some((4.0, 3.0)));
+    // Stacking is ignored for lines.
+    assert_eq!(
+      segments(&d, ChartKind::Line, Stacking::Stacked)[1][0],
+      Some((0.0, 3.0))
+    );
+  }
+
+  fn sample() -> ChartData {
+    ChartData {
+      categories: (1..=12).map(|m| format!("M{m}")).collect(),
+      xs: (1..=12).map(|x| Some(x as f64)).collect(),
+      series: vec![
+        Series {
+          name: "Sales".into(),
+          values: (1..=12)
+            .map(|x| Some((x as f64).sin() * 10.0 + 12.0))
+            .collect(),
+        },
+        Series {
+          name: "Cost".into(),
+          values: (1..=12)
+            .map(|x| (x != 5).then_some(x as f64 * 1.5))
+            .collect(),
+        },
+      ],
+    }
+  }
+
+  fn render(name: &str, c: &Chart, data: ChartData) {
+    let job = c.job(data, (600, 360), 18, ChartColors::default());
+    let png = job.png().unwrap();
+    assert!(png.starts_with(b"\x89PNG"), "{name}");
+    if let Ok(dir) = std::env::var("CALCRS_CHART_DUMP") {
+      std::fs::write(format!("{dir}/{name}.png"), png).unwrap();
+    }
+  }
+
+  #[test]
+  fn renders_every_kind() {
+    let mut c = Chart::new(a("A1"), a("C13"), table);
+    c.title = "Monthly".into();
+    for kind in ChartKind::ALL {
+      c.kind = kind;
+      render(kind.name(), &c, sample());
+    }
+    // Options: stacking, markers, axis titles, manual bounds cutting off data.
+    c.x_title = "Month".into();
+    c.y_title = "Amount".into();
+    for kind in [ChartKind::Column, ChartKind::Bar, ChartKind::Area] {
+      c.kind = kind;
+      for st in [Stacking::Stacked, Stacking::Percent] {
+        c.stacking = st;
+        render(&format!("{}-{}", kind.name(), st.name()), &c, sample());
+      }
+    }
+    c.stacking = Stacking::None;
+    c.kind = ChartKind::Line;
+    c.markers = true;
+    c.scale.value_min = Some(5.0);
+    c.scale.value_max = Some(20.0);
+    render("line-markers-bounds", &c, sample());
+    // Empty data and a pie without positive values still render.
+    let empty = ChartData {
+      categories: vec![],
+      xs: vec![],
+      series: vec![],
+    };
+    render("empty", &c, empty.clone());
+    c.kind = ChartKind::Pie;
+    render("pie-empty", &c, empty);
+  }
+}

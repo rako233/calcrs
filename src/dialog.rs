@@ -2,6 +2,7 @@
 //! (cells, a range or the sheet); the app loads the level's format and applies the result.
 
 use crate::address::CellAddr;
+use crate::chart::{Chart, ChartKind, Stacking};
 use crate::conditional::{CondFormat, RuleKind};
 use crate::config::{Config, check_config};
 use crate::date::DateStyle;
@@ -418,6 +419,189 @@ impl RuleDialog {
   }
 }
 
+/// The Chart dialog: type, data range and layout of a new or existing chart.
+#[derive(Debug, Clone)]
+pub struct ChartDialog {
+  /// The chart being edited (anchor and size are kept; other fields come from the dialog).
+  pub chart: Chart,
+  /// Text of the data range field.
+  pub range: String,
+  /// Range text the layout fields were last guessed for.
+  pub guessed_for: String,
+  pub field: usize,
+  /// Index of the chart being edited; `None` adds a new one.
+  pub index: Option<usize>,
+  /// Text of the axis bound fields (value min/max, x min/max); empty = automatic.
+  pub bounds: [String; 4],
+}
+
+impl ChartDialog {
+  pub const TYPE: usize = 0;
+  pub const DATA: usize = 1;
+  pub const SERIES_IN: usize = 2;
+  pub const HEADER: usize = 3;
+  pub const LABELS: usize = 4;
+  pub const TITLE: usize = 5;
+  pub const X_TITLE: usize = 6;
+  pub const Y_TITLE: usize = 7;
+  pub const LEGEND: usize = 8;
+  pub const STACKING: usize = 9;
+  pub const MARKERS: usize = 10;
+  pub const VALUE_MIN: usize = 11;
+  pub const VALUE_MAX: usize = 12;
+  pub const X_MIN: usize = 13;
+  pub const X_MAX: usize = 14;
+  pub const FIELDS: usize = 15;
+
+  pub fn new(chart: Chart, index: Option<usize>) -> Self {
+    let range = format!("{}:{}", chart.lo, chart.hi);
+    let s = chart.scale;
+    let text = |v: Option<f64>| v.map_or(String::new(), |v| v.to_string());
+    Self {
+      bounds: [
+        text(s.value_min),
+        text(s.value_max),
+        text(s.x_min),
+        text(s.x_max),
+      ],
+      chart,
+      guessed_for: range.clone(),
+      range,
+      field: Self::TYPE,
+      index,
+    }
+  }
+
+  /// Whether a field applies to the chart type: stacking for column/bar/area, markers for
+  /// lines, x bounds for scatter; pies have no axes and no legend.
+  pub fn shows(&self, field: usize) -> bool {
+    let kind = self.chart.kind;
+    match field {
+      Self::X_TITLE | Self::Y_TITLE | Self::LEGEND | Self::VALUE_MIN | Self::VALUE_MAX => {
+        kind != ChartKind::Pie
+      }
+      Self::STACKING => kind.stacks(),
+      Self::MARKERS => kind == ChartKind::Line,
+      Self::X_MIN | Self::X_MAX => kind == ChartKind::Scatter,
+      _ => true,
+    }
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    let n = Self::FIELDS as isize;
+    loop {
+      self.field = (self.field as isize + step).rem_euclid(n) as usize;
+      if self.shows(self.field) {
+        break;
+      }
+    }
+  }
+
+  /// Left/right/space: next or previous value of a choice field.
+  pub fn change(&mut self, step: isize) {
+    let c = &mut self.chart;
+    match self.field {
+      Self::TYPE => c.kind = cycle(&ChartKind::ALL, c.kind, step),
+      Self::SERIES_IN => c.by_rows = !c.by_rows,
+      Self::HEADER => c.header = !c.header,
+      Self::LABELS => c.labels = !c.labels,
+      Self::LEGEND => c.legend = !c.legend,
+      Self::STACKING => c.stacking = cycle(&Stacking::ALL, c.stacking, step),
+      Self::MARKERS => c.markers = !c.markers,
+      _ => {}
+    }
+  }
+
+  fn text(&mut self) -> Option<&mut String> {
+    match self.field {
+      Self::DATA => Some(&mut self.range),
+      Self::TITLE => Some(&mut self.chart.title),
+      Self::X_TITLE => Some(&mut self.chart.x_title),
+      Self::Y_TITLE => Some(&mut self.chart.y_title),
+      f @ Self::VALUE_MIN..=Self::X_MAX => Some(&mut self.bounds[f - Self::VALUE_MIN]),
+      _ => None,
+    }
+  }
+
+  /// A typed character goes into the focused text field; space on a choice changes it.
+  /// Bound fields take only characters of numbers.
+  pub fn type_char(&mut self, c: char) {
+    let number_field = (Self::VALUE_MIN..=Self::X_MAX).contains(&self.field);
+    if number_field && !(c.is_ascii_digit() || "+-.,eE".contains(c)) {
+      return;
+    }
+    match self.text() {
+      Some(t) => t.push(c),
+      None if c == ' ' => self.change(1),
+      None => {}
+    }
+  }
+
+  /// Backspace/Delete: remove the last character of the focused text field.
+  pub fn delete(&mut self) {
+    if let Some(t) = self.text() {
+      t.pop();
+    }
+  }
+
+  /// The data range typed, if valid.
+  pub fn data_range(&self) -> Option<(CellAddr, CellAddr)> {
+    parse_range(self.range.trim().to_ascii_uppercase().as_str())
+  }
+
+  /// The chart, or a message what is wrong.
+  pub fn result(&self) -> Result<Chart, String> {
+    let (lo, hi) = self
+      .data_range()
+      .ok_or_else(|| format!("Invalid data range: {}", self.range))?;
+    let names = ["Value min", "Value max", "X min", "X max"];
+    let mut b = [None; 4];
+    for (i, text) in self.bounds.iter().enumerate() {
+      let t = text.trim();
+      // Fields hidden for the chart type are not kept.
+      if t.is_empty() || !self.shows(Self::VALUE_MIN + i) {
+        continue;
+      }
+      // `.` as decimal point like in formulas; `,` is accepted too.
+      let v: f64 = t
+        .replace(',', ".")
+        .parse()
+        .map_err(|_| format!("{}: '{t}' is not a number", names[i]))?;
+      b[i] = Some(v);
+    }
+    let scale = crate::chart::Scale {
+      value_min: b[0],
+      value_max: b[1],
+      x_min: b[2],
+      x_max: b[3],
+    };
+    scale.check()?;
+    let c = &self.chart;
+    let kept = |field: usize, text: &str| {
+      if self.shows(field) {
+        text.trim().to_string()
+      } else {
+        String::new()
+      }
+    };
+    Ok(Chart {
+      lo,
+      hi,
+      title: c.title.trim().to_string(),
+      x_title: kept(Self::X_TITLE, &c.x_title),
+      y_title: kept(Self::Y_TITLE, &c.y_title),
+      stacking: if c.kind.stacks() {
+        c.stacking
+      } else {
+        Stacking::None
+      },
+      markers: c.markers && c.kind == ChartKind::Line,
+      scale,
+      ..c.clone()
+    })
+  }
+}
+
 /// One sort key: a column and its direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SortKey {
@@ -539,7 +723,8 @@ impl SettingsDialog {
   pub const UNDO: usize = 7;
   pub const TIMEOUT: usize = 8;
   pub const CLIPBOARD: usize = 9;
-  pub const FIELDS: usize = 10;
+  pub const MOUSE: usize = 10;
+  pub const FIELDS: usize = 11;
 
   pub fn new(config: Config, themes: Vec<String>) -> Self {
     let mut themes = themes;
@@ -585,6 +770,7 @@ impl SettingsDialog {
         n.date_format = next(&opts, &n.date_format);
       }
       Self::CLIPBOARD => self.config.system_clipboard = !self.config.system_clipboard,
+      Self::MOUSE => self.config.mouse = !self.config.mouse,
       _ => {}
     }
   }
@@ -734,6 +920,57 @@ mod tests {
   }
 
   #[test]
+  fn chart_dialog_axis_bounds() {
+    use crate::chart::{CellKind, Chart, ChartKind};
+    let c = Chart::new(CellAddr::new(0, 0), CellAddr::new(1, 9), |_| {
+      CellKind::Number
+    });
+    let mut d = ChartDialog::new(c, None);
+    // Line chart: no stacking (skipped), markers, then the value bounds.
+    d.field = ChartDialog::LEGEND;
+    d.move_field(1);
+    assert_eq!(d.field, ChartDialog::MARKERS);
+    d.move_field(1);
+    assert_eq!(d.field, ChartDialog::VALUE_MIN);
+    for ch in "-1x,5".chars() {
+      d.type_char(ch);
+    }
+    assert_eq!(d.bounds[0], "-1,5", "only number characters");
+    d.move_field(1);
+    d.move_field(1);
+    assert_eq!(d.field, ChartDialog::TYPE, "x bounds hidden");
+    d.bounds[2] = "3".into();
+    let r = d.result().unwrap();
+    assert_eq!(r.scale.value_min, Some(-1.5));
+    assert_eq!(r.scale.x_min, None, "x bounds only for scatter");
+    d.chart.kind = ChartKind::Scatter;
+    assert_eq!(d.result().unwrap().scale.x_min, Some(3.0));
+    d.bounds[1] = "-2".into();
+    assert!(d.result().unwrap_err().contains("below"));
+    d.bounds[1] = "1e".into();
+    assert!(d.result().unwrap_err().contains("not a number"));
+    // Pie: no axes, legend, stacking or markers; hidden values are not kept.
+    d.bounds = Default::default();
+    d.chart.kind = ChartKind::Pie;
+    d.chart.x_title = "x".into();
+    d.chart.stacking = Stacking::Stacked;
+    d.field = ChartDialog::TITLE;
+    d.move_field(1);
+    assert_eq!(d.field, ChartDialog::TYPE);
+    let r = d.result().unwrap();
+    assert_eq!((r.x_title.as_str(), r.stacking), ("", Stacking::None));
+    d.chart.kind = ChartKind::Area;
+    d.field = ChartDialog::LEGEND;
+    d.move_field(1);
+    d.change(1);
+    assert_eq!(d.chart.stacking, Stacking::Percent, "cycles from stacked");
+    // Existing bounds show in the fields.
+    let mut c = d.chart.clone();
+    c.scale.value_max = Some(2.5);
+    assert_eq!(ChartDialog::new(c, Some(0)).bounds[1], "2.5");
+  }
+
+  #[test]
   fn load_roundtrip() {
     let mut d = dialog();
     let f = Format {
@@ -803,6 +1040,12 @@ mod tests {
     d.move_field(1);
     assert_eq!(d.field, SettingsDialog::CLIPBOARD);
     d.move_field(1);
+    assert_eq!(d.field, SettingsDialog::MOUSE);
+    d.move_field(1);
     assert_eq!(d.field, SettingsDialog::THEME);
+    d.change(-1);
+    d.move_field(-1);
+    d.change(1);
+    assert!(!d.config.mouse);
   }
 }
