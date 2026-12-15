@@ -61,6 +61,35 @@ impl ChartKind {
   }
 }
 
+/// Gridlines across the plot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Grid {
+  #[default]
+  None,
+  /// At the value axis ticks (horizontal; vertical for bar charts).
+  Value,
+  /// At the ticks of both axes.
+  Both,
+}
+
+impl Grid {
+  pub const ALL: [Grid; 3] = [Grid::None, Grid::Value, Grid::Both];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      Grid::None => "none",
+      Grid::Value => "value",
+      Grid::Both => "both",
+    }
+  }
+
+  pub fn parse(s: &str) -> Option<Self> {
+    Self::ALL
+      .into_iter()
+      .find(|k| k.name().eq_ignore_ascii_case(s.trim()))
+  }
+}
+
 /// Trendline of scatter charts: a least-squares fit per series, like the usual ones.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Trend {
@@ -476,6 +505,8 @@ pub struct Chart {
   /// Combo charts: how each series is drawn (missing entries use `SeriesStyle::of`).
   pub combo: Vec<SeriesStyle>,
   pub legend: bool,
+  /// Gridlines (not for pies).
+  pub grid: Grid,
   /// Column, bar and area charts: side by side, stacked or 100% stacked.
   pub stacking: Stacking,
   /// Line charts: a dot at every data point.
@@ -509,6 +540,7 @@ impl Chart {
       y2_title: String::new(),
       combo: Vec::new(),
       legend: true,
+      grid: Grid::None,
       stacking: Stacking::None,
       markers: false,
       trend: Trend::None,
@@ -637,6 +669,7 @@ impl Chart {
       y2_title: self.y2_title.clone(),
       combo: self.combo.clone(),
       legend: self.legend,
+      grid: self.grid,
       stacking: self.stacking,
       markers: self.markers,
       trend: self.trend,
@@ -746,6 +779,7 @@ pub struct RenderJob {
   pub y2_title: String,
   pub combo: Vec<SeriesStyle>,
   pub legend: bool,
+  pub grid: Grid,
   pub stacking: Stacking,
   pub markers: bool,
   pub trend: Trend,
@@ -1452,8 +1486,29 @@ where
   let max_labels = n.clamp(1, 12);
   {
     let mut mesh = chart.configure_mesh();
+    // Gridlines: faint lines in the text color at the major ticks, under the data; the
+    // value axis is x for horizontal bars.
+    let grid_style = ShapeStyle::from(&fg.mix(0.18)).stroke_width(1);
+    let (value_grid, other_grid) = match job.grid {
+      Grid::None => (false, false),
+      Grid::Value => (true, false),
+      Grid::Both => (true, true),
+    };
+    let (x_grid, y_grid) = if horizontal {
+      (value_grid, other_grid)
+    } else {
+      (other_grid, value_grid)
+    };
     mesh
-      .disable_mesh()
+      .bold_line_style(grid_style)
+      .light_line_style(TRANSPARENT);
+    if !x_grid {
+      mesh.disable_x_mesh();
+    }
+    if !y_grid {
+      mesh.disable_y_mesh();
+    }
+    mesh
       .axis_style(axis)
       .label_style(font(0.9))
       .axis_desc_style(font(0.95));
@@ -2252,6 +2307,18 @@ mod tests {
       3
     ];
     render("combo-right-only", &c, data);
+    // Gridlines: value axis (horizontal bars: vertical lines), both axes.
+    c.combo.clear();
+    c.y2_title.clear();
+    c.grid = Grid::Value;
+    c.kind = ChartKind::Column;
+    render("column-grid", &c, sample());
+    c.kind = ChartKind::Bar;
+    render("bar-grid", &c, sample());
+    c.grid = Grid::Both;
+    c.kind = ChartKind::Scatter;
+    render("scatter-grid", &c, sample());
+    c.grid = Grid::None;
     // Scatter with trendlines (with equations, and a power fit).
     c.kind = ChartKind::Scatter;
     c.combo.clear();

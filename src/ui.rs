@@ -11,7 +11,7 @@ use ratatui::{
 use crate::{
   address::{CellAddr, col_to_letters},
   app::{App, Mode, PromptKind, TableLayout, command_matches},
-  chart::{ChartKind, Stacking},
+  chart::{ChartKind, Grid, Stacking},
   conditional::RuleKind,
   dialog::{CUSTOM, ChartDialog, Field, Level},
   file::style_name,
@@ -589,6 +589,15 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
         ChartDialog::LEGEND,
         &["yes", "no"],
         (!c.legend) as usize,
+      ),
+    ),
+    (
+      ChartDialog::GRID,
+      choice(
+        "Gridlines",
+        ChartDialog::GRID,
+        &["none", "value axis", "both axes"],
+        Grid::ALL.iter().position(|g| *g == c.grid).unwrap_or(0),
       ),
     ),
     (
