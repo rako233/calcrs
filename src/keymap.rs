@@ -326,6 +326,8 @@ actions! {
     PasteChart = "paste_chart",
     DuplicateChart = "duplicate_chart",
     ExportChart = "export_chart",
+    ExportData = "export",
+    ImportData = "import",
   }
   Chart {
     ChartLeft = "chart_left",
@@ -475,7 +477,9 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("<leader> v c", "paste_content"),
   ("<leader> v f", "paste_format"),
   ("<leader> w", "save"),
-  ("<leader> e", "export_csv"),
+  ("<leader> e e", "export"),
+  ("<leader> e i", "import"),
+  ("<leader> e c", "export_csv"),
   ("<leader> o", "settings"),
   ("<leader> q", "quit"),
   ("<leader> g", "goto_first_cell"),

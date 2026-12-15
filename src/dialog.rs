@@ -10,6 +10,7 @@ use crate::config::{Config, check_config};
 use crate::date::DateStyle;
 use crate::file::parse_range;
 use crate::format::{Align, Color, Format, MAX_DECIMALS, NumberKind};
+use crate::transfer::DataFormat;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -790,6 +791,174 @@ impl ChartDialog {
       scale,
       ..c.clone()
     })
+  }
+}
+
+/// Fields of the Import/Export dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferField {
+  Format,
+  /// Export: the selection or the whole sheet.
+  Scope,
+  /// Export: values or formulas.
+  Content,
+  /// Export YAML/JSON: rows or records.
+  Layout,
+  File,
+  /// Import: at the cursor or into a new sheet.
+  Into,
+  /// Import CSV: the delimiter.
+  Delimiter,
+}
+
+/// The Import/Export dialog (File › Import…, Export…).
+#[derive(Debug, Clone)]
+pub struct TransferDialog {
+  pub export: bool,
+  /// Export: the format; import: `None` = by the file's extension.
+  pub format: Option<DataFormat>,
+  pub path: String,
+  /// Export: the selection's range, if there is one; `scope_selection` exports it.
+  pub selection: Option<String>,
+  pub scope_selection: bool,
+  pub formulas: bool,
+  pub records: bool,
+  /// Import: into a new sheet instead of at the cursor (`at`, e.g. `B7`).
+  pub new_sheet: bool,
+  pub at: String,
+  /// Import CSV: `None` = detected.
+  pub delimiter: Option<char>,
+  pub field: usize,
+  /// Export: the path the user was told exists (Enter again overwrites it).
+  pub confirmed: Option<String>,
+}
+
+/// Delimiter choices of a CSV import.
+pub const DELIMITERS: [Option<char>; 4] = [None, Some(','), Some(';'), Some('\t')];
+
+impl TransferDialog {
+  pub fn export(path: String, selection: Option<String>) -> Self {
+    Self {
+      export: true,
+      format: DataFormat::of_path(&path).or(Some(DataFormat::Csv)),
+      path,
+      scope_selection: selection.is_some(),
+      selection,
+      formulas: false,
+      records: false,
+      new_sheet: false,
+      at: String::new(),
+      delimiter: None,
+      field: 0,
+      confirmed: None,
+    }
+  }
+
+  pub fn import(path: String, at: String) -> Self {
+    Self {
+      export: false,
+      format: None,
+      path,
+      selection: None,
+      scope_selection: false,
+      formulas: false,
+      records: false,
+      new_sheet: false,
+      at,
+      delimiter: None,
+      field: 0,
+      confirmed: None,
+    }
+  }
+
+  /// The format in effect: chosen, or by the file's extension.
+  pub fn effective_format(&self) -> Option<DataFormat> {
+    self.format.or_else(|| DataFormat::of_path(&self.path))
+  }
+
+  /// The fields shown, in order.
+  pub fn fields(&self) -> Vec<TransferField> {
+    use TransferField as F;
+    if self.export {
+      let mut f = vec![F::Format];
+      if self.selection.is_some() {
+        f.push(F::Scope);
+      }
+      f.push(F::Content);
+      if self.format != Some(DataFormat::Csv) {
+        f.push(F::Layout);
+      }
+      f.push(F::File);
+      f
+    } else {
+      let mut f = vec![F::File, F::Format, F::Into];
+      if self.effective_format() == Some(DataFormat::Csv) {
+        f.push(F::Delimiter);
+      }
+      f
+    }
+  }
+
+  pub fn current(&self) -> TransferField {
+    let f = self.fields();
+    f[self.field.min(f.len() - 1)]
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    let n = self.fields().len() as isize;
+    self.field = (self.field.min(n as usize - 1) as isize + step).rem_euclid(n) as usize;
+  }
+
+  /// Left/right/space: next or previous value of a choice.
+  pub fn change(&mut self, step: isize) {
+    match self.current() {
+      TransferField::Format if self.export => {
+        let old = self.format.unwrap_or(DataFormat::Csv);
+        let new = cycle(&DataFormat::ALL, old, step);
+        self.format = Some(new);
+        // The file name follows the format when it has one of the known extensions.
+        if DataFormat::of_path(&self.path).is_some()
+          && let Some((stem, _)) = self.path.rsplit_once('.')
+        {
+          self.path = format!("{stem}{}", new.ext());
+        }
+      }
+      TransferField::Format => {
+        let opts = [
+          None,
+          Some(DataFormat::Csv),
+          Some(DataFormat::Yaml),
+          Some(DataFormat::Json),
+        ];
+        self.format = cycle(&opts, self.format, step);
+      }
+      TransferField::Scope => self.scope_selection = !self.scope_selection,
+      TransferField::Content => self.formulas = !self.formulas,
+      TransferField::Layout => self.records = !self.records,
+      TransferField::Into => self.new_sheet = !self.new_sheet,
+      TransferField::Delimiter => self.delimiter = cycle(&DELIMITERS, self.delimiter, step),
+      TransferField::File => {}
+    }
+    // The field list may have changed (e.g. Layout for YAML/JSON).
+    let n = self.fields().len();
+    self.field = self.field.min(n - 1);
+  }
+
+  /// Typed characters go into the file name; space changes a choice.
+  pub fn type_char(&mut self, c: char) {
+    if self.current() == TransferField::File {
+      self.path.push(c);
+      self.confirmed = None;
+    } else if c == ' ' {
+      self.change(1);
+    }
+  }
+
+  pub fn delete(&mut self) {
+    if self.current() == TransferField::File {
+      self.path.pop();
+      self.confirmed = None;
+    }
   }
 }
 

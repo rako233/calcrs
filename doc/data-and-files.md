@@ -37,9 +37,60 @@ earlier ones; `none` switches a key off (`Delete` removes it). `Left`/`Right`/`S
 - Saving is safe: the file is written to a temporary file first and then renamed, so a
   crash never leaves a half-written file.
 
-## CSV export
+## Import and export
 
-`<leader> e` (File › Export CSV…) writes the **values** of the active sheet as CSV, for other
+File › Export… (`<leader> e e`) and File › Import… (`<leader> e i`) exchange data with other
+programs as **CSV, YAML or JSON**, for a range or a whole sheet.
+
+### Export
+
+| Field | Choices |
+|---|---|
+| Format | `csv`, `yaml`, `json` (the file name's extension follows) |
+| Export | the selection (when there is one) or the whole sheet (A1 to the last filled cell) |
+| Content | `values` (computed results) or `formulas` (the cells as typed: `=SUM(B2:B9)`) |
+| Layout | YAML/JSON: `rows` (a list of rows, each a list of values) or `records` (the first row holds the keys, each other row becomes an object) |
+| File | suggested `<workbook>-<sheet>.<ext>` next to the workbook |
+
+Numbers stay numbers, `TRUE`/`FALSE` booleans, empty cells `null` (YAML/JSON) or empty
+fields (CSV); cells shown as dates or times are written as ISO text (`2026-12-15`), errors as
+text. An existing file is overwritten only after pressing `Enter` again.
+
+```yaml
+# records                    # rows
+- Item: Rent                 - - Item
+  Cost: 1200                   - Cost
+- Item: Food                 - - Rent
+  Cost: 300                    - 1200
+```
+
+### Import
+
+| Field | Choices |
+|---|---|
+| File | the file to read (`~/` works) |
+| Format | `auto` (by the extension: `.csv`, `.yaml`/`.yml`, `.json`), or chosen |
+| Into | at the cursor, or a new sheet named after the file |
+| Delimiter | CSV: `auto` (`,`, `;` or tab, whichever the first line uses), or chosen |
+
+- YAML/JSON: a list of rows (lists), or a list of objects (the keys become a header row, in
+  the order they first appear); a list of single values is one column. Nested lists or
+  objects are kept as their JSON text.
+- Every field is read like typed input: `2026-12-15` becomes a date, `12%` a percentage,
+  `=SUM(A1:A3)` a formula, `'text` text. Numbers written with `.` (`1.5`) are always
+  numbers, whatever decimal separator you use.
+- The data replaces what is there (empty fields clear cells); the imported area is selected,
+  and one undo removes all of it (with the new sheet).
+
+### Command line
+
+`:export file` and `:import file` run directly: the format comes from the extension, export
+writes the selection (or the sheet) as values (YAML/JSON as rows), import goes to the
+cursor. `:export! file` overwrites an existing file.
+
+## CSV export (quick)
+
+`<leader> e c` (File › Export CSV…) writes the **values** of the active sheet as CSV, for other
 programs:
 
 - From A1 to the last used row and column; computed values, no formulas, no formatting.

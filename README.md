@@ -51,7 +51,8 @@ a menu line, an edit line and the table. It stores workbooks as plain YAML text 
 - **Dates:** dates are serial numbers like the usual ones. You can type dates in your own date
   format.
 - **Files:** `.sheet.yaml` files are human-readable and work well with `diff` and git.
-  Saving is atomic. The values of a sheet can be exported as CSV.
+  Saving is atomic. Ranges and sheets can be imported and exported as CSV, YAML or JSON
+  (values or formulas; YAML/JSON as rows or as records with the first row as keys).
 - **Settings:** a Settings dialog, themes (`dark`, `light`, `tokyo-night` or your own), 24-bit
   colour with a fallback to 256 colours, and number separators, currency and date format.
 - **Keys:** all key bindings can be changed, including key sequences. Most commands are under

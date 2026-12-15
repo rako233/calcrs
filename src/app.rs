@@ -13,6 +13,7 @@ use crate::config::{self, Settings};
 use crate::date;
 use crate::dialog::{
   ChartDialog, FormatDialog, Level, Outcome, RuleDialog, SettingsDialog, SortDialog, SortKey,
+  TransferDialog,
 };
 use crate::file;
 use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
@@ -27,6 +28,7 @@ use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
 use crate::series;
 use crate::theme::Styles;
+use crate::transfer::{self, DataFormat, Item, Layout};
 use crate::value::{Value, compare};
 use crate::workbook::{MAX_COL_WIDTH, MIN_COL_WIDTH, Sheet, SheetId, Workbook};
 use ratatui::crossterm::event::{MouseButton, MouseEventKind};
@@ -103,6 +105,10 @@ pub enum Mode {
   },
   /// The Chart dialog (`App::chart_dialog`).
   ChartDialog,
+  /// The Import or Export dialog (`App::transfer_dialog`).
+  Transfer {
+    export: bool,
+  },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +167,8 @@ impl Mode {
       Mode::Settings => "SETTINGS",
       Mode::Chart { .. } => "CHART",
       Mode::ChartDialog => "CHART SETUP",
+      Mode::Transfer { export: true } => "EXPORT",
+      Mode::Transfer { export: false } => "IMPORT",
     }
   }
 
@@ -175,7 +183,8 @@ impl Mode {
       | Mode::Conditional { .. }
       | Mode::Rule
       | Mode::Settings
-      | Mode::ChartDialog => KeyMode::Dialog,
+      | Mode::ChartDialog
+      | Mode::Transfer { .. } => KeyMode::Dialog,
       Mode::Chart { .. } => KeyMode::Chart,
     }
   }
@@ -352,6 +361,8 @@ pub struct App {
   pub rule_dialog: Option<RuleDialog>,
   /// State of the Sort dialog while it is open.
   pub sort_dialog: Option<SortDialog>,
+  /// State of the Import/Export dialog while it is open.
+  pub transfer_dialog: Option<TransferDialog>,
   /// State of the Chart dialog while it is open.
   pub chart_dialog: Option<ChartDialog>,
   /// The copied chart and the sheet it came from.
@@ -409,6 +420,7 @@ impl App {
       rule_dialog: None,
       sort_dialog: None,
       chart_dialog: None,
+      transfer_dialog: None,
       chart_clip: None,
       chart_session: None,
       mouse: settings.mouse,
@@ -622,6 +634,11 @@ impl App {
         }
         self.refresh_dialog_series();
       }
+      Mode::Transfer { .. } => {
+        if let Some(d) = self.transfer_dialog.as_mut() {
+          d.type_char(c);
+        }
+      }
     }
   }
 
@@ -687,6 +704,7 @@ impl App {
         self.run_chart_dialog(a);
         self.refresh_dialog_series();
       }
+      Mode::Transfer { .. } => self.run_transfer(a),
     }
   }
 
@@ -1264,6 +1282,24 @@ impl App {
         if let Some(i) = self.pick_chart() {
           self.start_export_chart(i);
         }
+      }
+      Action::ExportData => {
+        let (lo, hi) = self.selection();
+        let selection = self.has_range().then(|| format!("{lo}:{hi}"));
+        let path = self.export_suggestion(".csv");
+        self.transfer_dialog = Some(TransferDialog::export(path, selection));
+        self.mode = Mode::Transfer { export: true };
+      }
+      Action::ImportData => {
+        // Start in the workbook's folder.
+        let dir = self
+          .path
+          .as_ref()
+          .and_then(|p| p.parent())
+          .filter(|p| !p.as_os_str().is_empty())
+          .map_or(String::new(), |p| format!("{}/", p.display()));
+        self.transfer_dialog = Some(TransferDialog::import(dir, self.cursor.to_string()));
+        self.mode = Mode::Transfer { export: false };
       }
       // Actions of other modes cannot be bound in navigate mode (rejected by the keymap).
       _ => {}
@@ -2049,6 +2085,38 @@ impl App {
         return self.message = Some(format!("Ambiguous: {}", names.join(" ")));
       }
     };
+    // Export and import with a file name run directly (format by the extension).
+    if matches!(a, Action::ExportData | Action::ImportData) && !arg.is_empty() {
+      let export = a == Action::ExportData;
+      let mut d = if export {
+        let (lo, hi) = self.selection();
+        TransferDialog::export(
+          arg.to_string(),
+          self.has_range().then(|| format!("{lo}:{hi}")),
+        )
+      } else {
+        TransferDialog::import(arg.to_string(), self.cursor.to_string())
+      };
+      if DataFormat::of_path(arg).is_none() {
+        self.message = Some(format!(
+          "{}: the file name must end in .csv, .yaml or .json",
+          a.name()
+        ));
+        return;
+      }
+      if export {
+        let path = expand_path(arg);
+        if path.exists() && !force {
+          self.message = Some(format!("{arg} exists: use export! to overwrite it"));
+          return;
+        }
+        d.confirmed = Some(path.display().to_string());
+        self.export_data(&mut d);
+      } else {
+        self.import_data(&d);
+      }
+      return;
+    }
     let discards = matches!(a, Action::Quit | Action::NewFile | Action::Open);
     if discards && self.is_modified() && !force {
       self.message = Some(format!(
@@ -2093,6 +2161,234 @@ impl App {
   }
 
   /// Suggested CSV file: `<file stem>-<sheet>.csv` next to the workbook, or `<sheet>.csv`.
+  /// Keys of the Import/Export dialog.
+  fn run_transfer(&mut self, a: Action) {
+    let Some(d) = self.transfer_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => d.delete(),
+      Action::DialogOk => {
+        let mut d = d.clone();
+        let done = if d.export {
+          self.export_data(&mut d)
+        } else {
+          self.import_data(&d)
+        };
+        if done {
+          self.transfer_dialog = None;
+          if matches!(self.mode, Mode::Transfer { .. }) {
+            self.mode = Mode::Navigate;
+          }
+        } else {
+          self.transfer_dialog = Some(d);
+        }
+      }
+      Action::DialogCancel => {
+        self.transfer_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      _ => {}
+    }
+  }
+
+  /// The cells of a range as export items: computed values (date/time cells as ISO text,
+  /// errors as text), or the content as typed (`formulas`).
+  fn export_items(&self, lo: CellAddr, hi: CellAddr, formulas: bool) -> Vec<Vec<Item>> {
+    let sheet = self.active_sheet;
+    let plain = NumberSettings::default();
+    (lo.row..=hi.row)
+      .map(|row| {
+        (lo.col..=hi.col)
+          .map(|col| {
+            let a = CellAddr::new(col, row);
+            if formulas {
+              let raw = self.book.raw(sheet, a);
+              return match raw {
+                "" => Item::Empty,
+                r if r.starts_with('=') => Item::Text(r.to_string()),
+                r if r.eq_ignore_ascii_case("true") => Item::Bool(true),
+                r if r.eq_ignore_ascii_case("false") => Item::Bool(false),
+                r => r
+                  .parse::<f64>()
+                  .ok()
+                  .filter(|n| n.is_finite())
+                  .map_or_else(|| Item::Text(r.to_string()), Item::Number),
+              };
+            }
+            let v = self.book.value(sheet, a);
+            match v {
+              Value::Empty => Item::Empty,
+              Value::Bool(b) => Item::Bool(*b),
+              Value::Number(n) => match self.book.display_format(sheet, a).number {
+                Some(k @ (NumberKind::Date | NumberKind::Time | NumberKind::DateTime)) => {
+                  let f = Format {
+                    number: Some(k),
+                    ..Default::default()
+                  };
+                  Item::Text(display_value(v, &f, &plain))
+                }
+                _ => Item::Number(*n),
+              },
+              other => Item::Text(other.display()),
+            }
+          })
+          .collect()
+      })
+      .collect()
+  }
+
+  /// The used part of the active sheet: A1 to the last filled row and column (`None` when
+  /// the sheet is empty).
+  fn used_range(&self) -> Option<(CellAddr, CellAddr)> {
+    let cells = &self.book.sheets[self.active_sheet].cells;
+    let (mut rows, mut cols) = (0, 0);
+    for a in cells.keys() {
+      rows = rows.max(a.row + 1);
+      cols = cols.max(a.col + 1);
+    }
+    (rows > 0).then(|| (CellAddr::default(), CellAddr::new(cols - 1, rows - 1)))
+  }
+
+  /// Write the export. `false` while waiting for the overwrite confirmation (or on an
+  /// error, with a message).
+  fn export_data(&mut self, d: &mut TransferDialog) -> bool {
+    let format = d.format.unwrap_or(DataFormat::Csv);
+    let path = expand_path_ext(&d.path, format.ext());
+    let shown = path.display().to_string();
+    if path.exists() && d.confirmed.as_deref() != Some(shown.as_str()) {
+      d.confirmed = Some(shown);
+      self.message = Some("File exists: Enter again overwrites it".into());
+      return false;
+    }
+    let range = if d.scope_selection {
+      Some(self.selection())
+    } else {
+      self.used_range()
+    };
+    let grid = match range {
+      Some((lo, hi)) => self.export_items(lo, hi, d.formulas),
+      None => Vec::new(),
+    };
+    let layout = if d.records && format != DataFormat::Csv {
+      Layout::Records
+    } else {
+      Layout::Rows
+    };
+    let text = transfer::export(&grid, format, layout);
+    let what = match range {
+      Some((lo, hi)) => format!("{lo}:{hi}"),
+      None => "nothing".into(),
+    };
+    match file::write_bytes_atomic(&path, text.as_bytes()) {
+      Ok(()) => {
+        self.message = Some(format!(
+          "Exported {what} of '{}' to {} ({})",
+          self.book.sheets[self.active_sheet].name,
+          path.display(),
+          format.name()
+        ));
+        true
+      }
+      Err(e) => {
+        self.message = Some(format!("{e:#}"));
+        false
+      }
+    }
+  }
+
+  /// Read a file into the sheet at the cursor or into a new sheet, as one undo step; the
+  /// imported area is selected. Fields are read like typed input; plain numbers with `.`
+  /// always count as numbers. `false` on an error (with a message).
+  fn import_data(&mut self, d: &TransferDialog) -> bool {
+    let path = expand_path(d.path.trim());
+    let Some(format) = d.effective_format() else {
+      self.message = Some("Choose a format, or use a file ending in .csv, .yaml or .json".into());
+      return false;
+    };
+    let text = match std::fs::read_to_string(&path) {
+      Ok(t) => t,
+      Err(e) => {
+        self.message = Some(format!("{}: {e}", path.display()));
+        return false;
+      }
+    };
+    let grid = match transfer::import(&text, format, d.delimiter) {
+      Ok(g) => g,
+      Err(e) => {
+        self.message = Some(format!("{}: {e:#}", path.display()));
+        return false;
+      }
+    };
+    let width = grid.iter().map(Vec::len).max().unwrap_or(0) as u32;
+    if grid.is_empty() || width == 0 {
+      self.message = Some("Nothing to import".into());
+      return false;
+    }
+    let mut ops = Vec::new();
+    let (sheet, at) = if d.new_sheet {
+      // A new sheet named after the file.
+      let stem = path.file_stem().map_or("Import".into(), |s| {
+        s.to_string_lossy().replace(['!', '\'', '[', ']'], "")
+      });
+      let stem = if stem.trim().is_empty() {
+        "Import".to_string()
+      } else {
+        stem
+      };
+      let mut name = stem.clone();
+      let mut k = 2;
+      while !self.book.sheet_name_free(&name, None) {
+        name = format!("{stem} {k}");
+        k += 1;
+      }
+      let index = self.book.add_sheet(&name);
+      let id = self.book.sheets[index].id;
+      ops.push(Op::AddSheet { id, index, name });
+      self.switch_sheet(index);
+      (index, CellAddr::default())
+    } else {
+      (self.active_sheet, self.cursor)
+    };
+    let loc = self.location();
+    for (r, row) in grid.iter().enumerate() {
+      for c in 0..width as usize {
+        let addr = CellAddr::new(at.col + c as u32, at.row + r as u32);
+        match row.get(c).unwrap_or(&Item::Empty) {
+          Item::Empty => self.set_cell_op(&mut ops, sheet, addr, ""),
+          Item::Number(n) => self.set_cell_op(&mut ops, sheet, addr, &transfer_number(*n)),
+          Item::Bool(b) => {
+            self.set_cell_op(&mut ops, sheet, addr, if *b { "TRUE" } else { "FALSE" })
+          }
+          Item::Text(t) => {
+            // A plain number with `.` stays a number whatever the decimal separator.
+            match t.trim().parse::<f64>() {
+              Ok(n) if n.is_finite() && !t.trim().is_empty() => {
+                self.set_cell_op(&mut ops, sheet, addr, &transfer_number(n))
+              }
+              _ => self.store_typed(&mut ops, sheet, addr, t),
+            }
+          }
+        }
+      }
+    }
+    self.history.record(ops, loc);
+    self.select_pasted(at, width, grid.len() as u32);
+    let undo = self.hint(Action::Undo).unwrap_or_default();
+    self.message = Some(format!(
+      "Imported {} x {} cells from {} ({undo} undoes)",
+      width,
+      grid.len(),
+      path.display()
+    ));
+    true
+  }
+
   fn csv_suggestion(&self) -> String {
     self.export_suggestion(".csv")
   }
@@ -3462,6 +3758,15 @@ pub fn mouse_sequence(on: bool) -> String {
   }
 }
 
+/// A number as cell content: shortest exact form.
+fn transfer_number(n: f64) -> String {
+  if n.fract() == 0.0 && n.abs() < 1e15 {
+    format!("{}", n as i64)
+  } else {
+    format!("{n}")
+  }
+}
+
 fn expand_path(s: &str) -> PathBuf {
   expand_path_ext(s, FILE_EXT)
 }
@@ -4111,13 +4416,130 @@ mod tests {
   }
 
   #[test]
+  fn export_and_import_ranges_and_sheets() {
+    let dir = std::env::temp_dir().join(format!("calcrs-xfer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = app();
+    app.path = Some(dir.join("book.sheet.yaml"));
+    fill(&mut app, "A", &["Item", "Rent", "Food"]);
+    fill(&mut app, "B", &["Cost", "1200", "=B2/4"]);
+    // Export dialog for the selection: YAML records.
+    app.anchor = Some(addr("B3"));
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space e e");
+    assert_eq!(app.mode, Mode::Transfer { export: true });
+    let d = app.transfer_dialog.as_ref().unwrap();
+    assert_eq!(d.selection.as_deref(), Some("A1:B3"));
+    assert_eq!(d.path, dir.join("book-Sheet1.csv").display().to_string());
+    press(&mut app, "right"); // yaml (the file name follows)
+    press(&mut app, "down down down right"); // layout: records
+    press(&mut app, "enter");
+    let yaml = std::fs::read_to_string(dir.join("book-Sheet1.yaml")).unwrap();
+    assert_eq!(
+      yaml,
+      "- Item: Rent\n  Cost: 1200\n- Item: Food\n  Cost: 300\n"
+    );
+    assert_eq!(app.mode, Mode::Navigate);
+    // Again: the file exists, Enter twice overwrites; formulas this time.
+    press(&mut app, "ctrl+space e e right down down right enter");
+    assert_eq!(app.mode, Mode::Transfer { export: true });
+    assert!(app.message.as_deref().unwrap().contains("Enter again"));
+    press(&mut app, "enter");
+    let yaml = std::fs::read_to_string(dir.join("book-Sheet1.yaml")).unwrap();
+    assert!(yaml.contains("- - Food\n  - =B2/4\n"), "{yaml}");
+    // Import a CSV with `;` at the cursor: numbers with `.`, a typed date, a formula.
+    let csv = dir.join("in.csv");
+    std::fs::write(&csv, "Day;Value\n2026-12-15;1.5\nsum;=SUM(E2:E2)\n").unwrap();
+    app.numbers = NumberSettings::new(",", ".").unwrap();
+    app.anchor = None;
+    app.cursor = addr("D1");
+    press(&mut app, "ctrl+space e i");
+    assert_eq!(app.mode, Mode::Transfer { export: false });
+    app.transfer_dialog.as_mut().unwrap().path = csv.display().to_string();
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    assert_eq!(
+      app.book.raw(0, addr("E2")),
+      "1.5",
+      "a plain number with '.'"
+    );
+    assert_eq!(app.book.raw(0, addr("D2")), "2026-12-15");
+    assert_eq!(
+      app.book.format(0, addr("D2")).number,
+      Some(NumberKind::Date)
+    );
+    assert_eq!(*app.book.value(0, addr("E3")), Value::Number(1.5));
+    assert_eq!(app.selection(), (addr("D1"), addr("E3")));
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.raw(0, addr("D1")), "", "one undo step");
+    // JSON records into a new sheet named after the file.
+    let json = dir.join("people.json");
+    std::fs::write(
+      &json,
+      r#"[{"name": "Ann", "age": 31}, {"name": "Bo", "ok": true}]"#,
+    )
+    .unwrap();
+    press(&mut app, "ctrl+space e i");
+    let d = app.transfer_dialog.as_mut().unwrap();
+    d.path = json.display().to_string();
+    d.new_sheet = true;
+    press(&mut app, "enter");
+    assert_eq!(app.book.sheets.len(), 2);
+    assert_eq!(app.book.sheets[1].name, "people");
+    assert_eq!(app.active_sheet, 1);
+    assert_eq!(app.book.raw(1, addr("C1")), "ok");
+    assert_eq!(app.book.raw(1, addr("B2")), "31");
+    assert_eq!(app.book.raw(1, addr("C3")), "TRUE");
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets.len(), 1, "the new sheet goes too");
+    // Command line: by extension; no overwrite without `!`; unknown extensions refused.
+    app.anchor = None;
+    let out = dir.join("all.json");
+    command(&mut app, &format!("export {}", out.display()));
+    let all = std::fs::read_to_string(&out).unwrap();
+    assert!(
+      all.starts_with("[\n  [\n    \"Item\",\n    \"Cost\"\n  ],"),
+      "{all}"
+    );
+    command(&mut app, &format!("export {}", out.display()));
+    assert!(app.message.as_deref().unwrap().contains("export!"));
+    command(&mut app, &format!("export! {}", out.display()));
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Exported A1:B3")
+    );
+    command(&mut app, &format!("export {}", dir.join("x.txt").display()));
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .contains(".csv, .yaml or .json")
+    );
+    app.cursor = addr("H1");
+    command(&mut app, &format!("import {}", out.display()));
+    assert_eq!(app.book.raw(0, addr("I3")), "300", "values were exported");
+    // Errors keep the dialog open with a message.
+    press(&mut app, "ctrl+space e i");
+    app.transfer_dialog.as_mut().unwrap().path = dir.join("missing.csv").display().to_string();
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Transfer { export: false });
+    assert!(app.message.as_deref().unwrap().contains("missing.csv"));
+    press(&mut app, "esc");
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
   fn export_csv_asks_before_overwriting() {
     let dir = std::env::temp_dir().join(format!("calcrs-csv-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut app = app();
     fill(&mut app, "A", &["a", "1"]);
     app.path = Some(dir.join("book.sheet.yaml"));
-    press(&mut app, "ctrl+space e");
+    press(&mut app, "ctrl+space e c");
     assert_eq!(
       app.mode,
       Mode::Prompt(PromptKind::ExportCsv { overwrite: false })
@@ -4135,14 +4557,14 @@ mod tests {
     );
     // Exists: asks again, Enter overwrites, Esc keeps the file.
     fill(&mut app, "A", &["b"]);
-    press(&mut app, "ctrl+space e enter");
+    press(&mut app, "ctrl+space e c enter");
     assert_eq!(
       app.mode,
       Mode::Prompt(PromptKind::ExportCsv { overwrite: true })
     );
     press(&mut app, "esc");
     assert_eq!(std::fs::read_to_string(&csv).unwrap(), "a\n1\n");
-    press(&mut app, "ctrl+space e enter enter");
+    press(&mut app, "ctrl+space e c enter enter");
     assert_eq!(std::fs::read_to_string(&csv).unwrap(), "b\n1\n");
     // Command line: a name without extension gets .csv; `!` overwrites without asking.
     let other = dir.join("out");

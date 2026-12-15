@@ -73,7 +73,8 @@ key bindings and on the command line.
 | `F12` | save as | `save_as` |
 | `Ctrl+O` | open | `open` |
 | `Ctrl+N` | new workbook | `new_file` |
-| `<leader> e` | export CSV | `export_csv` |
+| `<leader> e e` / `e i` | export / import (CSV, YAML, JSON) | `export` / `import` |
+| `<leader> e c` | export the sheet as CSV (quick) | `export_csv` |
 | `<leader> o` | settings | `settings` |
 | `<leader> :` | command line | `command` |
 | `Ctrl+Q`, `<leader> q` | quit | `quit` |
@@ -117,7 +118,7 @@ A selected chart (see [Charts](charts.md)).
 | `Enter` or the underlined letter | run the item |
 | `Esc`, `F10` | close |
 
-**File**: New, Open…, Save, Save as…, Export CSV…, Command…, Settings…, Quit
+**File**: New, Open…, Save, Save as…, Import…, Export…, Export CSV…, Command…, Settings…, Quit
 **Edit**: Undo, Redo, Cut, Copy, Paste, Paste content only, Paste format only, Insert rows,
 Insert columns, Delete rows, Delete columns, Edit cell, Clear contents, Fill down, Fill
 right, Fill down by series, Fill right by series, Find…, Find next, Find previous, Go to…,
@@ -155,6 +156,7 @@ Delete chart, Copy chart, Paste chart, Duplicate chart, Export chart as PNG…
 :open budget
 :rename_sheet Summary
 :export_csv out.csv
+:export data.json      (also import data.csv; the format comes from the extension)
 :quit!                (! discards unsaved changes; also open!, new_file!, export_csv! overwrites)
 ```
 
