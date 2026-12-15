@@ -15,7 +15,9 @@ use crate::dialog::{
   ChartDialog, FormatDialog, Level, NameDialog, Outcome, RuleDialog, SettingsDialog, SortDialog,
   SortKey, TransferDialog,
 };
-use crate::dialog::{FilterDialog, PrintDialog, ReplaceDialog, ReplaceScope, ValidationDialog};
+use crate::dialog::{
+  FilterDialog, PivotDialog, PrintDialog, ReplaceDialog, ReplaceScope, ValidationDialog,
+};
 use crate::file;
 use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
 use crate::formula::help;
@@ -28,6 +30,7 @@ use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
 use crate::menu::MENUS;
 use crate::pdf;
+use crate::pivot::Pivot;
 use crate::series;
 use crate::theme::Styles;
 use crate::transfer::{self, DataFormat, Item, Layout};
@@ -126,6 +129,8 @@ pub enum Mode {
   Validation,
   /// The Print dialog (`App::print_dialog`).
   Print,
+  /// The pivot table dialog (`App::pivot_dialog`).
+  Pivot,
   /// Picking a value of a list rule (`App::pick_items`), `item` selected.
   Pick {
     item: usize,
@@ -205,6 +210,7 @@ impl Mode {
       Mode::Filter => "FILTER",
       Mode::Validation => "VALIDATION",
       Mode::Print => "PRINT",
+      Mode::Pivot => "PIVOT",
       Mode::Pick { .. } => "PICK",
     }
   }
@@ -228,6 +234,7 @@ impl Mode {
       | Mode::Filter
       | Mode::Validation
       | Mode::Print
+      | Mode::Pivot
       | Mode::Pick { .. } => KeyMode::Dialog,
       Mode::Chart { .. } => KeyMode::Chart,
     }
@@ -261,12 +268,15 @@ struct Clipboard {
   cut: Option<SheetId>,
 }
 
+/// What automatic row heights were fitted for: the history version and the sheet.
+type HeightsKey = ((usize, usize, Option<u64>), SheetId);
+
 /// Where the table put its cells on screen (set by the UI, used for the mouse).
 #[derive(Debug, Clone, Default)]
 pub struct TableLayout {
   /// Visible columns: (column, screen x, shown width).
   pub cols: Vec<(u32, u16, u16)>,
-  /// Visible rows: (row, screen y).
+  /// Visible rows: (row, screen y), one entry per screen line (taller rows repeat).
   pub rows: Vec<(u32, u16)>,
 }
 
@@ -405,8 +415,12 @@ pub struct App {
   pub rule_dialog: Option<RuleDialog>,
   /// State of the Sort dialog while it is open.
   pub sort_dialog: Option<SortDialog>,
+  /// What the automatic row heights were last fitted for (history version, sheet).
+  heights_key: Option<HeightsKey>,
   /// State of the Print dialog while it is open.
   pub print_dialog: Option<PrintDialog>,
+  /// State of the pivot table dialog while it is open.
+  pub pivot_dialog: Option<PivotDialog>,
   /// State of the validation dialog while it is open; values of the list picker.
   pub validation_dialog: Option<ValidationDialog>,
   pub pick_items: Vec<String>,
@@ -481,6 +495,8 @@ impl App {
       filter_dialog: None,
       validation_dialog: None,
       print_dialog: None,
+      pivot_dialog: None,
+      heights_key: None,
       pick_items: Vec::new(),
       chart_clip: None,
       chart_session: None,
@@ -523,6 +539,7 @@ impl App {
   /// Replace the workbook and reset everything that belongs to the document.
   fn set_document(&mut self, book: Workbook, path: Option<PathBuf>) {
     self.book = book;
+    self.heights_key = None;
     self.path = path;
     self.history = History::new(self.undo_limit);
     self.active_sheet = 0;
@@ -730,6 +747,12 @@ impl App {
           d.type_char(c);
         }
       }
+      Mode::Pivot => {
+        if let Some(d) = self.pivot_dialog.as_mut() {
+          d.type_char(c);
+        }
+        self.refresh_pivot_names();
+      }
       Mode::Pick { .. } => {}
     }
   }
@@ -805,6 +828,7 @@ impl App {
       Mode::Filter => self.run_filter(a),
       Mode::Validation => self.run_validation(a),
       Mode::Print => self.run_print(a),
+      Mode::Pivot => self.run_pivot(a),
       Mode::Pick { item } => self.run_pick(a, item),
     }
   }
@@ -1317,6 +1341,32 @@ impl App {
         underline: Some(!cur.underline.unwrap_or(false)),
         ..f
       }),
+      Action::NewPivot => self.open_pivot_dialog(None),
+      Action::EditPivot => match self.pivot_at_cursor() {
+        Some(i) => self.open_pivot_dialog(Some(i)),
+        None => self.message = Some("The cursor is not in a pivot table".into()),
+      },
+      Action::RefreshPivots => self.refresh_pivots(),
+      Action::DeletePivot => match self.pivot_at_cursor() {
+        Some(i) => {
+          let loc = self.location();
+          let mut ops = Vec::new();
+          let sheet = self.active_sheet;
+          let p = self.book.sheets[sheet].pivots[i].clone();
+          self.clear_pivot_output(&mut ops, sheet, &p);
+          let mut list = self.book.sheets[sheet].pivots.clone();
+          list.remove(i);
+          self.set_pivots(&mut ops, sheet, list);
+          self.history.record(ops, loc);
+          self.message = Some("Pivot table deleted".into());
+        }
+        None => self.message = Some("The cursor is not in a pivot table".into()),
+      },
+      Action::ToggleWrap => self.change_format(|cur, f| Format {
+        wrap: Some(!cur.wrap.unwrap_or(false)),
+        ..f
+      }),
+      Action::RowTaller | Action::RowShorter | Action::RowAuto => self.row_heights(a),
       // Removes cell-level formats only; range and sheet formats stay.
       Action::ClearFormat => self.change_format(|_, _| Format::default()),
       Action::BorderOutline
@@ -2052,9 +2102,388 @@ impl App {
     }
   }
 
-  /// Change the cell-level format of all selected cells as one undo step. `change` gets the
-  /// cursor cell's effective format and the cell's own format. Values equal to what the cell
-  /// inherits are dropped, so toggling back leaves no explicit value.
+  // ---- pivot tables
+
+  /// The pivot table whose output contains the cursor (active sheet).
+  fn pivot_at_cursor(&self) -> Option<usize> {
+    self.book.sheets[self.active_sheet]
+      .pivots
+      .iter()
+      .position(|p| p.covers(self.cursor))
+  }
+
+  /// Open the pivot dialog: for a new pivot from the selection (or the table around the
+  /// cursor), or for pivot `i` of the active sheet.
+  fn open_pivot_dialog(&mut self, edit: Option<usize>) {
+    let sheet = self.active_sheet;
+    if let Some(i) = edit {
+      let p = self.book.sheets[sheet].pivots[i].clone();
+      let source = format!(
+        "{}!{}:{}",
+        crate::formula::quote_sheet_name(&p.src_sheet),
+        p.src_lo,
+        p.src_hi
+      );
+      let place = format!(
+        "{}!{}",
+        crate::formula::quote_sheet_name(&self.book.sheets[sheet].name),
+        p.anchor
+      );
+      let mut d = PivotDialog::new(source, place);
+      d.editing = Some((sheet, i));
+      self.pivot_dialog = Some(d);
+      self.refresh_pivot_names();
+      let d = self.pivot_dialog.as_mut().expect("just set");
+      d.rows = p.rows as usize;
+      d.cols = p.cols.map(|c| c as usize);
+      for (k, v) in d.values.iter_mut().enumerate() {
+        *v = p.values.get(k).map(|(off, agg)| (*off as usize, *agg));
+      }
+      self.mode = Mode::Pivot;
+      return;
+    }
+    let (lo, hi) = if self.has_range() {
+      self.selection()
+    } else {
+      self.current_region(self.cursor)
+    };
+    if lo.row == hi.row {
+      self.message = Some("Select a table with a header row (or put the cursor in it)".into());
+      return;
+    }
+    self.pivot_dialog = Some(PivotDialog::new(format!("{lo}:{hi}"), String::new()));
+    self.refresh_pivot_names();
+    self.mode = Mode::Pivot;
+  }
+
+  /// The source range of the dialog: sheet index and corners.
+  fn pivot_source(&self, text: &str) -> Option<(usize, CellAddr, CellAddr)> {
+    let (sheet, lo, hi) = chart::parse_data_range(text)?;
+    let si = match sheet {
+      None => self.active_sheet,
+      Some(n) => self
+        .book
+        .sheets
+        .iter()
+        .position(|s| s.name.eq_ignore_ascii_case(&n))?,
+    };
+    Some((si, lo, hi))
+  }
+
+  /// Read the field names of the dialog's source when its text changed.
+  fn refresh_pivot_names(&mut self) {
+    let Some(d) = self.pivot_dialog.as_ref() else {
+      return;
+    };
+    if d.names_for == d.source {
+      return;
+    }
+    let (names, numeric) = match self.pivot_source(&d.source) {
+      Some((si, lo, hi)) if hi.row > lo.row => {
+        let probe = Pivot {
+          src_sheet: self.book.sheets[si].name.clone(),
+          src_lo: lo,
+          src_hi: hi,
+          rows: 0,
+          cols: None,
+          values: Vec::new(),
+          anchor: lo,
+          out_hi: lo,
+        };
+        let numeric = (lo.col..=hi.col)
+          .map(|c| {
+            matches!(
+              self.book.value(si, CellAddr::new(c, lo.row + 1)),
+              Value::Number(_)
+            )
+          })
+          .collect();
+        (probe.field_names(&self.book), numeric)
+      }
+      _ => (Vec::new(), Vec::new()),
+    };
+    if let Some(d) = self.pivot_dialog.as_mut() {
+      d.set_names(names, numeric);
+    }
+  }
+
+  /// Keys of the pivot dialog.
+  fn run_pivot(&mut self, a: Action) {
+    let Some(d) = self.pivot_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => d.delete(),
+      Action::DialogCancel => {
+        self.pivot_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      Action::DialogOk => {
+        let d = d.clone();
+        if let Err(e) = self.apply_pivot(&d) {
+          self.message = Some(e);
+          return;
+        }
+        self.pivot_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      _ => {}
+    }
+    self.refresh_pivot_names();
+  }
+
+  /// Clear the output cells (contents and cell formats) a pivot wrote last.
+  fn clear_pivot_output(&mut self, ops: &mut Vec<Op>, sheet: usize, p: &Pivot) {
+    let id = self.book.sheets[sheet].id;
+    for row in p.anchor.row..=p.out_hi.row {
+      for col in p.anchor.col..=p.out_hi.col {
+        let addr = CellAddr::new(col, row);
+        self.set_cell_op(ops, sheet, addr, "");
+        let old = self.book.format(sheet, addr);
+        if !old.is_empty() {
+          self.book.set_format(sheet, addr, Format::default());
+          ops.push(Op::SetFormat {
+            sheet: id,
+            addr,
+            old,
+            new: Format::default(),
+          });
+        }
+      }
+    }
+  }
+
+  /// Write a pivot's output (after clearing its old one) and return it with the new extent.
+  fn write_pivot(
+    &mut self,
+    ops: &mut Vec<Op>,
+    sheet: usize,
+    old: Option<&Pivot>,
+    p: &Pivot,
+  ) -> Result<Pivot, String> {
+    let (cells, hi) = p.build(&self.book)?;
+    // Cells with content in the new area that are not the old output would be lost.
+    let mut busy = Vec::new();
+    for row in p.anchor.row..=hi.row {
+      for col in p.anchor.col..=hi.col {
+        let a = CellAddr::new(col, row);
+        if !self.book.raw(sheet, a).is_empty() && !old.is_some_and(|o| o.covers(a)) {
+          busy.push(a);
+        }
+      }
+    }
+    if let Some(a) = busy.first() {
+      return Err(format!(
+        "The pivot table would overwrite {a} (and {} more cells); choose another place",
+        busy.len() - 1
+      ));
+    }
+    if let Some(o) = old {
+      self.clear_pivot_output(ops, sheet, o);
+    }
+    let id = self.book.sheets[sheet].id;
+    for (addr, content, fmt) in cells {
+      self.set_cell_op(ops, sheet, addr, &content);
+      let old = self.book.format(sheet, addr);
+      if old != fmt {
+        self.book.set_format(sheet, addr, fmt);
+        ops.push(Op::SetFormat {
+          sheet: id,
+          addr,
+          old,
+          new: fmt,
+        });
+      }
+    }
+    Ok(Pivot {
+      out_hi: hi,
+      ..p.clone()
+    })
+  }
+
+  /// Replace the pivot list of a sheet (recorded).
+  fn set_pivots(&mut self, ops: &mut Vec<Op>, sheet: usize, new: Vec<Pivot>) {
+    let old = std::mem::replace(&mut self.book.sheets[sheet].pivots, new.clone());
+    if old != new {
+      ops.push(Op::SetPivots {
+        sheet: self.book.sheets[sheet].id,
+        old,
+        new,
+      });
+    }
+  }
+
+  /// OK in the pivot dialog: create or change the pivot table and write its output; one
+  /// undo step. A new pivot without a place goes to a new sheet `Pivot`.
+  fn apply_pivot(&mut self, d: &PivotDialog) -> Result<(), String> {
+    let (si, lo, hi) = self
+      .pivot_source(&d.source)
+      .ok_or_else(|| format!("Invalid source: {}", d.source))?;
+    let values: Vec<(u32, crate::pivot::Agg)> = d
+      .values
+      .iter()
+      .take(if d.cols.is_some() { 1 } else { 3 })
+      .flatten()
+      .map(|(k, agg)| (*k as u32, *agg))
+      .collect();
+    let mut p = Pivot {
+      src_sheet: self.book.sheets[si].name.clone(),
+      src_lo: lo,
+      src_hi: hi,
+      rows: d.rows as u32,
+      cols: d.cols.map(|c| c as u32),
+      values,
+      anchor: CellAddr::default(),
+      out_hi: CellAddr::default(),
+    };
+    p.build(&self.book)?;
+    let loc = self.location();
+    let mut ops = Vec::new();
+    let old = d
+      .editing
+      .map(|(s, i)| (s, self.book.sheets[s].pivots[i].clone()));
+    // Where the output goes.
+    let (target, anchor) = match d.place.trim() {
+      "" => match &old {
+        Some((s, o)) => (*s, o.anchor),
+        None => {
+          let mut name = "Pivot".to_string();
+          let mut k = 2;
+          while !self.book.sheet_name_free(&name, None) {
+            name = format!("Pivot {k}");
+            k += 1;
+          }
+          let index = self.book.add_sheet(&name);
+          let id = self.book.sheets[index].id;
+          ops.push(Op::AddSheet { id, index, name });
+          (index, CellAddr::default())
+        }
+      },
+      t => {
+        let (sheet, a, _) =
+          chart::parse_data_range(t).ok_or_else(|| format!("Invalid place: {t}"))?;
+        let s = match sheet {
+          None => self.active_sheet,
+          Some(n) => self
+            .book
+            .sheets
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(&n))
+            .ok_or_else(|| format!("No sheet {n}"))?,
+        };
+        (s, a)
+      }
+    };
+    p.anchor = anchor;
+    p.out_hi = anchor;
+    // Moving a pivot to another sheet clears its old output there.
+    let same_sheet = old.as_ref().is_some_and(|(s, _)| *s == target);
+    if let Some((s, o)) = &old
+      && !same_sheet
+    {
+      self.clear_pivot_output(&mut ops, *s, o);
+      let mut list = self.book.sheets[*s].pivots.clone();
+      list.retain(|q| q != o);
+      self.set_pivots(&mut ops, *s, list);
+    }
+    let prev = old.as_ref().filter(|_| same_sheet).map(|(_, o)| o.clone());
+    let written = match self.write_pivot(&mut ops, target, prev.as_ref(), &p) {
+      Ok(w) => w,
+      Err(e) => {
+        // Nothing is kept: take back what was done so far.
+        for op in ops.iter().rev() {
+          op.revert(&mut self.book);
+        }
+        return Err(e);
+      }
+    };
+    let mut list = self.book.sheets[target].pivots.clone();
+    match prev.and_then(|o| list.iter().position(|q| *q == o)) {
+      Some(i) => list[i] = written.clone(),
+      None => list.push(written.clone()),
+    }
+    self.set_pivots(&mut ops, target, list);
+    self.history.record(ops, loc);
+    if target != self.active_sheet {
+      self.switch_sheet(target);
+    }
+    self.anchor = Some(written.anchor);
+    self.cursor = written.out_hi;
+    self.message = Some(format!(
+      "Pivot table at {}!{}:{}",
+      self.book.sheets[target].name, written.anchor, written.out_hi
+    ));
+    Ok(())
+  }
+
+  /// Rebuild every pivot table of the workbook (new categories); one undo step.
+  fn refresh_pivots(&mut self) {
+    let loc = self.location();
+    let mut ops = Vec::new();
+    let mut errors = Vec::new();
+    let mut count = 0;
+    for s in 0..self.book.sheets.len() {
+      let list = self.book.sheets[s].pivots.clone();
+      let mut new = Vec::new();
+      for p in &list {
+        match self.write_pivot(&mut ops, s, Some(p), p) {
+          Ok(w) => {
+            count += 1;
+            new.push(w);
+          }
+          Err(e) => {
+            errors.push(format!("{}!{}: {e}", self.book.sheets[s].name, p.anchor));
+            new.push(p.clone());
+          }
+        }
+      }
+      self.set_pivots(&mut ops, s, new);
+    }
+    self.history.record(ops, loc);
+    self.message = Some(if errors.is_empty() {
+      format!("{count} pivot table(s) refreshed")
+    } else {
+      errors.join(" | ")
+    });
+  }
+
+  /// Rows of the selection one line taller / shorter (set by hand), or back to fitting
+  /// their wrapped text; one undo step.
+  fn row_heights(&mut self, a: Action) {
+    let loc = self.location();
+    let sheet = self.active_sheet;
+    let (lo, hi) = self.selection();
+    let mut ops = Vec::new();
+    for row in lo.row..=hi.row {
+      let old = self.book.sheets[sheet].row_heights.get(&row).copied();
+      let h = self.book.row_height(sheet, row);
+      let new = match a {
+        Action::RowTaller => Some((h + 1).min(crate::workbook::MAX_ROW_HEIGHT)),
+        Action::RowShorter => Some(h.saturating_sub(1).max(1)),
+        _ => None,
+      };
+      if new != old {
+        let op = Op::SetRowHeight {
+          sheet: loc.sheet,
+          row,
+          old,
+          new,
+        };
+        op.apply(&mut self.book);
+        ops.push(op);
+      }
+    }
+    if ops.is_empty() {
+      self.message = Some("Nothing to change".into());
+    }
+    self.history.record(ops, loc);
+  }
+
   /// Borders on the selection (cell level, one undo step): sides are added to what the
   /// cells show (outline / one edge of the selection / all sides of every cell), or all
   /// removed.
@@ -2102,6 +2531,9 @@ impl App {
     self.history.record(ops, loc);
   }
 
+  /// Change the cell-level format of all selected cells as one undo step. `change` gets the
+  /// cursor cell's effective format and the cell's own format. Values equal to what the cell
+  /// inherits are dropped, so toggling back leaves no explicit value.
   fn change_format(&mut self, change: impl Fn(Format, Format) -> Format) {
     let loc = self.location();
     let sheet = self.active_sheet;
@@ -3342,6 +3774,7 @@ impl App {
   /// Print a range of the active sheet with its page setup (and its charts) to a PDF.
   fn write_pdf(&mut self, path: &std::path::Path, range: Option<(CellAddr, CellAddr)>) {
     let sheet = self.active_sheet;
+    self.book.refit(sheet);
     let Some((lo, hi)) = range else {
       self.message = Some("Nothing to print on this sheet".into());
       return;
@@ -4008,6 +4441,19 @@ impl App {
 
   /// Change charts on all sheets: `f` gives `None` to keep a chart, `Some(new)` to replace
   /// (`Some(None)` removes it). Adds a `SetCharts` op per changed sheet.
+  /// Change pivot tables of every sheet: `f` returns `Some(new)` for a changed one.
+  fn rewrite_pivots(&mut self, ops: &mut Vec<Op>, f: impl Fn(&Sheet, &Pivot) -> Option<Pivot>) {
+    for i in 0..self.book.sheets.len() {
+      let sheet = &self.book.sheets[i];
+      let new: Vec<Pivot> = sheet
+        .pivots
+        .iter()
+        .map(|p| f(sheet, p).unwrap_or_else(|| p.clone()))
+        .collect();
+      self.set_pivots(ops, i, new);
+    }
+  }
+
   fn rewrite_charts(
     &mut self,
     ops: &mut Vec<Op>,
@@ -4480,6 +4926,18 @@ impl App {
           },
         })
     });
+    // Pivot tables on other sheets with their source on this one: it moves too (when it is
+    // deleted completely, the source counts as deleted).
+    self.rewrite_pivots(&mut ops, |sheet, p| {
+      (p.src_sheet.eq_ignore_ascii_case(&name) && !sheet.name.eq_ignore_ascii_case(&name)).then(
+        || {
+          p.shift_source(shift).unwrap_or_else(|| Pivot {
+            src_sheet: String::new(),
+            ..p.clone()
+          })
+        },
+      )
+    });
     // Charts on other sheets with data on this one: their range moves (removed when all of
     // it is deleted).
     self.rewrite_charts(&mut ops, |_, c| {
@@ -4631,6 +5089,13 @@ impl App {
           ..n.clone()
         })
     });
+    // Pivot tables with their source on this sheet follow the new name.
+    self.rewrite_pivots(&mut ops, |_, p| {
+      p.src_sheet.eq_ignore_ascii_case(&old).then(|| Pivot {
+        src_sheet: name.to_string(),
+        ..p.clone()
+      })
+    });
     // Charts with data on this sheet follow the new name.
     self.rewrite_charts(&mut ops, |_, c| {
       let on_it = c
@@ -4665,6 +5130,13 @@ impl App {
           sheet: String::new(),
           ..n.clone()
         })
+    });
+    // Pivot tables with their source on it lose it (refreshing them reports it).
+    self.rewrite_pivots(&mut ops, |_, p| {
+      p.src_sheet.eq_ignore_ascii_case(&name).then(|| Pivot {
+        src_sheet: String::new(),
+        ..p.clone()
+      })
     });
     // Charts with data on it lose their data (like `#REF!`; a new sheet of the same name
     // does not revive them).
@@ -4738,6 +5210,17 @@ impl App {
       .unwrap_or_default();
     self.cursor = cursor;
     self.scroll = scroll;
+  }
+
+  /// Fit the active sheet's automatic row heights (wrapped text) after every change: they
+  /// are derived from contents, formats and column widths, so a change of the undo history
+  /// or of the sheet is when they can change.
+  pub fn refresh_heights(&mut self) {
+    let key = (self.history.version(), self.active_id());
+    if self.heights_key != Some(key) {
+      self.book.refit(self.active_sheet);
+      self.heights_key = Some(key);
+    }
   }
 
   /// Open a workbook: `.sheet.yaml`, or an Excel/ODS file (converted). Only `.xlsx` is
@@ -4928,6 +5411,164 @@ mod tests {
     press(&mut app, "ctrl+z");
     assert!(app.book.format(0, addr("B2")).is_empty(), "one undo step");
     assert_eq!(app.book.format(0, addr("A1")).bold, Some(true));
+  }
+
+  #[test]
+  fn pivot_tables() {
+    let mut app = app();
+    fill(&mut app, "A", &["Fruit", "apple", "pear", "apple", "fig"]);
+    fill(
+      &mut app,
+      "B",
+      &["Region", "north", "south", "south", "north"],
+    );
+    fill(&mut app, "C", &["Sales", "10", "20", "5", "7"]);
+    app.cursor = addr("B3");
+    press(&mut app, "ctrl+space j n");
+    assert_eq!(app.mode, Mode::Pivot);
+    let d = app.pivot_dialog.as_ref().unwrap();
+    assert_eq!(d.names, ["Fruit", "Region", "Sales"]);
+    assert_eq!(
+      (d.rows, d.values[0]),
+      (0, Some((2, crate::pivot::Agg::Sum))),
+      "guessed"
+    );
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    assert_eq!(app.book.sheets[1].name, "Pivot");
+    assert_eq!(app.active_sheet, 1);
+    let show = |app: &App, s: usize, a: &str| app.book.value(s, addr(a)).display();
+    let col = |app: &App, s: usize, c: &str, n: u32| -> Vec<String> {
+      (1..=n).map(|r| show(app, s, &format!("{c}{r}"))).collect()
+    };
+    assert_eq!(
+      col(&app, 1, "A", 5),
+      ["Fruit", "apple", "fig", "pear", "Total"]
+    );
+    assert_eq!(
+      col(&app, 1, "B", 5),
+      ["Sum of Sales", "15", "7", "20", "42"]
+    );
+    assert_eq!(app.book.format(1, addr("A1")).bold, Some(true));
+    // Live: the source changes, the pivot follows.
+    app.book.set_cell(0, addr("C2"), "100");
+    assert_eq!(show(&app, 1, "B2"), "105");
+    // Edit: columns by region (the cursor is in the output).
+    app.cursor = addr("A2");
+    press(&mut app, "ctrl+space j e");
+    assert_eq!(app.mode, Mode::Pivot);
+    press(&mut app, "down right right enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    assert_eq!(col(&app, 1, "B", 5), ["north", "100", "7", "0", "107"]);
+    assert_eq!(show(&app, 1, "D5"), "132");
+    // Refresh picks up a new category; one undo step.
+    app.switch_sheet(0);
+    fill(
+      &mut app,
+      "A",
+      &["Fruit", "apple", "pear", "apple", "fig", "kiwi"],
+    );
+    app.book.set_cell(0, addr("C6"), "3");
+    app.book.set_cell(0, addr("B6"), "north");
+    // The source range must include the new row: edit it.
+    let p = app.book.sheets[1].pivots[0].clone();
+    assert_eq!(p.src_hi, addr("C5"));
+    app.book.sheets[1].pivots[0].src_hi = addr("C6");
+    press(&mut app, "ctrl+space j r");
+    assert_eq!(app.message.as_deref(), Some("1 pivot table(s) refreshed"));
+    assert_eq!(
+      col(&app, 1, "A", 6),
+      ["Sum of Sales", "apple", "fig", "kiwi", "pear", "Total"]
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(show(&app, 1, "A4"), "pear");
+    // A place with content is refused.
+    app.switch_sheet(0);
+    app.cursor = addr("B3");
+    press(&mut app, "ctrl+space j n");
+    app.pivot_dialog.as_mut().unwrap().place = "A1".into();
+    press(&mut app, "enter");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("would overwrite A1")
+    );
+    press(&mut app, "esc");
+    // Renaming the source sheet, inserting rows above the source: the pivot follows.
+    command(&mut app, "rename_sheet Data");
+    assert_eq!(app.book.sheets[1].pivots[0].src_sheet, "Data");
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space + r");
+    let p = &app.book.sheets[1].pivots[0];
+    assert_eq!((p.src_lo, p.src_hi), (addr("A2"), addr("C7")));
+    // The file keeps it.
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(yaml.contains("  pivots:\n  - source: Data!A2:C7\n    rows: A\n    columns: B\n    values:\n    - field: C\n      function: sum\n    anchor: A1\n"), "{yaml}");
+    let back = file::from_yaml(&yaml).unwrap();
+    assert_eq!(back.sheets[1].pivots, app.book.sheets[1].pivots);
+    // Delete: the output goes, undo brings it back.
+    app.switch_sheet(1);
+    app.cursor = addr("B2");
+    press(&mut app, "ctrl+space j d");
+    assert!(app.book.sheets[1].pivots.is_empty());
+    assert_eq!(show(&app, 1, "A2"), "");
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[1].pivots.len(), 1);
+    assert_eq!(show(&app, 1, "A2"), "apple");
+  }
+
+  #[test]
+  fn wrap_text_and_row_heights() {
+    let mut app = app();
+    fill(&mut app, "A", &["a long text in a narrow column", "short"]);
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space c w");
+    app.refresh_heights();
+    assert_eq!(app.book.format(0, addr("A1")).wrap, Some(true));
+    assert_eq!(
+      app.book.row_height(0, 0),
+      4,
+      "a long | text in a | narrow | column"
+    );
+    assert_eq!(app.book.row_height(0, 1), 1);
+    // A wider column needs fewer lines (the heights follow at once).
+    for _ in 0..10 {
+      press(&mut app, "ctrl+space c l");
+    }
+    app.refresh_heights();
+    assert_eq!(app.book.row_height(0, 0), 2);
+    // By hand: taller, shorter, back to automatic; each one undo step.
+    app.cursor = addr("A2");
+    press(&mut app, "ctrl+space c t ctrl+space c t");
+    assert_eq!(app.book.row_height(0, 1), 3);
+    press(&mut app, "ctrl+space c s");
+    assert_eq!(app.book.row_height(0, 1), 2);
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.row_height(0, 1), 3);
+    // Rows inserted above move the heights.
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space + r");
+    assert_eq!(app.book.sheets[0].row_heights.get(&2), Some(&3));
+    press(&mut app, "ctrl+z");
+    // The file keeps wrap and the heights set by hand, not the automatic ones.
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(yaml.contains("  row_heights:\n    2: 3\n"), "{yaml}");
+    assert!(yaml.contains("    wrap: true\n"), "{yaml}");
+    let mut back = file::from_yaml(&yaml).unwrap();
+    back.refit(0);
+    assert_eq!(back.row_height(0, 0), 2);
+    assert_eq!(back.row_height(0, 1), 3);
+    // Back to automatic: the row fits its (unwrapped) text again.
+    app.cursor = addr("A2");
+    press(&mut app, "ctrl+space c a");
+    assert_eq!(app.book.row_height(0, 1), 1);
+    // Unwrapping makes row 1 one line again.
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space c w");
+    app.refresh_heights();
+    assert_eq!(app.book.row_height(0, 0), 1);
   }
 
   #[test]

@@ -54,6 +54,8 @@ key bindings and on the command line.
 | `<leader> h n` | add conditional rule | `new_conditional_rule` |
 | `<leader> h h` | conditional formats | `conditional_formats` |
 | `<leader> c l` / `c h` / `c f` | column wider / narrower / fit | `widen_column` / `narrow_column` / `fit_column` |
+| `<leader> c w` | wrap text on/off | `toggle_wrap` |
+| `<leader> c t` / `c s` / `c a` | row taller / shorter / automatic height | `row_taller` / `row_shorter` / `row_auto` |
 | `<leader> z r` / `z c` | hide rows / columns | `hide_rows` / `hide_columns` |
 | `<leader> z u` / `z a` | unhide in the selection / all | `unhide` / `unhide_all` |
 
@@ -63,6 +65,8 @@ key bindings and on the command line.
 |---|---|---|
 | `<leader> d a` / `d d` | sort ascending / descending | `sort_ascending` / `sort_descending` |
 | `<leader> d s` | Sort dialog | `sort_dialog` |
+| `<leader> j n` / `j e` | new pivot table / edit the one at the cursor | `new_pivot` / `edit_pivot` |
+| `<leader> j r` / `j d` | refresh all pivot tables / delete the one at the cursor | `refresh_pivots` / `delete_pivot` |
 | `<leader> a a` | AutoFilter on / off | `autofilter` |
 | `<leader> a f` | filter the cursor's column | `filter_column` |
 | `<leader> a x` | clear all filters | `clear_filters` |
@@ -141,10 +145,12 @@ previous, Go to…, Go to first cell, Edit note…, Delete note
 **Sheet**: New sheet, Rename sheet…, Delete sheet, Move left, Move right, Next sheet,
 Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column
 **Format**: Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
-rule…, Conditional formats…, Column wider, Column narrower, Fit column width, Border
-outline, Borders all, Border bottom, No borders, Hide rows, Hide columns, Unhide, Unhide all
+rule…, Conditional formats…, Column wider, Column narrower, Fit column width, Wrap text,
+Row taller, Row shorter, Auto row height, Border outline, Borders all, Border bottom, No
+borders, Hide rows, Hide columns, Unhide, Unhide all
 **Data**: Sort ascending, Sort descending, Sort…, AutoFilter on/off, Filter column…, Clear
-filters, Validation…, Pick from list…, New chart…, Select chart, Edit chart…, Delete chart,
+filters, Pivot table…, Edit pivot table…, Refresh pivot tables, Delete pivot table,
+Validation…, Pick from list…, New chart…, Select chart, Edit chart…, Delete chart,
 Copy chart, Paste chart, Duplicate chart, Export chart as PNG…, Define name…, Names…
 
 ## Dialogs

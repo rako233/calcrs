@@ -12,6 +12,7 @@ use crate::file::parse_range;
 use crate::filter::ColumnFilter;
 use crate::format::{Align, Color, Format, MAX_DECIMALS, NumberKind};
 use crate::pdf::{Orientation, Paper, PrintSettings};
+use crate::pivot::Agg;
 use crate::transfer::DataFormat;
 use crate::validation::{Validation, ValidationKind};
 
@@ -41,10 +42,11 @@ pub enum Field {
   Thousands,
   Code,
   Border,
+  Wrap,
 }
 
 impl Field {
-  pub const ALL: [Field; 13] = [
+  pub const ALL: [Field; 14] = [
     Field::ApplyTo,
     Field::Fg,
     Field::Bg,
@@ -58,6 +60,7 @@ impl Field {
     Field::Thousands,
     Field::Code,
     Field::Border,
+    Field::Wrap,
   ];
 
   /// Label; `&` marks the accelerator letter (unique, checked by a test).
@@ -76,6 +79,7 @@ impl Field {
       Field::Thousands => "T&housands",
       Field::Code => "Format &code",
       Field::Border => "Bo&rder",
+      Field::Wrap => "&Wrap text",
     }
   }
 }
@@ -268,6 +272,7 @@ impl FormatDialog {
       }
       Field::Code => {}
       Field::Border => f.border = cycle(&BORDER_CHOICES, f.border, step),
+      Field::Wrap => f.wrap = cycle(&TRI, f.wrap, step),
     }
     Outcome::None
   }
@@ -301,6 +306,7 @@ impl FormatDialog {
         self.code_text.pop();
       }
       Field::Border => f.border = None,
+      Field::Wrap => f.wrap = None,
     }
   }
 
@@ -838,6 +844,159 @@ impl ChartDialog {
       scale,
       ..c.clone()
     })
+  }
+}
+
+/// The pivot table dialog: source range, row/column fields, up to three value fields with
+/// their summary, and where the output goes.
+#[derive(Debug, Clone)]
+pub struct PivotDialog {
+  pub source: String,
+  /// Field names of the source (set by the app from its header row).
+  pub names: Vec<String>,
+  /// Source text the names were read for.
+  pub names_for: String,
+  pub rows: usize,
+  pub cols: Option<usize>,
+  pub values: [Option<(usize, Agg)>; 3],
+  /// Where the output goes (`F2`, `Sheet2!A1`); empty = a new sheet.
+  pub place: String,
+  pub field: usize,
+  /// Editing: the sheet (index) and pivot index.
+  pub editing: Option<(usize, usize)>,
+}
+
+impl PivotDialog {
+  pub const SOURCE: usize = 0;
+  pub const ROWS: usize = 1;
+  pub const COLS: usize = 2;
+  /// Value field i: `VALUE + 2 i`, its function `VALUE + 2 i + 1`.
+  pub const VALUE: usize = 3;
+  pub const PLACE: usize = 9;
+  pub const FIELDS: usize = 10;
+
+  pub fn new(source: String, place: String) -> Self {
+    Self {
+      source,
+      names: Vec::new(),
+      names_for: String::new(),
+      rows: 0,
+      cols: None,
+      values: [Some((0, Agg::Sum)), None, None],
+      place,
+      field: Self::ROWS,
+      editing: None,
+    }
+  }
+
+  /// Fields shown: more value fields only without a column field.
+  pub fn shows(&self, field: usize) -> bool {
+    !(self.cols.is_some() && (Self::VALUE + 2..Self::PLACE).contains(&field))
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    loop {
+      self.field = (self.field as isize + step).rem_euclid(Self::FIELDS as isize) as usize;
+      if self.shows(self.field) {
+        break;
+      }
+    }
+  }
+
+  pub fn change(&mut self, step: isize) {
+    let n = self.names.len();
+    if n == 0 {
+      return;
+    }
+    let names: Vec<usize> = (0..n).collect();
+    let optional: Vec<Option<usize>> = std::iter::once(None).chain((0..n).map(Some)).collect();
+    match self.field {
+      Self::ROWS => self.rows = cycle(&names, self.rows.min(n - 1), step),
+      Self::COLS => self.cols = cycle(&optional, self.cols, step),
+      Self::PLACE | Self::SOURCE => {}
+      f => {
+        let i = (f - Self::VALUE) / 2;
+        let cur = self.values[i];
+        if (f - Self::VALUE) % 2 == 0 {
+          // The field: the first one is required, later ones may be none.
+          let field = cur.map(|v| v.0);
+          let opts = if i == 0 {
+            names.iter().map(|k| Some(*k)).collect()
+          } else {
+            optional
+          };
+          let next = cycle(&opts, field, step);
+          self.values[i] = next.map(|k| (k, cur.map_or(Agg::Sum, |v| v.1)));
+        } else if let Some((k, agg)) = cur {
+          self.values[i] = Some((k, cycle(&Agg::ALL, agg, step)));
+        }
+      }
+    }
+  }
+
+  fn text(&mut self) -> Option<&mut String> {
+    match self.field {
+      Self::SOURCE => Some(&mut self.source),
+      Self::PLACE => Some(&mut self.place),
+      _ => None,
+    }
+  }
+
+  pub fn type_char(&mut self, c: char) {
+    match self.text() {
+      Some(t) => t.push(c),
+      None if c == ' ' => self.change(1),
+      None => {}
+    }
+  }
+
+  pub fn delete(&mut self) {
+    match self.field {
+      Self::COLS => self.cols = None,
+      f if f > Self::VALUE && f < Self::PLACE && (f - Self::VALUE) / 2 > 0 => {
+        if (f - Self::VALUE) % 2 == 0 {
+          self.values[(f - Self::VALUE) / 2] = None;
+        }
+      }
+      _ => {
+        if let Some(t) = self.text() {
+          t.pop();
+        }
+      }
+    }
+  }
+
+  /// New field names (the source changed): keep choices that still exist, guess the rest
+  /// (`numeric[i]`: column i holds numbers below the header).
+  pub fn set_names(&mut self, names: Vec<String>, numeric: Vec<bool>) {
+    let n = names.len();
+    let fresh = self.names.is_empty();
+    self.names = names;
+    self.names_for = self.source.clone();
+    if n == 0 {
+      return;
+    }
+    if fresh || self.rows >= n {
+      self.rows = numeric.iter().position(|b| !b).unwrap_or(0);
+    }
+    if self.cols.is_some_and(|c| c >= n) {
+      self.cols = None;
+    }
+    for (i, v) in self.values.iter_mut().enumerate() {
+      if v.is_some_and(|v| v.0 >= n) || (fresh && i == 0) {
+        *v = if i == 0 {
+          let k = numeric.iter().rposition(|b| *b).unwrap_or(n - 1);
+          let agg = if numeric.get(k) == Some(&true) {
+            Agg::Sum
+          } else {
+            Agg::Count
+          };
+          Some((k, agg))
+        } else {
+          None
+        };
+      }
+    }
   }
 }
 

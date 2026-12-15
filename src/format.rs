@@ -114,6 +114,8 @@ pub struct Format {
   /// An Excel number format code; it and `number` are resolved together (the level that
   /// sets either wins), and a code replaces `number`/`decimals`/`thousands` when shown.
   pub code: Option<Code>,
+  /// Long text breaks into several lines within the column (the row gets taller).
+  pub wrap: Option<bool>,
   /// Cell borders: the sides in `border::*` bits (`Some(0)` = none, overriding lower
   /// levels).
   pub border: Option<u8>,
@@ -250,6 +252,7 @@ impl Format {
         lower.code
       },
       border: self.border.or(lower.border),
+      wrap: self.wrap.or(lower.wrap),
     }
   }
 
@@ -276,6 +279,7 @@ impl Format {
       number: pick(self.number, initial.number, edited.number),
       code: pick(self.code, initial.code, edited.code),
       border: pick(self.border, initial.border, edited.border),
+      wrap: pick(self.wrap, initial.wrap, edited.wrap),
     }
   }
 
@@ -309,8 +313,58 @@ impl Format {
         Some(0) if inherited.border.unwrap_or(0) == 0 => None,
         b => o(b, inherited.border),
       },
+      wrap: b(self.wrap, inherited.wrap),
     }
   }
+}
+
+/// Break text into lines of at most `width` characters, at spaces where possible (longer
+/// words are cut). Always at least one line.
+pub fn wrap_lines(text: &str, width: usize) -> Vec<String> {
+  let width = width.max(1);
+  let mut lines = Vec::new();
+  let mut line = String::new();
+  let mut len = 0;
+  for word in text.split(' ') {
+    let mut word: Vec<char> = word.chars().collect();
+    // The word goes on the current line if it fits (with a space before it).
+    let extra = usize::from(len > 0);
+    if len > 0 && len + extra + word.len() > width {
+      lines.push(std::mem::take(&mut line));
+      len = 0;
+    }
+    if len > 0 {
+      line.push(' ');
+      len += 1;
+    }
+    // A word longer than a line is cut into pieces.
+    while len + word.len() > width {
+      let take = width - len;
+      line.extend(word.drain(..take));
+      lines.push(std::mem::take(&mut line));
+      len = 0;
+    }
+    len += word.len();
+    line.extend(word);
+  }
+  lines.push(line);
+  lines
+}
+
+#[cfg(test)]
+#[test]
+fn wrapping_lines() {
+  assert_eq!(
+    wrap_lines("one two three four", 9),
+    ["one two", "three", "four"]
+  );
+  assert_eq!(wrap_lines("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+  assert_eq!(
+    wrap_lines("a verylongword b", 6),
+    ["a", "verylo", "ngword", "b"]
+  );
+  assert_eq!(wrap_lines("", 5), [""]);
+  assert_eq!(wrap_lines("fits", 9), ["fits"]);
 }
 
 /// A format applied to a rectangle of cells.

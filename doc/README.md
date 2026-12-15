@@ -1,9 +1,10 @@
 # calcrs – user documentation
 
 `calcrs` is a spreadsheet for the Linux terminal: formulas, formatting, conditional
-formatting, charts, several sheets per workbook, AutoFilter, data validation, notes, undo/redo,
-themes and configurable keys. Files are plain YAML (`.sheet.yaml`), so they are readable and
-work well with git; Excel files can be opened and written, and sheets printed to PDF.
+formatting, charts, pivot tables, several sheets per workbook, AutoFilter, data validation,
+notes, undo/redo, themes and configurable keys. Files are plain YAML (`.sheet.yaml`), so
+they are readable and work well with git; Excel files can be opened and written, and
+sheets printed to PDF.
 
 ## Contents
 
@@ -18,8 +19,8 @@ work well with git; Excel files can be opened and written, and sheets printed to
 6. [Conditional formatting](conditional-formatting.md): rules, banding, top N, color
    scales, data bars, icon sets
 7. [Charts](charts.md): line, column, bar and scatter charts over the sheet (Kitty graphics)
-8. [Data and files](data-and-files.md): sorting, AutoFilter, data validation, saving and
-   opening, Excel files, printing to PDF, import/export, the file format
+8. [Data and files](data-and-files.md): sorting, AutoFilter, pivot tables, data validation,
+   saving and opening, Excel files, printing to PDF, import/export, the file format
 9. [Settings and themes](settings.md): the Settings dialog, `config.yaml`, themes, own key
    bindings
 10. [Key reference](keys.md): all default keys, menus and the command line

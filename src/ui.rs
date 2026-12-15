@@ -30,6 +30,7 @@ use crate::{
 const ROW_HDR_WIDTH: u16 = 5;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+  app.refresh_heights();
   let [menu, edit, table, tabs, status] = Layout::vertical([
     Constraint::Length(1),
     Constraint::Length(1),
@@ -73,6 +74,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Filter => draw_filter_dialog(f, app),
     Mode::Validation => draw_validation_dialog(f, app),
     Mode::Print => draw_print_dialog(f, app),
+    Mode::Pivot => draw_pivot_dialog(f, app),
     Mode::Pick { item } => draw_pick(f, app, item),
     _ => {}
   }
@@ -135,7 +137,7 @@ fn swatch_spans<'a>(from: u8, to: u8, choice: usize, focused: bool, st: &Styles)
 fn draw_format_dialog(f: &mut Frame, app: &App) {
   let Some(d) = &app.dialog else { return };
   let st = &app.styles;
-  let inner = popup(f, "Format", 66, 22, st.menu);
+  let inner = popup(f, "Format", 66, 23, st.menu);
   let focused = d.focused();
   let tri = |v: Option<bool>| match v {
     None => 0,
@@ -215,12 +217,18 @@ fn draw_format_dialog(f: &mut Frame, app: &App) {
         }
         lines.push(Line::from(row));
       }
-      Field::Bold | Field::Italic | Field::Underline | Field::Strike | Field::Thousands => {
+      Field::Bold
+      | Field::Italic
+      | Field::Underline
+      | Field::Strike
+      | Field::Thousands
+      | Field::Wrap => {
         let v = match field {
           Field::Bold => d.format.bold,
           Field::Italic => d.format.italic,
           Field::Underline => d.format.underline,
           Field::Strike => d.format.strikethrough,
+          Field::Wrap => d.format.wrap,
           _ => d.format.thousands,
         };
         spans.extend(choice_spans(&tri_opts, tri(v), is_focused, st));
@@ -517,7 +525,11 @@ fn draw_borders(f: &mut Frame, app: &App, layout: &TableLayout) {
     }
   };
   let mut bars = Vec::new();
-  for &(row, y) in &layout.rows {
+  let rows = &layout.rows;
+  for (i, &(row, y)) in rows.iter().enumerate() {
+    // Taller rows: the bottom border on the last line, the top one above the first.
+    let first = i == 0 || rows[i - 1].0 != row;
+    let last = i + 1 == rows.len() || rows[i + 1].0 != row;
     for &(col, x, w) in &layout.cols {
       let m = book
         .display_format(sheet, CellAddr::new(col, row))
@@ -526,10 +538,10 @@ fn draw_borders(f: &mut Frame, app: &App, layout: &TableLayout) {
       if m == 0 || w == 0 {
         continue;
       }
-      if m & BOTTOM != 0 {
+      if m & BOTTOM != 0 && last {
         underline(x, w, y);
       }
-      if m & TOP != 0 && y > 0 {
+      if m & TOP != 0 && first && y > 0 {
         underline(x, w, y - 1);
       }
       if m & RIGHT != 0 {
@@ -554,7 +566,7 @@ fn draw_note_marks(f: &mut Frame, app: &App, layout: &TableLayout) {
     return;
   }
   let buf = f.buffer_mut();
-  for &(row, y) in &layout.rows {
+  for &(row, y) in first_lines(layout) {
     for &(col, x, w) in &layout.cols {
       if w >= 2
         && notes.contains_key(&CellAddr::new(col, row))
@@ -564,6 +576,16 @@ fn draw_note_marks(f: &mut Frame, app: &App, layout: &TableLayout) {
       }
     }
   }
+}
+
+/// The first screen line of each shown row (taller rows have several entries).
+fn first_lines(layout: &TableLayout) -> impl Iterator<Item = &(u32, u16)> {
+  layout
+    .rows
+    .iter()
+    .enumerate()
+    .filter(|(i, (row, _))| *i == 0 || layout.rows[i - 1].0 != *row)
+    .map(|(_, e)| e)
 }
 
 fn draw_filter_marks(f: &mut Frame, app: &App, layout: &TableLayout) {
@@ -689,6 +711,88 @@ fn draw_validation_dialog(f: &mut Frame, app: &App) {
     st.menu_disabled,
   )));
   let inner = popup(f, "Data validation", 72, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_pivot_dialog(f: &mut Frame, app: &App) {
+  use crate::dialog::PivotDialog as P;
+  let Some(d) = &app.pivot_dialog else { return };
+  let st = &app.styles;
+  let style = |field: usize| {
+    if d.field == field {
+      st.menu_selected
+    } else {
+      st.menu
+    }
+  };
+  let label = |text: &str, field: usize| Span::styled(format!(" {text:<14}"), style(field));
+  let input = |text: &str, field: usize, empty: &str| {
+    if text.is_empty() && d.field != field {
+      return Span::styled(format!(" {empty}"), st.menu_disabled);
+    }
+    let cursor = if d.field == field { "█" } else { "" };
+    Span::styled(format!(" {text}{cursor}"), style(field))
+  };
+  let name = |k: usize| d.names.get(k).cloned().unwrap_or_else(|| "?".into());
+  let pick = |text: String, field: usize| -> Vec<Span<'static>> {
+    choice_spans(&[format!("‹ {text} ›")], 0, d.field == field, st)
+  };
+  let mut lines = vec![Line::from(vec![
+    label("Source", P::SOURCE),
+    input(&d.source, P::SOURCE, ""),
+  ])];
+  if d.names.is_empty() {
+    lines.push(Line::from(Span::styled(
+      "                The source needs a header row and data below it",
+      st.menu_disabled,
+    )));
+  } else {
+    let mut row = vec![label("Rows", P::ROWS)];
+    row.extend(pick(name(d.rows), P::ROWS));
+    lines.push(Line::from(row));
+    let mut row = vec![label("Columns", P::COLS)];
+    row.extend(pick(d.cols.map_or("none".into(), name), P::COLS));
+    lines.push(Line::from(row));
+    for i in 0..3 {
+      let (vf, ff) = (P::VALUE + 2 * i, P::VALUE + 2 * i + 1);
+      if !d.shows(vf) {
+        continue;
+      }
+      let mut row = vec![label(&format!("Values {}", i + 1), vf)];
+      match d.values[i] {
+        Some((k, agg)) => {
+          row.extend(pick(name(k), vf));
+          row.push(Span::styled(" ", st.menu));
+          row.extend(pick(agg.name().to_string(), ff));
+        }
+        None => row.extend(pick("none".into(), vf)),
+      }
+      lines.push(Line::from(row));
+    }
+  }
+  lines.push(Line::from(vec![
+    label("Place at", P::PLACE),
+    input(&d.place, P::PLACE, "a new sheet (or F2, Sheet2!A1)"),
+  ]));
+  lines.push(Line::from(""));
+  lines.push(Line::from(Span::styled(
+    " Numbers are live SUMIFS/COUNTIFS formulas; Refresh adds new categories.",
+    st.menu_disabled,
+  )));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  lines.push(Line::from(Span::styled(
+    format!(
+      " {} OK  {} cancel  {}/{} change  {}/{} field",
+      key(Action::DialogOk),
+      key(Action::DialogCancel),
+      key(Action::DialogLeft),
+      key(Action::DialogRight),
+      key(Action::DialogPrev),
+      key(Action::DialogNext),
+    ),
+    st.menu_disabled,
+  )));
+  let inner = popup(f, "Pivot table", 76, lines.len() as u16 + 2, st.menu);
   f.render_widget(Paragraph::new(lines).style(st.menu), inner);
 }
 
@@ -2052,12 +2156,18 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
     used += w;
   }
   let avail_s = avail - used;
-  let frozen: Vec<u32> = (0..freeze.row)
-    .filter(|r| !app.book.row_hidden(sheet, *r))
-    .take(visible_rows as usize)
-    .collect();
-  let scroll_rows = visible_rows - frozen.len() as u32;
-  app.page_rows = scroll_rows.max(1);
+  // Rows are as tall as `row_height` lines; frozen rows first, as many as fit.
+  let height = |app: &App, row: u32| u32::from(app.book.row_height(sheet, row));
+  let mut frozen: Vec<u32> = Vec::new();
+  let mut frozen_lines = 0;
+  for r in (0..freeze.row).filter(|r| !app.book.row_hidden(sheet, *r)) {
+    if frozen_lines + height(app, r) > visible_rows {
+      break;
+    }
+    frozen_lines += height(app, r);
+    frozen.push(r);
+  }
+  let scroll_rows = visible_rows - frozen_lines;
 
   // Keep the cursor visible in the scrolling part: scroll to it, or right until it fits.
   let c = app.cursor;
@@ -2081,18 +2191,19 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
     if c.row < app.scroll.row {
       app.scroll.row = c.row;
     } else if scroll_rows > 0 {
-      // Scroll down until the cursor row is among the first `scroll_rows` visible rows.
-      let visible_between = |app: &App, from: u32| {
+      // Scroll down until the cursor row fits in the `scroll_rows` lines.
+      let lines_between = |app: &App, from: u32| {
         (from..=c.row)
           .filter(|r| !app.book.row_hidden(sheet, *r))
-          .count() as u32
+          .map(|r| height(app, r))
+          .sum::<u32>()
       };
-      if visible_between(app, app.scroll.row) > scroll_rows {
+      if lines_between(app, app.scroll.row) > scroll_rows {
         // Jump close first (rows hidden or not), then step.
         if c.row + 1 > scroll_rows && c.row + 1 - scroll_rows > app.scroll.row {
           app.scroll.row = c.row + 1 - scroll_rows;
         }
-        while app.scroll.row < c.row && visible_between(app, app.scroll.row) > scroll_rows {
+        while app.scroll.row < c.row && lines_between(app, app.scroll.row) > scroll_rows {
           app.scroll.row += 1;
         }
       }
@@ -2149,13 +2260,26 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
     layout.cols.push((col, x, w));
     x += w;
   }
-  let scrolling: Vec<u32> = (app.scroll.row..)
-    .filter(|r| !app.book.row_hidden(sheet, *r))
-    .take(scroll_rows as usize)
+  // Scrolling rows while lines are left (the last one may be cut off).
+  let mut scrolling: Vec<u32> = Vec::new();
+  let mut left = scroll_rows;
+  for r in (app.scroll.row..).filter(|r| !app.book.row_hidden(sheet, *r)) {
+    if left == 0 {
+      break;
+    }
+    scrolling.push(r);
+    left = left.saturating_sub(height(app, r));
+  }
+  app.page_rows = (scrolling.len() as u32).max(1);
+  let rows: Vec<(u32, u32)> = frozen
+    .into_iter()
+    .map(|r| (r, height(app, r)))
+    .chain(scrolling.into_iter().map(|r| (r, height(app, r))))
     .collect();
-  let rows = frozen.into_iter().chain(scrolling);
-  for (i, row) in rows.enumerate() {
-    layout.rows.push((row, area.y + 1 + i as u16));
+  let mut y = area.y + 1;
+  for (row, h) in rows {
+    let h = h.min(u32::from(area.y + area.height - y)) as usize;
+    let mut row_lines: Vec<Vec<(char, Style)>> = vec![Vec::new(); h];
     let mut spans: Vec<Span> = vec![Span::styled(
       format!("{:>4} ", row + 1),
       hdr((sel_lo.row..=sel_hi.row).contains(&row)),
@@ -2180,22 +2304,44 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
       }
       let skip: usize = hidden_left.iter().map(|c: &RowCell| c.w).sum();
       let shown: usize = cells.iter().map(|c| c.w).sum();
+      // Lines below the first: wrapped text goes on, other cells are blank.
+      for (k, line) in row_lines.iter_mut().enumerate().skip(1) {
+        for c in &cells {
+          line.extend(c.line(k));
+        }
+      }
       hidden_left.reverse();
       hidden_left.append(&mut cells);
       hidden_left.append(&mut hidden_right);
       chars.extend(layout_row(&hidden_left).into_iter().skip(skip).take(shown));
     }
-    // Group characters of equal style into spans.
-    let mut row_spans: Vec<Span> = Vec::new();
-    for (c, style) in chars {
-      match row_spans.last_mut() {
-        Some(last) if last.style == style => last.content.to_mut().push(c),
-        _ => row_spans.push(Span::styled(c.to_string(), style)),
-      }
+    if let Some(first) = row_lines.first_mut() {
+      *first = chars;
     }
-    spans.extend(row_spans);
-    spans.push(Span::styled(rest.clone(), st.cell));
-    lines.push(Line::from(spans));
+    for (k, line) in row_lines.into_iter().enumerate() {
+      layout.rows.push((row, y));
+      y += 1;
+      // Group characters of equal style into spans.
+      let mut row_spans: Vec<Span> = Vec::new();
+      for (c, style) in line {
+        match row_spans.last_mut() {
+          Some(last) if last.style == style => last.content.to_mut().push(c),
+          _ => row_spans.push(Span::styled(c.to_string(), style)),
+        }
+      }
+      let head = if k == 0 {
+        std::mem::take(&mut spans)
+      } else {
+        vec![Span::styled(
+          " ".repeat(ROW_HDR_WIDTH as usize),
+          hdr((sel_lo.row..=sel_hi.row).contains(&row)),
+        )]
+      };
+      let mut all = head;
+      all.extend(row_spans);
+      all.push(Span::styled(rest.clone(), st.cell));
+      lines.push(Line::from(all));
+    }
   }
 
   f.render_widget(Paragraph::new(lines).style(st.cell), area);
@@ -2235,11 +2381,19 @@ fn draw_charts(f: &mut Frame, app: &mut App, layout: &TableLayout) {
     let image = app.chart_images.get(i).copied().flatten();
     let is_selected = selected == Some(i);
     let x0 = app.book.col_x(sheet, c.anchor.col) as i64;
+    let y0 = app.book.row_y(sheet, c.anchor.row) as i64;
     let (w, h) = (c.width as i64, c.height as i64);
     // The frame of the selected chart lies one cell outside it.
     let ring = i64::from(is_selected);
-    for &(row, y) in &layout.rows {
-      let r = row as i64 - c.anchor.row as i64;
+    let mut line_in_row = 0;
+    for (li, &(row, y)) in layout.rows.iter().enumerate() {
+      line_in_row = if li > 0 && layout.rows[li - 1].0 == row {
+        line_in_row + 1
+      } else {
+        0
+      };
+      // Charts are sized in screen lines: the line's place counted from the anchor's top.
+      let r = app.book.row_y(sheet, row) as i64 + line_in_row - y0;
       if r < -ring || r >= h + ring {
         continue;
       }
@@ -2427,13 +2581,39 @@ fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
   } else {
     base
   };
-  // Text wider than its column may spill into empty neighbours.
+  // Text wider than its column may spill into empty neighbours; wrapped text breaks into
+  // lines instead (the row is as tall as needed).
+  let wrapped = fmt.wrap == Some(true) && matches!(value, Value::Text(_));
   let spill = match value {
-    Value::Text(t) if t.chars().count() >= w as usize => {
+    Value::Text(t) if !wrapped && t.chars().count() >= w as usize => {
       Some((t.clone(), fmt.align.unwrap_or(Align::General)))
     }
     _ => None,
   };
+  let mut more = Vec::new();
+  if wrapped {
+    let inner = (w as usize).saturating_sub(1);
+    let text = display_value(value, &fmt, &app.numbers);
+    let mut parts = crate::format::wrap_lines(&text, inner).into_iter();
+    let first = parts.next().unwrap_or_default();
+    more = parts
+      .map(|p| align_line(&p, inner, fmt.align.unwrap_or(Align::General)))
+      .collect();
+    let chars: Vec<(char, Style)> = align_line(&first, inner, fmt.align.unwrap_or(Align::General))
+      .chars()
+      .map(|c| (c, style))
+      .collect();
+    return RowCell {
+      w: w as usize,
+      chars,
+      style,
+      base,
+      highlighted: style != base,
+      empty: false,
+      spill: None,
+      more,
+    };
+  }
   // Icon sets put the icon before the value; data bars fill the cell's background.
   let wu = w as usize;
   let decor = app.book.decor(sheet, addr);
@@ -2467,6 +2647,7 @@ fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
     highlighted: style != base,
     empty: app.book.raw(sheet, addr).is_empty(),
     spill,
+    more,
   }
 }
 
@@ -2484,6 +2665,18 @@ struct RowCell {
   empty: bool,
   /// Full text and alignment, if it is text wider than the cell.
   spill: Option<(String, Align)>,
+  /// Wrapped text: the cell's lines after the first (already aligned to `w`).
+  more: Vec<String>,
+}
+
+impl RowCell {
+  /// The cell's characters on line `k` (> 0) of a taller row.
+  fn line(&self, k: usize) -> Vec<(char, Style)> {
+    match self.more.get(k - 1) {
+      Some(text) => text.chars().map(|c| (c, self.style)).collect(),
+      None => vec![(' ', self.style); self.w],
+    }
+  }
 }
 
 /// Characters and styles of a row. Text that is too wide spills like Excel into empty
@@ -2760,6 +2953,15 @@ fn apply_format(base: Style, f: &Format, st: &Styles) -> Style {
 /// Render a value into exactly `w` chars with a 1-char gap on the right: number format
 /// (decimals, grouping, separators), then alignment. Text that does not fit is truncated,
 /// numbers show `###`.
+/// A line of wrapped text in `inner` characters plus the gap (general = left).
+fn align_line(s: &str, inner: usize, align: Align) -> String {
+  match align {
+    Align::Right => format!("{s:>inner$} "),
+    Align::Center => format!("{s:^inner$} "),
+    _ => format!("{s:<inner$} "),
+  }
+}
+
 fn cell_text(v: &Value, f: &Format, numbers: &NumberSettings, w: usize) -> String {
   let inner = w.saturating_sub(1);
   let s = display_value(v, f, numbers);
@@ -2805,6 +3007,7 @@ mod tests {
       highlighted: false,
       empty,
       spill: spill.map(|a| (text.to_string(), a)),
+      more: Vec::new(),
     }
   }
 
@@ -2820,6 +3023,36 @@ mod tests {
     (0..h)
       .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
       .collect()
+  }
+
+  #[test]
+  fn wrapped_text_makes_rows_taller() {
+    use crate::format::Format;
+    let mut app = App::new(crate::config::Settings::default());
+    app
+      .book
+      .set_cell(0, CellAddr::new(0, 0), "one two three four");
+    app.book.set_cell(0, CellAddr::new(1, 0), "x");
+    app.book.set_cell(0, CellAddr::new(0, 1), "next");
+    app.book.set_format(
+      0,
+      CellAddr::new(0, 0),
+      Format {
+        wrap: Some(true),
+        ..Format::default()
+      },
+    );
+    app.book.sheets[0].row_heights.insert(2, 2);
+    let lines = screen(&mut app, 40, 12);
+    // Row 1 takes three lines (9 characters each), B1 stays on the first one.
+    assert!(lines[3].starts_with("   1 one two   x"), "{lines:#?}");
+    assert!(lines[4].starts_with("     three  "), "{lines:#?}");
+    assert!(lines[5].starts_with("     four  "), "{lines:#?}");
+    assert!(lines[6].starts_with("   2 next"), "{lines:#?}");
+    // Row 3 is two lines tall by hand.
+    assert!(lines[7].starts_with("   3 "), "{lines:#?}");
+    assert!(lines[8].trim().is_empty(), "{lines:#?}");
+    assert!(lines[9].starts_with("   4 "), "{lines:#?}");
   }
 
   #[test]

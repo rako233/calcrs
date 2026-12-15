@@ -31,6 +31,7 @@ selected cells become not bold, and the other way round.
 | Thousands | inherit, on, off (digit grouping) |
 | Format code | an Excel number format code (see below); typed characters go into it |
 | Border | inherit, none, all, bottom, top, left, right, top+bottom, left+right |
+| Wrap text | inherit, on, off |
 
 Keys: `Tab`/`Down` and `Shift+Tab`/`Up` move between fields, `Left`/`Right`/`Space` change
 the value, the underlined letter jumps to a field, `Delete` sets a field back to *inherit*,
@@ -117,6 +118,22 @@ number format code. It replaces Number, Decimals and Thousands.
   `[h]` is shown like `h` (no elapsed hours).
 - A code that is not valid (an open quote, an unknown `[...]`, more than four sections) is
   refused with a message.
+
+## Wrapped text and row heights
+
+| Key | Action |
+|---|---|
+| `<leader> c w` (Format › Wrap text) | wrap text on/off for the selected cells |
+| `<leader> c t` / `c s` (Row taller / Row shorter) | the selected rows one line taller / shorter |
+| `<leader> c a` (Auto row height) | the selected rows back to their automatic height |
+
+- Wrapped text breaks into lines at spaces within its column (longer words are cut) and
+  does not spill into neighbours. Only text wraps; numbers still show `###`.
+- A row is as tall as its wrapped text needs (up to 20 lines). This follows every change:
+  typing, column widths, formats. Other cells of a tall row show on its first line.
+- A height set by hand (taller/shorter) stays until *Auto row height*; it is saved with
+  the workbook, the automatic ones are not (they are recomputed).
+- Wrapped text and row heights are printed and written to `.xlsx` (a line is 15 pt there).
 
 ## Borders
 

@@ -227,12 +227,14 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "plotters",
  "png",
+ "quick-xml",
  "ratatui",
  "ratatui-image",
  "rust_xlsxwriter",
  "serde",
  "serde_json",
  "serde_norway",
+ "zip",
 ]
 
 [[package]]

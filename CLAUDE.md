@@ -48,6 +48,8 @@ From top to bottom:
   pixels, tmux; default features off plus `crossterm`). Added 2026-12-15. `calamine`
   (reading `.xlsx`/`.xlsm`/`.xls`/`.ods`), `rust_xlsxwriter` (writing `.xlsx`),
   `miniz_oxide` (0.8, already in the tree: Flate streams of PDFs). Added 2026-12-15.
+  `zip` (9, deflate only) and `quick-xml` (0.42), both already in the tree through
+  calamine, to read the layout of `.xlsx` sheets. Added 2026-12-15.
 - Formatting: `rustfmt.toml` with 2-space indent and max width 100 (matches the modeline).
 - Modules:
   - `address`: `CellAddr` (0-based col/row internally, `A1` text form)
@@ -77,6 +79,7 @@ From top to bottom:
   - `xlsx`: Excel files (read with calamine, write with rust_xlsxwriter)
   - `pdf`: printing a sheet range to PDF (own writer, base-14 Helvetica), page setup
   - `numfmt`: Excel number format codes (interned `Code`, rendering, `TEXT`)
+  - `pivot`: pivot tables (definition, output cells and formulas)
 - `assets/themes/`: bundled themes `dark.yaml`, `light.yaml` (dark blue text on white, white on gray headers) and
   `tokyo-night.yaml` (Tokyo Night, night variant; decided 2026-12-09), embedded in the binary
   (`config::BUNDLED_THEMES`). At every start the ones missing in the config dir's `themes/`
@@ -383,9 +386,13 @@ Decided 2026-12-15 (`xlsx.rs`).
   (`=` plus the source, `_xlfn.`/`_xlws.` removed), cell styles (`worksheet_style`: bold,
   italic, underline, strike, non-black font color, fill color, horizontal alignment, number
   format code -> kind/decimals/thousands, quoted text and `[...]` ignored) and defined names
-  (`Sheet!$A$1:$B$2` forms; `_xlnm.*` skipped). Not read (calamine does not provide them):
-  column widths, frozen panes, hidden rows, comments, charts, conditional formats, filters,
-  validation.
+  (`Sheet!$A$1:$B$2` forms; `_xlnm.*` skipped). From `.xlsx`/`.xlsm` also the layout,
+  read from the sheet XML with `zip` + `quick-xml` (`read_layouts`: workbook.xml and its
+  rels give each sheet's part; `<col>` widths (`px = trunc(w·7 + 0.5)`, calcrs width
+  `(px − 5)/7 + 1`, Excel's 64 px default and `defaultColWidth` skipped) and hidden
+  columns, `<row hidden ht customHeight>`, the frozen `<pane xSplit ySplit>`, and comments
+  from the sheet's comments part as notes (author prefix dropped, whitespace joined)). Not
+  read: charts, conditional formats, filters, validation; no layout from `.xls`/`.ods`.
 - **Writing** (rust_xlsxwriter): saving to a path ending in `.xlsx` writes Excel instead of
   YAML (`App::save`). Cells with content, cell formats, and the empty cells of range
   formats up to 100 000 cells; each with its `effective_format` (levels and inference
@@ -508,8 +515,9 @@ sheets:
 
 - `freeze`: first scrolling cell of frozen panes (see "Frozen panes"), e.g. `freeze: B2`.
 - `names` (top level), and per sheet `hidden_rows`, `hidden_columns`, `filter`,
-  `validation`, and `note` per cell: see "Named ranges", "Hidden rows and columns",
-  "AutoFilter", "Data validation", "Notes".
+  `validation`, `print`, `row_heights`, `pivots`, and `note` per cell: see "Named ranges",
+  "Hidden rows and columns", "AutoFilter", "Data validation", "Print to PDF", "Wrapped text
+  and row heights", "Pivot tables", "Notes".
 - `charts`: charts of the sheet (see "Charts").
 - `column_widths`: column letters -> width in screen columns (including the 1 character gap),
   `2..=200`; only columns that differ from the default (10) are written, in column order.
@@ -665,11 +673,11 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   with that underlined accelerator, `Esc`/`F10` close. See "Menu".
 - **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE` / `SETTINGS` /
   `CHART SETUP` / `EXPORT` / `IMPORT` / `NAMES` / `NAME` / `REPLACE` / `FILTER` /
-  `VALIDATION` / `PICK` / `PRINT`): the Format dialog, the range manager (see "Formatting"), the Sort
+  `VALIDATION` / `PICK` / `PRINT` / `PIVOT`): the Format dialog, the range manager (see "Formatting"), the Sort
   dialog (see "Sorting"), the conditional formats manager and rule dialog (see "Conditional
   formatting"), the Settings dialog, the Chart dialog (see "Charts"), import/export, the
   name manager and name dialog, Find & Replace, the AutoFilter column dialog, the
-  validation dialog, the list picker and the Print dialog.
+  validation dialog, the list picker, the Print dialog and the pivot table dialog.
 - **Chart** (status `CHART`, keymap `chart`): a selected chart is moved and resized (see
   "Charts").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
@@ -730,7 +738,8 @@ layer. Current actions:
   `define_name`, `names`, `hide_rows`, `hide_columns`, `unhide`, `unhide_all`,
   `autofilter`, `filter_column`, `clear_filters`, `validation`, `pick_from_list`,
   `edit_note`, `delete_note`, `border_outline`, `border_all`, `border_bottom`, `border_top`,
-  `border_left`, `border_right`, `border_none`,
+  `border_left`, `border_right`, `border_none`, `toggle_wrap`, `row_taller`, `row_shorter`,
+  `row_auto`, `new_pivot`, `edit_pivot`, `refresh_pivots`, `delete_pivot`,
   `new_conditional_rule`, `new_chart`, `select_chart`, `edit_chart`, `delete_chart`,
   `copy_chart`, `paste_chart`, `duplicate_chart`, `export_chart`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
@@ -762,7 +771,8 @@ to PDF, `/` find and replace, `z r` / `z c` / `z u` / `z a` hide rows / hide col
 unhide / unhide all, `a a` / `a f` / `a x` AutoFilter / filter column / clear filters,
 `d v` / `d l` validation / pick from list, `y n` / `y y` define name / names, `k e` / `k d`
 edit / delete note, `t o` / `t a` / `t b` / `t t` / `t l` / `t r` / `t n` border outline /
-all / bottom / top / left / right / none, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+all / bottom / top / left / right / none, `c w` / `c t` / `c s` / `c a` wrap / row taller /
+shorter / automatic, `j n` / `j e` / `j r` / `j d` new / edit / refresh / delete pivot table, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `p n` / `p s` / `p e` / `p d` new / select / edit /
 delete chart, `p c` / `p v` / `p u` / `p p` copy / paste / duplicate / export chart, `:`
@@ -964,6 +974,7 @@ decimals.
 | `number` | `general`, `percent` (value x 100 with `%`, uses `decimals`), `currency` (configured symbol; `decimals` default 2, `thousands` default on; `-$1,234.50`), `scientific` (`1.23E+04`, `decimals` default 2), `date` (`2026-12-09` or the configured `date_format`), `time` (`14:30:00`), `datetime` (date + `14:30`); a date outside years 1..9999 shows `#####` |
 | `code` | an Excel number format code (see "Number format codes"); resolved together with `number` |
 | `border` | sides `top`, `bottom`, `left`, `right` (bit mask; `none` overrides inherited borders) |
+| `wrap` | `true` / `false`: text breaks into lines within the column (see "Wrapped text and row heights") |
 
 - The 16 ANSI colors are drawn with the terminal's own palette, so they follow the terminal's
   color scheme and work everywhere.
@@ -1084,6 +1095,83 @@ Inserting/deleting rows and columns moves range rectangles like formula referenc
    always work on cell level.
 4. **Paste in three variants:** content and format (normal paste), content only, format only.
    See "Copy and paste".
+
+### Wrapped text and row heights
+
+Decided 2026-12-15. `Format.wrap` (a boolean attribute on all levels): text values break
+into lines of the column's width minus the gap (`format::wrap_lines`: at spaces, longer
+words cut) and do not spill; numbers, booleans and errors never wrap.
+
+- Rows have a height in screen lines (1..=`MAX_ROW_HEIGHT` = 20): `Sheet.row_heights`
+  (set by hand, saved, `Op::SetRowHeight`, shifted with rows) wins over
+  `Sheet.auto_heights` (derived, not saved: the lines the row's wrapped cells need,
+  `Workbook::wrap_heights`/`refit`, skipped when no level wraps, `has_wrap`), else 1
+  (`Workbook::row_height`). The app refits the active sheet whenever the history version
+  or the sheet changed (`App::refresh_heights`, called before each frame; loading resets
+  it), so heights follow typing, formats and column widths without undo entries; PDF
+  printing refits first, `.xlsx` saving computes them.
+- Commands: `<leader> c w` wrap on/off (cell level toggle, `toggle_wrap`), `c t` / `c s`
+  the selected rows one line taller / shorter (`row_taller`, `row_shorter`, stored as set
+  by hand), `c a` back to automatic (`row_auto`); Format menu: Wrap text, Row taller, Row
+  shorter, Auto row height; Format dialog field "Wrap text".
+- Table: rows take their lines (frozen rows as many as fit; scrolling, page size and
+  keeping the cursor visible count lines); wrapped cells show their further lines below,
+  other cells are blank there (text and spill only on the first line). `TableLayout.rows`
+  has one entry per screen line (mouse hit test unchanged); borders underline only a row's
+  last line (top: above its first), note markers go on the first line. Charts are placed
+  by `Workbook::row_y` (the screen line of a row, like `col_x`), so they stay put next to
+  tall rows (hidden rows still count, as before).
+- PDF: rows are `row_height × 12 pt`, wrapped text is drawn line by line, page chunks
+  fill by height. `.xlsx`: `set_text_wrap`, row heights at 15 pt per line (written for
+  automatic heights too); reading takes `wrap_text` and custom row heights (rounded to
+  lines; heights equal to the automatic fit stay automatic).
+- File: style key `wrap: true`; per sheet `row_heights: { 4: 3 }` (row number from 1 ->
+  lines, 1..=20).
+
+### Pivot tables
+
+Decided 2026-12-15 (`pivot.rs`), like Excel's but with formulas as output.
+
+- `Sheet.pivots: Vec<Pivot>` on the output sheet: source (`src_sheet` name, "" =
+  deleted; range with the field names in its first row), row field, optional column
+  field, value fields `(column offset, Agg)` (sum, count, average, min, max; with a
+  column field only the first), `anchor` and `out_hi` (the area written last).
+- `Pivot::build` writes cells: labels as values (the categories: distinct values, text
+  without case, sorted numbers < text < booleans, empty as `(blank)` last; text that would
+  read as something else gets `'`), numbers as formulas with literal criteria
+  (`SUMIFS`/`AVERAGEIFS`/`MINIFS`/`MAXIFS`, count `COUNTIFS(..., value_range, "<>")`;
+  text criteria `"=text"` with `~*?` escaped, numbers as numbers, empty `""`), totals
+  with fewer criteria and the grand total as `SUM`/`COUNTA`/`AVERAGE`/`MIN`/`MAX`. Ranges
+  are absolute with the sheet name. Layout without column field: field name and `Sum of
+  X` headers, a row per category, `Total` row; with one: `Sum of X` and the column
+  categories plus `Total` as header, a `Total` column and row. Header row bold with a
+  bottom border, total row bold with a top border, row labels bold; values take the
+  source's number format by inference (`SUMIFS` passes its first argument's kind).
+- Dialog (mode `PIVOT`, `PivotDialog`): Source (text; preset with the selection or current
+  region), Rows, Columns (none or a field), Values 1-3 each with a function (2 and 3 only
+  without column field), Place at (text, empty = a new sheet `Pivot`, unique). Field names
+  come from the source's header row and are refreshed when the source text changes; new
+  dialogs guess rows = first non-number column, value = last number column (sum; count
+  without numbers).
+- OK (`App::apply_pivot`): build (errors: no header/data, no value field, deleted
+  source), refuse when the output would overwrite cells that are not the pivot's old
+  output, clear the old output (contents and cell formats), write the new one, store the
+  definition; one undo step (`Op::SetPivots` plus cells/formats, `AddSheet` for a new
+  sheet); the output is selected. Edit (`<leader> j e`, the pivot covering the cursor)
+  may move it (place on another sheet clears the old area). Refresh (`<leader> j r`)
+  rebuilds all pivots (one step, errors listed); delete (`<leader> j d`) clears the
+  output and removes the definition. Actions `new_pivot`, `edit_pivot`,
+  `refresh_pivots`, `delete_pivot`; Data menu: Pivot table…, Edit pivot table…, Refresh
+  pivot tables, Delete pivot table.
+- The source follows renames (`rewrite_pivots`), becomes deleted with its sheet, and moves
+  with inserted/deleted rows/columns (`Pivot::shift_source`: field offsets follow their
+  columns; a deleted row field removes the definition, deleted value/column fields are
+  dropped); pivots on the shifted sheet itself move with it (`SheetData::shifted`, anchor
+  and output like cells). A source that grew needs editing; cut/paste does not move
+  definitions.
+- File: per sheet `pivots: [{ source: Data!A1:C100, rows: A, columns: B, values:
+  [{ field: C, function: sum }], anchor: A1, output: A1:D6 }]` (fields as column letters of
+  the source sheet; `#REF!A1:C100` for a deleted source). `.xlsx` gets the cells only.
 
 ### Number format codes
 
@@ -1532,13 +1620,14 @@ Concept (2026-12-09), implemented.
   Move right, Next sheet, Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze
   first column), **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
   Add conditional rule…, Conditional formats…, Column wider, Column narrower, Fit column
-  width, Border outline, Borders all, Border bottom, No borders, Hide rows, Hide columns,
-  Unhide, Unhide all), **Data** (Sort ascending, Sort
-  descending, Sort…, AutoFilter on/off, Filter column…, Clear filters, Validation…, Pick
+  width, Wrap text, Row taller, Row shorter, Auto row height, Border outline, Borders all,
+  Border bottom, No borders, Hide rows, Hide columns, Unhide, Unhide all), **Data** (Sort ascending, Sort
+  descending, Sort…, AutoFilter on/off, Filter column…, Clear filters, Pivot table…, Edit
+  pivot table…, Refresh pivot tables, Delete pivot table, Validation…, Pick
   from list…, New chart…, Select chart, Edit chart…, Delete chart, Copy chart, Paste chart,
   Duplicate chart, Export chart as PNG…, Define name…, Names…). Items whose letters are all
   taken have no accelerator (Replace…, Edit note…, Delete note, Filter column…, Names…,
-  the border items).
+  the border, wrap, row height and pivot items).
   Items without an action are shown disabled (none at the moment).
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
   confirmation like `Open`/`Quit` when there are unsaved changes.

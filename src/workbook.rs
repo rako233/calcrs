@@ -8,11 +8,14 @@ use crate::address::{CellAddr, col_to_letters};
 use crate::chart::Chart;
 use crate::conditional::{self, CondFormat, ICON_COLORS, ICON_SETS, RuleKind};
 use crate::filter::{AutoFilter, value_key};
-use crate::format::{Color, Format, NumberKind, RangeFormat};
+use crate::format::{
+  Color, Format, NumberKind, NumberSettings, RangeFormat, display_value, wrap_lines,
+};
 use crate::formula::{
   self, Axis, Ctx, Expr, Lookup, ParseError, Shift, VOLATILE, adjust_references,
 };
 use crate::pdf::PrintSettings;
+use crate::pivot::Pivot;
 use crate::validation::{Validation, ValidationKind};
 use crate::value::{self, ErrorKind, Value};
 
@@ -80,6 +83,12 @@ pub struct Sheet {
   pub notes: BTreeMap<CellAddr, String>,
   /// Page setup for printing.
   pub print: PrintSettings,
+  /// Row heights in screen lines set by hand (rows not listed fit their wrapped text).
+  pub row_heights: BTreeMap<u32, u16>,
+  /// Pivot tables whose output is on this sheet.
+  pub pivots: Vec<Pivot>,
+  /// Fitted heights of rows with wrapped text (derived, see `Workbook::refit`).
+  pub auto_heights: BTreeMap<u32, u16>,
 }
 
 /// How deep number kinds are inferred through chains of formulas.
@@ -88,6 +97,8 @@ const INFER_DEPTH: u8 = 16;
 /// Width of a column without explicit width (including the 1 character gap to the next one).
 pub const DEFAULT_COL_WIDTH: u16 = 10;
 pub const MIN_COL_WIDTH: u16 = 2;
+/// Tallest row, in screen lines.
+pub const MAX_ROW_HEIGHT: u16 = 20;
 pub const MAX_COL_WIDTH: u16 = 200;
 
 /// Sheet content without identity: loading files, and restoring a deleted sheet on undo.
@@ -111,6 +122,10 @@ pub struct SheetData {
   pub notes: BTreeMap<CellAddr, String>,
   /// Page setup for printing.
   pub print: PrintSettings,
+  /// Row heights in screen lines set by hand (rows not listed fit their wrapped text).
+  pub row_heights: BTreeMap<u32, u16>,
+  /// Pivot tables whose output is on this sheet.
+  pub pivots: Vec<Pivot>,
 }
 
 impl SheetData {
@@ -209,6 +224,33 @@ impl SheetData {
         };
         Some(AutoFilter { lo, hi, columns })
       }),
+      pivots: self
+        .pivots
+        .iter()
+        .filter_map(|p| {
+          // The output moves like a cell range; a source on this sheet like a range too.
+          let anchor = shift.addr(p.anchor)?;
+          let out_hi = shift.rect(p.anchor, p.out_hi).map_or(anchor, |r| r.1);
+          let p = Pivot {
+            anchor,
+            out_hi,
+            ..p.clone()
+          };
+          if p.src_sheet.eq_ignore_ascii_case(name) {
+            p.shift_source(shift)
+          } else {
+            Some(p)
+          }
+        })
+        .collect(),
+      row_heights: match shift.axis {
+        Axis::Row => self
+          .row_heights
+          .iter()
+          .filter_map(|(r, h)| Some((shift.pos(*r)?, *h)))
+          .collect(),
+        Axis::Col => self.row_heights.clone(),
+      },
       print: PrintSettings {
         area: self.print.area.and_then(|(lo, hi)| shift.rect(lo, hi)),
         repeat_rows: match shift.axis {
@@ -411,6 +453,9 @@ impl Workbook {
         validation: data.validation,
         notes: data.notes,
         print: data.print,
+        row_heights: data.row_heights,
+        pivots: data.pivots,
+        auto_heights: BTreeMap::new(),
       });
     }
     wb.rebuild();
@@ -447,6 +492,9 @@ impl Workbook {
         validation: Vec::new(),
         notes: BTreeMap::new(),
         print: PrintSettings::default(),
+        row_heights: BTreeMap::new(),
+        pivots: Vec::new(),
+        auto_heights: BTreeMap::new(),
       },
     );
     // References to this name may have been dangling until now.
@@ -486,6 +534,8 @@ impl Workbook {
       validation: s.validation.clone(),
       notes: s.notes.clone(),
       print: s.print,
+      row_heights: s.row_heights.clone(),
+      pivots: s.pivots.clone(),
     }
   }
 
@@ -517,6 +567,9 @@ impl Workbook {
         validation: data.validation.clone(),
         notes: data.notes.clone(),
         print: data.print,
+        row_heights: data.row_heights.clone(),
+        pivots: data.pivots.clone(),
+        auto_heights: BTreeMap::new(),
       },
     );
     self.rebuild();
@@ -528,6 +581,84 @@ impl Workbook {
       .get(&col)
       .copied()
       .unwrap_or(DEFAULT_COL_WIDTH)
+  }
+
+  /// Height of a row in screen lines: set by hand, else fitted to wrapped text, else 1.
+  pub fn row_height(&self, sheet: usize, row: u32) -> u16 {
+    let s = &self.sheets[sheet];
+    s.row_heights
+      .get(&row)
+      .or_else(|| s.auto_heights.get(&row))
+      .copied()
+      .unwrap_or(1)
+  }
+
+  /// Screen line of a row's top, counted from row 1 (hidden rows count too, like the
+  /// chart layout always did).
+  pub fn row_y(&self, sheet: usize, row: u32) -> u64 {
+    let s = &self.sheets[sheet];
+    let extra: u64 = s
+      .auto_heights
+      .range(..row)
+      .filter(|(r, _)| !s.row_heights.contains_key(r))
+      .chain(s.row_heights.range(..row))
+      .map(|(_, h)| u64::from(h.saturating_sub(1)))
+      .sum();
+    u64::from(row) + extra
+  }
+
+  /// The lines a cell shows: its text wrapped into the column (one line without `wrap`).
+  pub fn wrapped_lines(&self, sheet: usize, a: CellAddr, nums: &NumberSettings) -> Vec<String> {
+    let v = self.value(sheet, a);
+    let f = self.display_format(sheet, a);
+    let text = display_value(v, &f, nums);
+    if f.wrap != Some(true) || !matches!(v, Value::Text(_)) {
+      return vec![text];
+    }
+    let width = usize::from(self.col_width(sheet, a.col)).saturating_sub(1);
+    wrap_lines(&text, width)
+  }
+
+  /// Heights of the rows whose wrapped text needs more than one line (at most
+  /// `MAX_ROW_HEIGHT`).
+  pub fn wrap_heights(&self, sheet: usize) -> BTreeMap<u32, u16> {
+    let mut out = BTreeMap::new();
+    if !self.has_wrap(sheet) {
+      return out;
+    }
+    let nums = NumberSettings::default();
+    for a in self.sheets[sheet].cells.keys() {
+      if !matches!(self.value(sheet, *a), Value::Text(_))
+        || self.effective_format(sheet, *a).wrap != Some(true)
+      {
+        continue;
+      }
+      let n = self
+        .wrapped_lines(sheet, *a, &nums)
+        .len()
+        .min(MAX_ROW_HEIGHT as usize) as u16;
+      if n > 1 {
+        let h = out.entry(a.row).or_insert(1);
+        *h = (*h).max(n);
+      }
+    }
+    out
+  }
+
+  /// Fit the automatic row heights of a sheet to its wrapped text.
+  pub fn refit(&mut self, sheet: usize) {
+    let h = self.wrap_heights(sheet);
+    self.sheets[sheet].auto_heights = h;
+  }
+
+  /// Whether any level of a sheet wraps text.
+  pub fn has_wrap(&self, sheet: usize) -> bool {
+    let s = &self.sheets[sheet];
+    let on = |f: &Format| f.wrap == Some(true);
+    on(&s.format)
+      || s.ranges.iter().any(|r| on(&r.format))
+      || s.formats.values().any(on)
+      || s.conditional.iter().any(|c| on(&c.format))
   }
 
   /// Screen x of a column's left edge, counted from column A (sum of the widths before it).
@@ -772,6 +903,8 @@ impl Workbook {
     s.validation = data.validation.clone();
     s.notes = data.notes.clone();
     s.print = data.print;
+    s.row_heights = data.row_heights.clone();
+    s.pivots = data.pivots.clone();
     self.rebuild();
   }
 

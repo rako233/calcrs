@@ -16,6 +16,7 @@ mod keymap;
 mod menu;
 mod numfmt;
 mod pdf;
+mod pivot;
 mod series;
 mod theme;
 mod transfer;
