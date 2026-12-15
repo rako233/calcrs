@@ -164,6 +164,16 @@ struct CondData {
   style: String,
 }
 
+/// How one series of a combo chart is drawn.
+#[derive(Serialize, Deserialize)]
+struct SeriesFile {
+  /// `column` or `line`.
+  #[serde(rename = "type")]
+  kind: String,
+  /// `left` or `right`.
+  axis: String,
+}
+
 /// A chart: type, data range and where it floats over the sheet.
 #[derive(Serialize, Deserialize)]
 struct ChartFile {
@@ -192,6 +202,12 @@ struct ChartFile {
   x_title: String,
   #[serde(default, skip_serializing_if = "String::is_empty")]
   y_title: String,
+  /// Title of the right value axis (combo charts).
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  y2_title: String,
+  /// Combo charts: type and axis of each series, in order.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  series: Vec<SeriesFile>,
   #[serde(default = "yes", skip_serializing_if = "is_true")]
   legend: bool,
   /// `stacked` or `percent` (column, bar, area); omitted = side by side.
@@ -205,6 +221,11 @@ struct ChartFile {
   value_min: Option<f64>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   value_max: Option<f64>,
+  /// Bounds of the right value axis (combo charts).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  value2_min: Option<f64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  value2_max: Option<f64>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   x_min: Option<f64>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,11 +257,22 @@ impl ChartFile {
       title: c.title.clone(),
       x_title: c.x_title.clone(),
       y_title: c.y_title.clone(),
+      y2_title: c.y2_title.clone(),
+      series: c
+        .combo
+        .iter()
+        .map(|s| SeriesFile {
+          kind: if s.line { "line" } else { "column" }.into(),
+          axis: if s.right { "right" } else { "left" }.into(),
+        })
+        .collect(),
       legend: c.legend,
       stacking: (c.stacking != chart::Stacking::None).then(|| c.stacking.name().to_string()),
       markers: c.markers,
       value_min: c.scale.value_min,
       value_max: c.scale.value_max,
+      value2_min: c.scale.value2_min,
+      value2_max: c.scale.value2_max,
       x_min: c.scale.x_min,
       x_max: c.scale.x_max,
     }
@@ -283,6 +315,8 @@ impl ChartFile {
     let scale = chart::Scale {
       value_min: self.value_min,
       value_max: self.value_max,
+      value2_min: self.value2_min,
+      value2_max: self.value2_max,
       x_min: self.x_min,
       x_max: self.x_max,
     };
@@ -298,9 +332,37 @@ impl ChartFile {
         )
       })?,
     };
+    let combo = self
+      .series
+      .iter()
+      .enumerate()
+      .map(|(i, s)| {
+        let line = match s.kind.trim() {
+          "column" => false,
+          "line" => true,
+          o => bail!(
+            "{}: series {}: type must be column or line, not '{o}'",
+            what(),
+            i + 1
+          ),
+        };
+        let right = match s.axis.trim() {
+          "left" => false,
+          "right" => true,
+          o => bail!(
+            "{}: series {}: axis must be left or right, not '{o}'",
+            what(),
+            i + 1
+          ),
+        };
+        Ok(chart::SeriesStyle { line, right })
+      })
+      .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(Chart {
       kind,
       scale,
+      combo,
+      y2_title: self.y2_title.clone(),
       stacking,
       markers: self.markers,
       x_title: self.x_title.clone(),
@@ -1025,8 +1087,32 @@ mod tests {
       ),
       "{yaml}"
     );
-    assert_eq!(from_yaml(&yaml).unwrap().sheets[0].charts, [c]);
+    assert_eq!(from_yaml(&yaml).unwrap().sheets[0].charts, [c.clone()]);
     assert!(from_yaml(&yaml.replace("stacking: percent", "stacking: tall")).is_err());
+    // Combo: series styles, right axis title and bounds.
+    let mut wb = Workbook::new();
+    c.kind = ChartKind::Combo;
+    c.stacking = chart::Stacking::None;
+    c.combo = vec![
+      chart::SeriesStyle::default(),
+      chart::SeriesStyle {
+        line: true,
+        right: true,
+      },
+    ];
+    c.y2_title = "Margin".into();
+    c.scale.value2_min = Some(0.0);
+    wb.sheets[0].charts = vec![c.clone()];
+    let combo = to_yaml(&wb).unwrap();
+    assert!(
+      combo.contains(
+        "    y2_title: Margin\n    series:\n    - type: column\n      axis: left\n    - type: line\n      axis: right\n"
+      ),
+      "{combo}"
+    );
+    assert!(combo.contains("    value2_min: 0.0\n"), "{combo}");
+    assert_eq!(from_yaml(&combo).unwrap().sheets[0].charts, [c.clone()]);
+    assert!(from_yaml(&combo.replace("axis: right", "axis: up")).is_err());
     let pie = yaml.replace("type: column", "type: pie");
     assert_eq!(
       from_yaml(&pie).unwrap().sheets[0].charts[0].kind,

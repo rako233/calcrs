@@ -546,6 +546,8 @@ mod tests {
       title: n.to_string(),
       x_title: String::new(),
       y_title: String::new(),
+      y2_title: String::new(),
+      combo: Vec::new(),
       legend: false,
       stacking: Default::default(),
       markers: false,

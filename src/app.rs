@@ -606,6 +606,7 @@ impl App {
         if let Some(d) = self.chart_dialog.as_mut() {
           d.type_char(c);
         }
+        self.refresh_dialog_series();
       }
     }
   }
@@ -668,7 +669,10 @@ impl App {
       Mode::Settings => self.run_settings_dialog(a),
       Mode::Sort => self.run_sort_dialog(a),
       Mode::Chart { item } => self.run_chart(a, item),
-      Mode::ChartDialog => self.run_chart_dialog(a),
+      Mode::ChartDialog => {
+        self.run_chart_dialog(a);
+        self.refresh_dialog_series();
+      }
     }
   }
 
@@ -1224,6 +1228,7 @@ impl App {
           let c = self.book.sheets[self.active_sheet].charts[i].clone();
           self.chart_dialog = Some(ChartDialog::new(c, Some(i)));
           self.mode = Mode::ChartDialog;
+          self.refresh_dialog_series();
         }
       }
       Action::DeleteChart => match self.book.chart_at(self.active_sheet, self.cursor) {
@@ -2575,6 +2580,7 @@ impl App {
     let c = Chart::new(lo, hi, |a| self.cell_kind(a));
     self.chart_dialog = Some(ChartDialog::new(c, None));
     self.mode = Mode::ChartDialog;
+    self.refresh_dialog_series();
   }
 
   /// The chart at the cursor, otherwise the first one of the sheet; a message if there is
@@ -2687,6 +2693,7 @@ impl App {
         self.finish_chart_session();
         self.chart_dialog = Some(ChartDialog::new(c, Some(item)));
         self.mode = Mode::ChartDialog;
+        self.refresh_dialog_series();
         return;
       }
       Action::ChartDelete => {
@@ -2703,6 +2710,26 @@ impl App {
       _ => return,
     }
     self.follow_chart(item);
+  }
+
+  /// Give the Chart dialog the series names of its current data range and layout.
+  fn refresh_dialog_series(&mut self) {
+    let Some(d) = &self.chart_dialog else {
+      return;
+    };
+    let mut c = d.chart.clone();
+    if let Some((lo, hi)) = d.data_range() {
+      c.lo = lo;
+      c.hi = hi;
+    }
+    let sheet = self.active_sheet;
+    let names = c.series_names(|a| {
+      let v = self.book.value(sheet, a);
+      display_value(v, &self.book.display_format(sheet, a), &self.numbers)
+    });
+    if let Some(d) = self.chart_dialog.as_mut() {
+      d.set_series(names);
+    }
   }
 
   /// Keys of the Chart dialog.

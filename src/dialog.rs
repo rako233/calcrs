@@ -2,7 +2,7 @@
 //! (cells, a range or the sheet); the app loads the level's format and applies the result.
 
 use crate::address::CellAddr;
-use crate::chart::{Chart, ChartKind, Stacking};
+use crate::chart::{Chart, ChartKind, SeriesStyle, Stacking};
 use crate::conditional::{CondFormat, RuleKind};
 use crate::config::{Config, check_config};
 use crate::date::DateStyle;
@@ -431,8 +431,10 @@ pub struct ChartDialog {
   pub field: usize,
   /// Index of the chart being edited; `None` adds a new one.
   pub index: Option<usize>,
-  /// Text of the axis bound fields (value min/max, x min/max); empty = automatic.
-  pub bounds: [String; 4],
+  /// Text of the axis bound fields (value, right axis and x min/max); empty = automatic.
+  pub bounds: [String; 6],
+  /// Names of the chart's series (set by the app from the data), for the combo fields.
+  pub series_names: Vec<String>,
 }
 
 impl ChartDialog {
@@ -444,14 +446,18 @@ impl ChartDialog {
   pub const TITLE: usize = 5;
   pub const X_TITLE: usize = 6;
   pub const Y_TITLE: usize = 7;
-  pub const LEGEND: usize = 8;
-  pub const STACKING: usize = 9;
-  pub const MARKERS: usize = 10;
-  pub const VALUE_MIN: usize = 11;
-  pub const VALUE_MAX: usize = 12;
-  pub const X_MIN: usize = 13;
-  pub const X_MAX: usize = 14;
-  pub const FIELDS: usize = 15;
+  pub const Y2_TITLE: usize = 8;
+  pub const LEGEND: usize = 9;
+  pub const STACKING: usize = 10;
+  pub const MARKERS: usize = 11;
+  pub const VALUE_MIN: usize = 12;
+  pub const VALUE_MAX: usize = 13;
+  pub const VALUE2_MIN: usize = 14;
+  pub const VALUE2_MAX: usize = 15;
+  pub const X_MIN: usize = 16;
+  pub const X_MAX: usize = 17;
+  /// Combo charts: one field per series from here on.
+  pub const SERIES0: usize = 18;
 
   pub fn new(chart: Chart, index: Option<usize>) -> Self {
     let range = format!("{}:{}", chart.lo, chart.hi);
@@ -461,6 +467,8 @@ impl ChartDialog {
       bounds: [
         text(s.value_min),
         text(s.value_max),
+        text(s.value2_min),
+        text(s.value2_max),
         text(s.x_min),
         text(s.x_max),
       ],
@@ -469,11 +477,35 @@ impl ChartDialog {
       range,
       field: Self::TYPE,
       index,
+      series_names: Vec::new(),
     }
   }
 
+  /// The series names of the current data; combo styles are kept per position, new series
+  /// get the default style.
+  pub fn set_series(&mut self, names: Vec<String>) {
+    let n = names.len();
+    let old = std::mem::take(&mut self.chart.combo);
+    self.chart.combo = (0..n).map(|i| SeriesStyle::of(&old, i, n)).collect();
+    self.series_names = names;
+    if self.field >= self.fields() {
+      self.field = Self::TYPE;
+    }
+  }
+
+  /// Number of fields, including the series fields of a combo chart.
+  pub fn fields(&self) -> usize {
+    Self::SERIES0
+      + if self.chart.kind == ChartKind::Combo {
+        self.series_names.len()
+      } else {
+        0
+      }
+  }
+
   /// Whether a field applies to the chart type: stacking for column/bar/area, markers for
-  /// lines, x bounds for scatter; pies have no axes and no legend.
+  /// lines and combos, x bounds for scatter, the right axis and series styles for combos;
+  /// pies have no axes and no legend.
   pub fn shows(&self, field: usize) -> bool {
     let kind = self.chart.kind;
     match field {
@@ -481,14 +513,16 @@ impl ChartDialog {
         kind != ChartKind::Pie
       }
       Self::STACKING => kind.stacks(),
-      Self::MARKERS => kind == ChartKind::Line,
+      Self::MARKERS => matches!(kind, ChartKind::Line | ChartKind::Combo),
       Self::X_MIN | Self::X_MAX => kind == ChartKind::Scatter,
+      Self::Y2_TITLE | Self::VALUE2_MIN | Self::VALUE2_MAX => kind == ChartKind::Combo,
+      f if f >= Self::SERIES0 => f < self.fields(),
       _ => true,
     }
   }
 
   pub fn move_field(&mut self, step: isize) {
-    let n = Self::FIELDS as isize;
+    let n = self.fields() as isize;
     loop {
       self.field = (self.field as isize + step).rem_euclid(n) as usize;
       if self.shows(self.field) {
@@ -508,6 +542,11 @@ impl ChartDialog {
       Self::LEGEND => c.legend = !c.legend,
       Self::STACKING => c.stacking = cycle(&Stacking::ALL, c.stacking, step),
       Self::MARKERS => c.markers = !c.markers,
+      f if f >= Self::SERIES0 => {
+        if let Some(st) = c.combo.get_mut(f - Self::SERIES0) {
+          *st = cycle(&SeriesStyle::ALL, *st, step);
+        }
+      }
       _ => {}
     }
   }
@@ -518,6 +557,7 @@ impl ChartDialog {
       Self::TITLE => Some(&mut self.chart.title),
       Self::X_TITLE => Some(&mut self.chart.x_title),
       Self::Y_TITLE => Some(&mut self.chart.y_title),
+      Self::Y2_TITLE => Some(&mut self.chart.y2_title),
       f @ Self::VALUE_MIN..=Self::X_MAX => Some(&mut self.bounds[f - Self::VALUE_MIN]),
       _ => None,
     }
@@ -549,16 +589,23 @@ impl ChartDialog {
     parse_range(self.range.trim().to_ascii_uppercase().as_str())
   }
 
-  /// The chart, or a message what is wrong.
+  /// The chart, or a message what is wrong. Values of fields the type does not show are
+  /// not kept.
   pub fn result(&self) -> Result<Chart, String> {
     let (lo, hi) = self
       .data_range()
       .ok_or_else(|| format!("Invalid data range: {}", self.range))?;
-    let names = ["Value min", "Value max", "X min", "X max"];
-    let mut b = [None; 4];
+    let names = [
+      "Value min",
+      "Value max",
+      "Right axis min",
+      "Right axis max",
+      "X min",
+      "X max",
+    ];
+    let mut b = [None; 6];
     for (i, text) in self.bounds.iter().enumerate() {
       let t = text.trim();
-      // Fields hidden for the chart type are not kept.
       if t.is_empty() || !self.shows(Self::VALUE_MIN + i) {
         continue;
       }
@@ -572,8 +619,10 @@ impl ChartDialog {
     let scale = crate::chart::Scale {
       value_min: b[0],
       value_max: b[1],
-      x_min: b[2],
-      x_max: b[3],
+      value2_min: b[2],
+      value2_max: b[3],
+      x_min: b[4],
+      x_max: b[5],
     };
     scale.check()?;
     let c = &self.chart;
@@ -584,18 +633,21 @@ impl ChartDialog {
         String::new()
       }
     };
+    let combo = c.kind == ChartKind::Combo;
     Ok(Chart {
       lo,
       hi,
       title: c.title.trim().to_string(),
       x_title: kept(Self::X_TITLE, &c.x_title),
       y_title: kept(Self::Y_TITLE, &c.y_title),
+      y2_title: kept(Self::Y2_TITLE, &c.y2_title),
       stacking: if c.kind.stacks() {
         c.stacking
       } else {
         Stacking::None
       },
-      markers: c.markers && c.kind == ChartKind::Line,
+      markers: c.markers && self.shows(Self::MARKERS),
+      combo: if combo { c.combo.clone() } else { Vec::new() },
       scale,
       ..c.clone()
     })
@@ -939,7 +991,8 @@ mod tests {
     d.move_field(1);
     d.move_field(1);
     assert_eq!(d.field, ChartDialog::TYPE, "x bounds hidden");
-    d.bounds[2] = "3".into();
+    let x_min = ChartDialog::X_MIN - ChartDialog::VALUE_MIN;
+    d.bounds[x_min] = "3".into();
     let r = d.result().unwrap();
     assert_eq!(r.scale.value_min, Some(-1.5));
     assert_eq!(r.scale.x_min, None, "x bounds only for scatter");
@@ -968,6 +1021,53 @@ mod tests {
     let mut c = d.chart.clone();
     c.scale.value_max = Some(2.5);
     assert_eq!(ChartDialog::new(c, Some(0)).bounds[1], "2.5");
+  }
+
+  #[test]
+  fn chart_dialog_combo_series() {
+    use crate::chart::{CellKind, Chart, ChartKind, SeriesStyle};
+    let c = Chart::new(CellAddr::new(0, 0), CellAddr::new(2, 9), |_| {
+      CellKind::Number
+    });
+    let mut d = ChartDialog::new(c, None);
+    d.set_series(vec!["Sales".into(), "Margin".into()]);
+    // Not a combo: no series fields, no right axis.
+    assert_eq!(d.fields(), ChartDialog::SERIES0);
+    assert!(!d.shows(ChartDialog::Y2_TITLE));
+    d.chart.kind = ChartKind::Combo;
+    assert_eq!(d.fields(), ChartDialog::SERIES0 + 2);
+    // Default: columns on the left, the last series a line on the right.
+    assert_eq!(d.chart.combo[0], SeriesStyle::default());
+    assert!(d.chart.combo[1].line && d.chart.combo[1].right);
+    // The series fields come last; tab wraps from them to Type.
+    d.field = ChartDialog::VALUE2_MAX;
+    d.move_field(1);
+    assert_eq!(d.field, ChartDialog::SERIES0, "x bounds hidden");
+    d.change(1);
+    assert_eq!(d.chart.combo[0].label(), "column, right");
+    d.move_field(1);
+    d.move_field(1);
+    assert_eq!(d.field, ChartDialog::TYPE);
+    // Right axis title and bounds are kept for combos only.
+    d.chart.y2_title = "Margin %".into();
+    d.bounds[ChartDialog::VALUE2_MIN - ChartDialog::VALUE_MIN] = "0".into();
+    d.bounds[ChartDialog::VALUE2_MAX - ChartDialog::VALUE_MIN] = "-1".into();
+    assert!(d.result().unwrap_err().contains("Right axis"));
+    d.bounds[ChartDialog::VALUE2_MAX - ChartDialog::VALUE_MIN] = "50".into();
+    let r = d.result().unwrap();
+    assert_eq!(
+      (r.scale.value2_min, r.scale.value2_max),
+      (Some(0.0), Some(50.0))
+    );
+    assert_eq!((r.y2_title.as_str(), r.combo.len()), ("Margin %", 2));
+    d.chart.kind = ChartKind::Line;
+    let r = d.result().unwrap();
+    assert!(r.y2_title.is_empty() && r.combo.is_empty() && r.scale.value2_min.is_none());
+    // A third series gets the default; existing styles stay.
+    d.chart.kind = ChartKind::Combo;
+    d.set_series(vec!["A".into(), "B".into(), "C".into()]);
+    assert_eq!(d.chart.combo[0].label(), "column, right");
+    assert!(d.chart.combo[2].line && d.chart.combo[2].right);
   }
 
   #[test]
