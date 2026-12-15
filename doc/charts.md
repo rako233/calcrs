@@ -1,7 +1,7 @@
 # Charts
 
-Charts float over a sheet like in common spreadsheets: line, column, bar, area, scatter and pie charts in a
-matplotlib-like style, drawn as images with the **Kitty graphics protocol**.
+Charts float over a sheet like in common spreadsheets: line, column, bar, area, scatter, pie and combo
+charts in a matplotlib-like style, drawn as images with the **Kitty graphics protocol**.
 
 ## Terminal support
 
@@ -38,6 +38,7 @@ set -g allow-passthrough on
 | `area` | the area under each line, see-through so the series overlap |
 | `scatter` | points at (x, value); the labels column holds the x values |
 | `pie` | the shares of the **first series** (positive values), names outside, percentages inside |
+| `combo` | columns and lines mixed, with a **second value axis** on the right |
 
 The dialog shows only the fields that fit the type:
 
@@ -47,8 +48,23 @@ The dialog shows only the fields that fit the type:
 - **Stacking** (`column`, `bar`, `area`): `none` (side by side / overlapping), `stacked`
   (on top of each other; negative bars stack downwards), `100%` (shares of each category's
   total, the axis runs to 100%).
-- **Markers** (`line`): a dot at every data point.
+- **Markers** (`line`, and the lines of `combo`): a dot at every data point.
 - **Value min / max**, **X min / max**: see below.
+
+### Combo charts
+
+A combo chart shows each series either as **columns or as a line**, on the **left or the
+right** value axis, e.g. revenue as columns and the margin in % as a line. The dialog has one
+row per series (named after its header) where `Left`/`Right` cycle through `column, left`,
+`column, right`, `line, left` and `line, right`. A new combo chart starts like the usual ones
+"column – line on secondary axis": all series columns on the left, the last one a line on
+the right.
+
+- The right axis scales itself to its own series; **Right axis min / max** and **Right axis
+  title** work like those of the left axis.
+- Columns of all column series share each category's width.
+- In the legend, series on the right axis are marked `(right)`.
+- If every series is on the right, the chart simply uses one axis.
 
 ### Axis scaling
 
@@ -125,7 +141,7 @@ chart: { fg: "#c0caf5", bg: "#1a1b26" }
 sheets:
   - name: Sales
     charts:
-      - type: line           # line, column, bar, area, scatter, pie
+      - type: line           # line, column, bar, area, scatter, pie, combo
         data: A1:C13
         anchor: E2           # top-left cell
         size: 60x18          # screen columns x rows (10..290 x 4..290)
@@ -138,6 +154,12 @@ sheets:
         y_title: Amount
         stacking: stacked    # column, bar, area: stacked or percent (default: side by side)
         markers: true        # line charts
+        series:              # combo charts: type and axis per series, in order
+          - { type: column, axis: left }
+          - { type: line, axis: right }
+        y2_title: Margin     # combo: title and bounds of the right axis
+        value2_min: 0
+        value2_max: 0.5
         value_min: 0         # optional axis bounds (omitted = automatic)
         value_max: 100
         x_min: 0             # scatter charts only

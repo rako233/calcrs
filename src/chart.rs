@@ -21,16 +21,19 @@ pub enum ChartKind {
   Scatter,
   /// Shares of the first series.
   Pie,
+  /// Columns and lines mixed, on a left and a right value axis (per series).
+  Combo,
 }
 
 impl ChartKind {
-  pub const ALL: [ChartKind; 6] = [
+  pub const ALL: [ChartKind; 7] = [
     ChartKind::Line,
     ChartKind::Column,
     ChartKind::Bar,
     ChartKind::Area,
     ChartKind::Scatter,
     ChartKind::Pie,
+    ChartKind::Combo,
   ];
 
   /// Types whose series can be stacked.
@@ -47,6 +50,7 @@ impl ChartKind {
       ChartKind::Area => "area",
       ChartKind::Scatter => "scatter",
       ChartKind::Pie => "pie",
+      ChartKind::Combo => "combo",
     }
   }
 
@@ -54,6 +58,56 @@ impl ChartKind {
     Self::ALL
       .into_iter()
       .find(|k| k.name().eq_ignore_ascii_case(s.trim()))
+  }
+}
+
+/// How one series of a combo chart is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct SeriesStyle {
+  /// A line instead of columns.
+  pub line: bool,
+  /// On the right value axis.
+  pub right: bool,
+}
+
+impl SeriesStyle {
+  /// The four choices, in the dialog's order.
+  pub const ALL: [SeriesStyle; 4] = [
+    SeriesStyle {
+      line: false,
+      right: false,
+    },
+    SeriesStyle {
+      line: false,
+      right: true,
+    },
+    SeriesStyle {
+      line: true,
+      right: false,
+    },
+    SeriesStyle {
+      line: true,
+      right: true,
+    },
+  ];
+
+  pub fn label(self) -> &'static str {
+    match (self.line, self.right) {
+      (false, false) => "column, left",
+      (false, true) => "column, right",
+      (true, false) => "line, left",
+      (true, true) => "line, right",
+    }
+  }
+
+  /// Style of series `i` of `n`: the stored one, or the default like the usual "column - line
+  /// on secondary axis" (the last series a line on the right, the others columns on the
+  /// left).
+  pub fn of(styles: &[SeriesStyle], i: usize, n: usize) -> SeriesStyle {
+    styles.get(i).copied().unwrap_or(SeriesStyle {
+      line: n > 1 && i == n - 1,
+      right: n > 1 && i == n - 1,
+    })
   }
 }
 
@@ -101,6 +155,9 @@ pub const MAX_SIZE: u16 = 290;
 pub struct Scale {
   pub value_min: Option<f64>,
   pub value_max: Option<f64>,
+  /// The right value axis of combo charts.
+  pub value2_min: Option<f64>,
+  pub value2_max: Option<f64>,
   pub x_min: Option<f64>,
   pub x_max: Option<f64>,
 }
@@ -109,7 +166,14 @@ impl Eq for Scale {}
 
 impl Hash for Scale {
   fn hash<H: Hasher>(&self, h: &mut H) {
-    for v in [self.value_min, self.value_max, self.x_min, self.x_max] {
+    for v in [
+      self.value_min,
+      self.value_max,
+      self.value2_min,
+      self.value2_max,
+      self.x_min,
+      self.x_max,
+    ] {
       v.map(f64::to_bits).hash(h);
     }
   }
@@ -121,6 +185,8 @@ impl Scale {
     for (name, v) in [
       ("Value min", self.value_min),
       ("Value max", self.value_max),
+      ("Right axis min", self.value2_min),
+      ("Right axis max", self.value2_max),
       ("X min", self.x_min),
       ("X max", self.x_max),
     ] {
@@ -132,6 +198,11 @@ impl Scale {
       && a >= b
     {
       return Err("Value min must be below value max".into());
+    }
+    if let (Some(a), Some(b)) = (self.value2_min, self.value2_max)
+      && a >= b
+    {
+      return Err("Right axis min must be below right axis max".into());
     }
     if let (Some(a), Some(b)) = (self.x_min, self.x_max)
       && a >= b
@@ -172,6 +243,10 @@ pub struct Chart {
   /// Titles of the horizontal and the vertical axis (as on screen).
   pub x_title: String,
   pub y_title: String,
+  /// Title of the right value axis (combo charts).
+  pub y2_title: String,
+  /// Combo charts: how each series is drawn (missing entries use `SeriesStyle::of`).
+  pub combo: Vec<SeriesStyle>,
   pub legend: bool,
   /// Column, bar and area charts: side by side, stacked or 100% stacked.
   pub stacking: Stacking,
@@ -200,6 +275,8 @@ impl Chart {
       title: String::new(),
       x_title: String::new(),
       y_title: String::new(),
+      y2_title: String::new(),
+      combo: Vec::new(),
       legend: true,
       stacking: Stacking::None,
       markers: false,
@@ -280,13 +357,12 @@ impl Chart {
         }
       })
       .collect();
-    let series = (s0..n_series)
-      .map(|s| Series {
-        name: if self.header {
-          text(self.cell(s, 0))
-        } else {
-          format!("Series {}", s - s0 + 1)
-        },
+    let series = self
+      .series_names(&text)
+      .into_iter()
+      .zip(s0..n_series)
+      .map(|(name, s)| Series {
+        name,
         values: items.clone().map(|i| number(self.cell(s, i))).collect(),
       })
       .collect();
@@ -295,6 +371,21 @@ impl Chart {
       xs,
       series,
     }
+  }
+
+  /// Names of the series: the header cells, or `Series 1`, `Series 2`, ...
+  pub fn series_names(&self, text: impl Fn(CellAddr) -> String) -> Vec<String> {
+    let (n_series, _) = self.dims();
+    let s0 = u32::from(self.labels);
+    (s0..n_series)
+      .map(|s| {
+        if self.header {
+          text(self.cell(s, 0))
+        } else {
+          format!("Series {}", s - s0 + 1)
+        }
+      })
+      .collect()
   }
 
   /// What to render for this chart with the given data, pixel size, font and colors.
@@ -310,6 +401,8 @@ impl Chart {
       title: self.title.clone(),
       x_title: self.x_title.clone(),
       y_title: self.y_title.clone(),
+      y2_title: self.y2_title.clone(),
+      combo: self.combo.clone(),
       legend: self.legend,
       stacking: self.stacking,
       markers: self.markers,
@@ -415,6 +508,8 @@ pub struct RenderJob {
   pub title: String,
   pub x_title: String,
   pub y_title: String,
+  pub y2_title: String,
+  pub combo: Vec<SeriesStyle>,
   pub legend: bool,
   pub stacking: Stacking,
   pub markers: bool,
@@ -897,48 +992,68 @@ where
   let kind = job.kind;
   let d = &job.data;
   let n = d.categories.len();
+  let ns = d.series.len();
+  // Each series' own type and axis: combo series are columns or lines, left or right.
+  let combo = kind == ChartKind::Combo;
+  let styles: Vec<SeriesStyle> = (0..ns)
+    .map(|i| SeriesStyle::of(&job.combo, i, ns))
+    .collect();
+  let kinds: Vec<ChartKind> = (0..ns)
+    .map(|i| match (combo, styles[i].line) {
+      (false, _) => kind,
+      (true, true) => ChartKind::Line,
+      (true, false) => ChartKind::Column,
+    })
+    .collect();
+  let mut right: Vec<bool> = (0..ns).map(|i| combo && styles[i].right).collect();
   let segs = segments(d, kind, job.stacking);
-  let filled = matches!(kind, ChartKind::Column | ChartKind::Bar | ChartKind::Area);
   let stacked = kind.stacks() && job.stacking != Stacking::None;
   let percent = kind.stacks() && job.stacking == Stacking::Percent;
-  let vals: Vec<f64> = if filled {
-    segs
-      .iter()
-      .flatten()
-      .flatten()
-      .flat_map(|&(b, t)| [b, t])
-      .collect()
-  } else {
-    d.series
-      .iter()
-      .flat_map(|s| s.values.iter().flatten().copied())
-      .collect()
+  // Values of the series on one axis, and whether any of them is filled (starts at 0).
+  let axis_values = |on_right: bool, right: &[bool]| {
+    let mut vals = Vec::new();
+    let mut filled = false;
+    for si in (0..ns).filter(|&si| right[si] == on_right) {
+      if matches!(
+        kinds[si],
+        ChartKind::Column | ChartKind::Bar | ChartKind::Area
+      ) {
+        filled = true;
+        vals.extend(segs[si].iter().flatten().flat_map(|&(b, t)| [b, t]));
+      } else {
+        vals.extend(d.series[si].values.iter().flatten());
+      }
+    }
+    (vals, filled)
   };
-  if n == 0 || vals.is_empty() {
+  let (mut lvals, mut lfilled) = axis_values(false, &right);
+  let (mut rvals, mut rfilled) = axis_values(true, &right);
+  if lvals.is_empty() {
+    // Everything on the right: one axis is enough.
+    right = vec![false; ns];
+    (lvals, lfilled) = (std::mem::take(&mut rvals), rfilled);
+    rfilled = false;
+  }
+  let has_right = right.iter().any(|r| *r);
+  if n == 0 || lvals.is_empty() {
     return no_data(root, job);
   }
-  let (mut lo, mut hi) = vals
-    .iter()
-    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-      (lo.min(*v), hi.max(*v))
-    });
-  if filled {
-    lo = lo.min(0.0);
-    hi = hi.max(0.0);
-  }
-  let span = if hi > lo { hi - lo } else { lo.abs().max(1.0) };
-  // matplotlib's 5% margins (not beyond zero for filled charts starting there, and not
-  // beyond 0..100% for percent stacking).
-  let pad = span * 0.05;
-  let auto = if percent {
-    (lo, hi)
-  } else {
-    (
-      if filled && lo == 0.0 { 0.0 } else { lo - pad },
-      if filled && hi == 0.0 { 0.0 } else { hi + pad },
+  let (vlo, vhi) = bounded(
+    auto_range(&lvals, lfilled, percent),
+    job.scale.value_min,
+    job.scale.value_max,
+  );
+  let (v2lo, v2hi) = if has_right {
+    bounded(
+      auto_range(&rvals, rfilled, false),
+      job.scale.value2_min,
+      job.scale.value2_max,
     )
+  } else {
+    (vlo, vhi)
   };
-  let (vlo, vhi) = bounded(auto, job.scale.value_min, job.scale.value_max);
+  // Right-axis values are drawn in left-axis units.
+  let to_left = move |v: f64| vlo + (v - v2lo) / (v2hi - v2lo) * (vhi - vlo);
 
   let horizontal = kind == ChartKind::Bar;
   let mut builder = ChartBuilder::on(root);
@@ -957,11 +1072,14 @@ where
     .unwrap_or(1);
   // Integer digits, sign and (for small spans) decimals of the value ticks.
   let int_digits = |v: f64| format!("{}", v.abs().floor() as i64).len();
-  let value_chars = int_digits(vlo).max(int_digits(vhi))
-    + usize::from(vlo < 0.0)
-    + if vhi - vlo < 10.0 { 2 } else { 0 }
-    + usize::from(percent)
-    + 1;
+  let chars = |lo: f64, hi: f64| {
+    int_digits(lo).max(int_digits(hi))
+      + usize::from(lo < 0.0)
+      + if hi - lo < 10.0 { 2 } else { 0 }
+      + usize::from(percent)
+      + 1
+  };
+  let value_chars = chars(vlo, vhi);
   let y_chars = if horizontal {
     longest_cat.min(20)
   } else {
@@ -971,6 +1089,10 @@ where
   builder
     .x_label_area_size(label_area_x)
     .y_label_area_size(label_area_y);
+  if has_right {
+    let w = fs * 0.62 * chars(v2lo, v2hi) as f64 + fs * 0.8 + title_room(&job.y2_title);
+    builder.right_y_label_area_size(w as u32);
+  }
 
   // Category axis: categories at 0..n-1 (top to bottom for horizontal bars); scatter
   // charts have numbers there.
@@ -995,8 +1117,8 @@ where
       };
       bounded(auto, job.scale.x_min, job.scale.x_max)
     }
-    // Lines span the categories with matplotlib's margins.
-    ChartKind::Line => {
+    // Lines span the categories with matplotlib's margins (also a combo of lines only).
+    ChartKind::Line | ChartKind::Combo if !kinds.contains(&ChartKind::Column) => {
       let m = ((n as f64 - 1.0) * 0.05).max(0.5);
       (-m, n as f64 - 1.0 + m)
     }
@@ -1004,10 +1126,16 @@ where
     ChartKind::Area if n > 1 => (0.0, n as f64 - 1.0),
     _ => (-0.5, n as f64 - 0.5),
   };
+  // The secondary coordinates only label the right axis (series are drawn in left-axis
+  // units); without a right axis they are not drawn.
   let mut chart = if horizontal {
-    builder.build_cartesian_2d(vlo..vhi, clo..chi)?
+    builder
+      .build_cartesian_2d(vlo..vhi, clo..chi)?
+      .set_secondary_coord(vlo..vhi, clo..chi)
   } else {
-    builder.build_cartesian_2d(clo..chi, vlo..vhi)?
+    builder
+      .build_cartesian_2d(clo..chi, vlo..vhi)?
+      .set_secondary_coord(clo..chi, v2lo..v2hi)
   };
   let cat_label = |c: &f64| -> String {
     let i = c.round();
@@ -1055,6 +1183,19 @@ where
     }
     mesh.draw()?;
   }
+  if has_right {
+    let mut sec = chart.configure_secondary_axes();
+    sec
+      .axis_style(axis)
+      .label_style(font(0.9))
+      .axis_desc_style(font(0.95))
+      .y_labels(6)
+      .y_label_formatter(&tick);
+    if !job.y2_title.is_empty() {
+      sec.y_desc(&job.y2_title);
+    }
+    sec.draw()?;
+  }
 
   // (category, value) -> plotters coordinate and -> pixel (floating point, plotters' mapping
   // without rounding).
@@ -1080,7 +1221,7 @@ where
     let (x, y) = coord(c, v);
     ((x - xlo) / (xhi - xlo), (y - ylo) / (yhi - ylo))
   };
-  let area = plot_rect(&chart);
+  let area = plot_rect(&*chart);
   // Lines stay inside the frame.
   let inset = line_w as f64;
   let clip = (
@@ -1092,17 +1233,33 @@ where
   let mut overlay = Overlay::default();
   let mut entries = Vec::new();
   let mut occupied: Vec<(f64, f64)> = Vec::new();
-  let k = d.series.len() as f64;
+  // Bars share the category width: all series, or the column series of a combo.
+  let bar_slot: Vec<usize> = (0..ns)
+    .map(|si| (0..si).filter(|&j| kinds[j] == kinds[si]).count())
+    .collect();
+  let k = (0..ns)
+    .filter(|&j| matches!(kinds[j], ChartKind::Column | ChartKind::Bar))
+    .count()
+    .max(1) as f64;
   for (si, s) in d.series.iter().enumerate() {
     let tc = TAB10[si % TAB10.len()];
     let c = rgb(tc);
-    match kind {
+    let conv = |v: f64| if right[si] { to_left(v) } else { v };
+    let name = if right[si] {
+      format!("{} (right)", s.name)
+    } else {
+      s.name.clone()
+    };
+    match kinds[si] {
       ChartKind::Line => {
         // Gaps split the line.
         let mut runs: Vec<Vec<(f64, f64)>> = vec![Vec::new()];
         for (i, v) in s.values.iter().enumerate() {
           match v {
-            Some(v) => runs.last_mut().expect("non-empty").push((i as f64, *v)),
+            Some(v) => runs
+              .last_mut()
+              .expect("non-empty")
+              .push((i as f64, conv(*v))),
             None => runs.push(Vec::new()),
           }
         }
@@ -1135,11 +1292,7 @@ where
             clip,
           });
         }
-        entries.push((
-          s.name.clone(),
-          Sample::Line(job.markers.then_some(marker_d)),
-          tc,
-        ));
+        entries.push((name, Sample::Line(job.markers.then_some(marker_d)), tc));
       }
       ChartKind::Scatter => {
         for (x, v) in d.xs.iter().zip(&s.values) {
@@ -1153,7 +1306,7 @@ where
             });
           }
         }
-        entries.push((s.name.clone(), Sample::Dot(dot_d), tc));
+        entries.push((name, Sample::Dot(dot_d), tc));
       }
       ChartKind::Column | ChartKind::Bar => {
         let w = 0.8 / k;
@@ -1162,15 +1315,17 @@ where
           .enumerate()
           .filter_map(|(i, seg)| {
             let (b, t) = (*seg)?;
+            let (b, t) = (conv(b), conv(t));
             let p = cat_pos(i);
+            let slot = bar_slot[si] as f64;
             let (c0, c1) = if stacked {
               (p - 0.4, p + 0.4)
             } else if horizontal {
               // Series top to bottom within the category.
-              let top = p + 0.4 - si as f64 * w;
+              let top = p + 0.4 - slot * w;
               (top - w, top)
             } else {
-              let left = p - 0.4 + si as f64 * w;
+              let left = p - 0.4 + slot * w;
               (left, left + w)
             };
             for step in 0..=10 {
@@ -1181,7 +1336,7 @@ where
           })
           .collect();
         chart.draw_series(rects)?;
-        entries.push((s.name.clone(), Sample::Block, tc));
+        entries.push((name, Sample::Block, tc));
       }
       ChartKind::Area => {
         // Overlapping areas are see-through; stacked ones nearly solid.
@@ -1212,12 +1367,12 @@ where
             clip,
           });
         }
-        entries.push((s.name.clone(), Sample::Block, tc));
+        entries.push((name, Sample::Block, tc));
       }
-      ChartKind::Pie => unreachable!("pies are drawn by draw_pie"),
+      ChartKind::Pie | ChartKind::Combo => unreachable!("pies: draw_pie; combo: per series"),
     }
   }
-  frame(&chart, axis)?;
+  frame(&*chart, axis)?;
   if job.legend {
     overlay.legend = Some(LegendSpec {
       entries,
@@ -1227,6 +1382,32 @@ where
     });
   }
   Ok(overlay)
+}
+
+/// Automatic range of an axis: the values with matplotlib's 5% margins; filled charts
+/// include 0 and get no margin beyond it; percent stacking gets no margins at all.
+fn auto_range(vals: &[f64], filled: bool, percent: bool) -> (f64, f64) {
+  let (mut lo, mut hi) = vals
+    .iter()
+    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+      (lo.min(*v), hi.max(*v))
+    });
+  if !lo.is_finite() {
+    return (0.0, 1.0);
+  }
+  if filled {
+    lo = lo.min(0.0);
+    hi = hi.max(0.0);
+  }
+  if percent {
+    return (lo, hi);
+  }
+  let span = if hi > lo { hi - lo } else { lo.abs().max(1.0) };
+  let pad = span * 0.05;
+  (
+    if filled && lo == 0.0 { 0.0 } else { lo - pad },
+    if filled && hi == 0.0 { 0.0 } else { hi + pad },
+  )
 }
 
 /// A pie of the first series' positive values, starting at 12 o'clock and going clockwise
@@ -1635,5 +1816,25 @@ mod tests {
     render("empty", &c, empty.clone());
     c.kind = ChartKind::Pie;
     render("pie-empty", &c, empty);
+    // Combo: columns on the left, a line on the right axis with its own scale.
+    let mut data = sample();
+    data.series.push(Series {
+      name: "Margin".into(),
+      values: (1..=12).map(|x| Some(0.1 + x as f64 * 0.02)).collect(),
+    });
+    c.kind = ChartKind::Combo;
+    c.scale = Scale::default();
+    c.y_title = "Amount".into();
+    c.y2_title = "Margin".into();
+    render("combo", &c, data.clone());
+    // All on the right: drawn with one axis.
+    c.combo = vec![
+      SeriesStyle {
+        line: true,
+        right: true,
+      };
+      3
+    ];
+    render("combo-right-only", &c, data);
   }
 }

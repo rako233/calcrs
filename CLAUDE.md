@@ -875,8 +875,8 @@ Decided and implemented 2026-12-15. Charts float over a sheet like in common spr
 with the Kitty graphics protocol in a matplotlib-like style.
 
 - **Model** (`chart::Chart`, `Sheet.charts`, drawn in list order, later on top): type
-  (`line`, `column` = vertical bars, `bar` = horizontal bars, `area`, `scatter`, `pie`;
-  area and pie added 2026-12-15), data range,
+  (`line`, `column` = vertical bars, `bar` = horizontal bars, `area`, `scatter`, `pie`,
+  `combo`; area, pie and combo added 2026-12-15), data range,
   `by_rows` (series in rows), `header` (series names in the first row / column), `labels`
   (category labels in the first column / row; x values for scatter), title, legend on/off,
   axis titles (`x_title`/`y_title`: the horizontal/vertical axis as on screen), `stacking`
@@ -917,6 +917,25 @@ with the Kitty graphics protocol in a matplotlib-like style.
     gets the first slice's color. Title drawn above it.
   - The dialog shows only the fields of the type (`ChartDialog::shows`); values of hidden
     fields are dropped on OK. For pies a hint says that only the first series is used.
+- **Combo charts** (decided 2026-12-15): per series a `chart::SeriesStyle` (`line`:
+  column or line, `right`: left or right value axis) in `Chart.combo`; missing entries use
+  `SeriesStyle::of`: like the usual "clustered column - line on secondary axis", the last
+  series (of more than one) is a line on the right, the others columns on the left. The
+  dialog keeps one style per current series (`ChartDialog::set_series`, names from the data
+  via `Chart::series_names`, refreshed by the app after every dialog key; new series get
+  the default, styles stay by position).
+  - Each axis scales to its own series (`auto_range`; column series make it start at 0);
+    the right axis has its own bounds (`Scale::value2_min/max`) and title (`y2_title`).
+    Right-axis values are mapped linearly into left-axis units and drawn by the normal
+    column/line code; plotters' secondary coordinates (`set_secondary_coord`,
+    `configure_secondary_axes`) only draw the right tick labels and title. If every series
+    is on the right, there is only one (left) axis.
+  - Column series share the category width (slot per column series); lines (and markers,
+    `markers` applies to the line series) are stroked on top. No stacking.
+  - Legend names of right-axis series get ` (right)`.
+  - Dialog: Left/Right axis title, Left/Right axis bounds, then one row per series cycling
+    `column, left` / `column, right` / `line, left` / `line, right`. Bounds are shown as one
+    line per axis (min and max fields); the dialog scrolls when taller than the screen.
 - **Axis scaling** (decided 2026-12-15): automatic by default (data range plus 5% margins;
   bars include 0). Optional manual bounds per chart: `value_min`/`value_max` for the value
   axis (y; x of `bar` charts) and `x_min`/`x_max` for scatter charts only (the others have
@@ -957,16 +976,18 @@ with the Kitty graphics protocol in a matplotlib-like style.
   step (`Op::SetCharts`, old/new list), and the cursor returns where it was.
 - **Chart dialog** (`<leader> p n` new, `<leader> p e` edit, mode `CHART SETUP`, dialog
   keymap): Type, Data (text), Series in, Names in, Labels in, Title (text), X/Y axis title,
-  Legend, Stacking, Markers, Value min/max, X min/max (as the type allows). New
+  right axis title, Legend, Stacking, Markers, value/right/x axis bounds, series styles (as
+  the type allows). New
   charts take the selection, or the current region around the cursor (an empty cell gives
   a hint); `enter` places a new chart two columns right of its data and selects it (chart
   mode). Each OK is one undo step. `<leader> p d` deletes the chart at the cursor.
 - Not moved by sorting, cut/paste or sheet renames (no sheet references in charts).
 - File: per sheet `charts:`, e.g.
   `- { type: line, data: A1:C13, anchor: E2, size: 60x18, header: true, labels: true,
-  title: Sales }`; `series_in: rows`, `legend: false`, `x_title`, `y_title`, `stacking:
-  stacked|percent`, `markers: true` and the bounds `value_min`, `value_max`, `x_min`,
-  `x_max` only when set. Unknown types, bad
+  title: Sales }`; `series_in: rows`, `legend: false`, `x_title`, `y_title`, `y2_title`,
+  `stacking: stacked|percent`, `markers: true`, `series: [{ type: column|line, axis:
+  left|right }, ...]` (combo) and the bounds `value_min`, `value_max`, `value2_min`,
+  `value2_max`, `x_min`, `x_max` only when set. Bad series types/axes are load errors. Unknown types, bad
   ranges/anchors and sizes out of range are load errors.
 
 ### Copy and paste

@@ -464,24 +464,40 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
   } else {
     "New chart"
   };
-  let label = |text: &str, focused: bool| {
-    let style = if focused { st.menu_selected } else { st.menu };
-    Span::styled(format!(" {text:<15}"), style)
-  };
+  let focus = |field: usize| d.field == field;
+  let style = |focused: bool| if focused { st.menu_selected } else { st.menu };
+  let label = |text: &str, focused: bool| Span::styled(format!(" {text:<15}"), style(focused));
   let input = |text: &str, focused: bool| {
-    let style = if focused { st.menu_selected } else { st.menu };
     let shown = if focused {
       format!(" {text}█")
     } else {
       format!(" {text}")
     };
-    Span::styled(shown, style)
+    Span::styled(shown, style(focused))
+  };
+  let text_line = |name: &str, field: usize, text: &str| {
+    Line::from(vec![label(name, focus(field)), input(text, focus(field))])
   };
   let c = &d.chart;
   let choice = |name: &str, field: usize, opts: &[&str], sel: usize| {
     let opts: Vec<String> = opts.iter().map(|o| o.to_string()).collect();
-    let mut spans = vec![label(name, d.field == field)];
-    spans.extend(choice_spans(&opts, sel, d.field == field, st));
+    let mut spans = vec![label(name, focus(field))];
+    spans.extend(choice_spans(&opts, sel, focus(field), st));
+    Line::from(spans)
+  };
+  // Min and max of one axis on one line; empty shows as "auto" (dimmed) unless focused.
+  let bounds_line = |name: &str, min_field: usize| {
+    let mut spans = vec![label(name, focus(min_field) || focus(min_field + 1))];
+    for (k, which) in ["min", "max"].iter().enumerate() {
+      let field = min_field + k;
+      let text = &d.bounds[field - ChartDialog::VALUE_MIN];
+      spans.push(Span::styled(format!(" {which}"), st.menu));
+      spans.push(if text.is_empty() && !focus(field) {
+        Span::styled(" auto     ", st.menu_disabled)
+      } else {
+        input(&format!("{text:<8}"), focus(field))
+      });
+    }
     Line::from(spans)
   };
   let kinds: Vec<&str> = ChartKind::ALL.iter().map(|k| k.name()).collect();
@@ -499,50 +515,72 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
   } else {
     first_col.to_string()
   };
-  let mut lines = vec![
-    choice("Type", ChartDialog::TYPE, &kinds, kind),
-    Line::from(vec![
-      label("Data", d.field == ChartDialog::DATA),
-      input(&d.range, d.field == ChartDialog::DATA),
-    ]),
-    choice(
-      "Series in",
+  let combo = c.kind == ChartKind::Combo;
+  let value_axis = match c.kind {
+    ChartKind::Bar => "Value axis (x)",
+    ChartKind::Combo => "Left axis",
+    _ => "Value axis",
+  };
+  // (field the line belongs to, line); lines of hidden fields are left out.
+  let mut rows: Vec<(usize, Line)> = vec![
+    (
+      ChartDialog::TYPE,
+      choice("Type", ChartDialog::TYPE, &kinds, kind),
+    ),
+    (
+      ChartDialog::DATA,
+      text_line("Data", ChartDialog::DATA, &d.range),
+    ),
+    (
       ChartDialog::SERIES_IN,
-      &["columns", "rows"],
-      c.by_rows as usize,
+      choice(
+        "Series in",
+        ChartDialog::SERIES_IN,
+        &["columns", "rows"],
+        c.by_rows as usize,
+      ),
     ),
-    choice(
-      "Names in",
+    (
       ChartDialog::HEADER,
-      &[first_line, "none"],
-      (!c.header) as usize,
+      choice(
+        "Names in",
+        ChartDialog::HEADER,
+        &[first_line, "none"],
+        (!c.header) as usize,
+      ),
     ),
-    choice(
-      "Labels in",
+    (
       ChartDialog::LABELS,
-      &[&labels_hint, "none"],
-      (!c.labels) as usize,
+      choice(
+        "Labels in",
+        ChartDialog::LABELS,
+        &[&labels_hint, "none"],
+        (!c.labels) as usize,
+      ),
     ),
-    Line::from(vec![
-      label("Title", d.field == ChartDialog::TITLE),
-      input(&c.title, d.field == ChartDialog::TITLE),
-    ]),
-  ];
-  // Fields that depend on the chart type.
-  for (field, line) in [
+    (
+      ChartDialog::TITLE,
+      text_line("Title", ChartDialog::TITLE, &c.title),
+    ),
     (
       ChartDialog::X_TITLE,
-      Line::from(vec![
-        label("X axis title", d.field == ChartDialog::X_TITLE),
-        input(&c.x_title, d.field == ChartDialog::X_TITLE),
-      ]),
+      text_line("X axis title", ChartDialog::X_TITLE, &c.x_title),
     ),
     (
       ChartDialog::Y_TITLE,
-      Line::from(vec![
-        label("Y axis title", d.field == ChartDialog::Y_TITLE),
-        input(&c.y_title, d.field == ChartDialog::Y_TITLE),
-      ]),
+      text_line(
+        if combo {
+          "Left axis title"
+        } else {
+          "Y axis title"
+        },
+        ChartDialog::Y_TITLE,
+        &c.y_title,
+      ),
+    ),
+    (
+      ChartDialog::Y2_TITLE,
+      text_line("Right axis title", ChartDialog::Y2_TITLE, &c.y2_title),
     ),
     (
       ChartDialog::LEGEND,
@@ -568,43 +606,61 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
     (
       ChartDialog::MARKERS,
       choice(
-        "Markers",
+        if combo { "Line markers" } else { "Markers" },
         ChartDialog::MARKERS,
         &["no", "yes"],
         c.markers as usize,
       ),
     ),
-  ] {
-    if d.shows(field) {
-      lines.push(line);
+    (
+      ChartDialog::VALUE_MIN,
+      bounds_line(value_axis, ChartDialog::VALUE_MIN),
+    ),
+    (
+      ChartDialog::VALUE2_MIN,
+      bounds_line("Right axis", ChartDialog::VALUE2_MIN),
+    ),
+    (
+      ChartDialog::X_MIN,
+      bounds_line("X axis", ChartDialog::X_MIN),
+    ),
+  ];
+  if combo {
+    for (i, name) in d.series_names.iter().enumerate() {
+      let field = ChartDialog::SERIES0 + i;
+      let st_i = c.combo.get(i).copied().unwrap_or_default();
+      let short: String = name.chars().take(14).collect();
+      rows.push((
+        field,
+        Line::from(
+          [label(&short, focus(field))]
+            .into_iter()
+            .chain(choice_spans(
+              &[format!("‹ {} ›", st_i.label())],
+              0,
+              focus(field),
+              st,
+            ))
+            .collect::<Vec<_>>(),
+        ),
+      ));
     }
   }
-  // Axis bounds: empty shows as "auto" (dimmed) unless focused.
-  let value_axis = if c.kind == ChartKind::Bar {
-    "Value (x)"
-  } else {
-    "Value (y)"
-  };
-  for (i, (field, name)) in [
-    (ChartDialog::VALUE_MIN, format!("{value_axis} min")),
-    (ChartDialog::VALUE_MAX, format!("{value_axis} max")),
-    (ChartDialog::X_MIN, "X min".to_string()),
-    (ChartDialog::X_MAX, "X max".to_string()),
-  ]
-  .into_iter()
-  .enumerate()
-  {
+  let mut lines = Vec::new();
+  let mut focused_line = 0;
+  for (field, line) in rows {
     if !d.shows(field) {
       continue;
     }
-    let focused = d.field == field;
-    let text = &d.bounds[i];
-    let value = if text.is_empty() && !focused {
-      Span::styled(" auto", st.menu_disabled)
-    } else {
-      input(text, focused)
-    };
-    lines.push(Line::from(vec![label(&name, focused), value]));
+    // A bounds line holds two fields.
+    let is_bounds = matches!(
+      field,
+      ChartDialog::VALUE_MIN | ChartDialog::VALUE2_MIN | ChartDialog::X_MIN
+    );
+    if d.field == field || (is_bounds && d.field == field + 1) {
+      focused_line = lines.len();
+    }
+    lines.push(line);
   }
   if c.kind == ChartKind::Pie {
     lines.push(Line::from(Span::styled(
@@ -627,8 +683,13 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
       st.menu_disabled,
     ))
   }]);
-  let inner = popup(f, title, 62, lines.len() as u16 + 2, st.menu);
-  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+  let inner = popup(f, title, 70, lines.len() as u16 + 2, st.menu);
+  // Taller than the screen: scroll so the focused field stays visible.
+  let scroll = (focused_line as u16 + 1).saturating_sub(inner.height);
+  f.render_widget(
+    Paragraph::new(lines).style(st.menu).scroll((scroll, 0)),
+    inner,
+  );
 }
 
 fn draw_sort_dialog(f: &mut Frame, app: &App) {
