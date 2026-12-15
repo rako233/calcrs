@@ -46,6 +46,9 @@ key bindings and on the command line.
 | `<leader> i` | italic | `toggle_italic` |
 | `Ctrl+U`, `<leader> u` | underline | `toggle_underline` |
 | `<leader> x` | clear formatting | `clear_format` |
+| `<leader> t o` / `t a` | border outline / all | `border_outline` / `border_all` |
+| `<leader> t b` / `t t` / `t l` / `t r` | border bottom / top / left / right | `border_bottom` / `border_top` / `border_left` / `border_right` |
+| `<leader> t n` | remove borders | `border_none` |
 | `<leader> f` | Format dialog | `format_dialog` |
 | `<leader> r` | range formats | `range_manager` |
 | `<leader> h n` | add conditional rule | `new_conditional_rule` |
@@ -85,7 +88,7 @@ key bindings and on the command line.
 | `Ctrl+N` | new workbook | `new_file` |
 | `<leader> e e` / `e i` | export / import (CSV, YAML, JSON) | `export` / `import` |
 | `<leader> e c` | export the sheet as CSV (quick) | `export_csv` |
-| `<leader> e p` | print to PDF | `print_pdf` |
+| `<leader> e p` | print to PDF (Print dialog) | `print_pdf` |
 | `<leader> o` | settings | `settings` |
 | `<leader> :` | command line | `command` |
 | `Ctrl+Q`, `<leader> q` | quit | `quit` |
@@ -138,8 +141,8 @@ previous, Go to…, Go to first cell, Edit note…, Delete note
 **Sheet**: New sheet, Rename sheet…, Delete sheet, Move left, Move right, Next sheet,
 Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column
 **Format**: Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
-rule…, Conditional formats…, Column wider, Column narrower, Fit column width, Hide rows,
-Hide columns, Unhide, Unhide all
+rule…, Conditional formats…, Column wider, Column narrower, Fit column width, Border
+outline, Borders all, Border bottom, No borders, Hide rows, Hide columns, Unhide, Unhide all
 **Data**: Sort ascending, Sort descending, Sort…, AutoFilter on/off, Filter column…, Clear
 filters, Validation…, Pick from list…, New chart…, Select chart, Edit chart…, Delete chart,
 Copy chart, Paste chart, Duplicate chart, Export chart as PNG…, Define name…, Names…

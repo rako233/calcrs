@@ -1,5 +1,6 @@
 //! Workbook file format: YAML, see CLAUDE.md "File format".
 
+use crate::pdf::{Orientation, Paper, PrintSettings};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
@@ -58,6 +59,12 @@ struct StyleData {
   /// `general`, `percent`, `date`, `time`, `datetime`.
   #[serde(skip_serializing_if = "Option::is_none")]
   number: Option<String>,
+  /// An Excel number format code (`'#,##0.00;[Red]-#,##0.00'`).
+  #[serde(skip_serializing_if = "Option::is_none")]
+  format: Option<String>,
+  /// Border sides: `all`, `none`, `top+bottom`, ...
+  #[serde(skip_serializing_if = "Option::is_none")]
+  border: Option<String>,
 }
 
 impl From<&Format> for StyleData {
@@ -73,6 +80,8 @@ impl From<&Format> for StyleData {
       decimals: f.decimals,
       thousands: f.thousands,
       number: f.number.map(|k| k.name().to_string()),
+      format: f.code.map(|c| c.text().to_string()),
+      border: f.border.map(crate::format::border::name),
     }
   }
 }
@@ -99,6 +108,22 @@ impl StyleData {
     if self.decimals.is_some_and(|d| d > MAX_DECIMALS) {
       bail!("style '{name}': decimals must be 0..={MAX_DECIMALS}");
     }
+    let code = match &self.format {
+      None => None,
+      Some(c) => {
+        crate::numfmt::check(c)
+          .map_err(|e| anyhow::anyhow!("style '{name}': format '{c}': {e}"))?;
+        Some(crate::numfmt::Code::new(c))
+      }
+    };
+    let border = self
+      .border
+      .as_deref()
+      .map(|b| {
+        crate::format::border::parse(b)
+          .with_context(|| format!("style '{name}': invalid border '{b}'"))
+      })
+      .transpose()?;
     Ok(Format {
       fg: color(&self.fg)?,
       bg: color(&self.bg)?,
@@ -110,6 +135,8 @@ impl StyleData {
       decimals: self.decimals,
       thousands: self.thousands,
       number,
+      code,
+      border,
     })
   }
 }
@@ -132,6 +159,13 @@ pub fn style_name(f: &Format) -> String {
     f.decimals.map(|d| format!("dec{d}")),
     flag(f.thousands, "thousands"),
     f.number.map(|k| k.name().to_string()),
+    f.code.map(|c| code_name(&c.text())),
+    f.border.map(|b| {
+      format!(
+        "border-{}",
+        crate::format::border::name(b).replace('+', "-")
+      )
+    }),
   ]
   .into_iter()
   .flatten()
@@ -141,6 +175,23 @@ pub fn style_name(f: &Format) -> String {
   } else {
     parts.join("_")
   }
+}
+
+/// `fmt-0-00-kg-1f3a`: the code's letters and digits plus a hash of it (codes that differ
+/// only in punctuation get different names).
+fn code_name(code: &str) -> String {
+  let mut h: u32 = 0x811c_9dc5;
+  for b in code.bytes() {
+    h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+  }
+  let words: Vec<String> = code
+    .split(|c: char| !c.is_alphanumeric())
+    .filter(|w| !w.is_empty())
+    .map(str::to_lowercase)
+    .collect();
+  let mut base = words.join("-");
+  base.truncate(24);
+  format!("fmt-{base}-{:04x}", h & 0xffff)
 }
 
 /// Register a format in the style table and return its name.
@@ -175,6 +226,93 @@ struct SeriesFile {
   kind: String,
   /// `left` or `right`.
   axis: String,
+}
+
+/// Page setup of a sheet; only values that differ from the defaults are written.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct PrintFile {
+  #[serde(skip_serializing_if = "Option::is_none")]
+  paper: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  orientation: Option<String>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  fit_width: bool,
+  /// `1` or `1:2` (row numbers).
+  #[serde(skip_serializing_if = "Option::is_none")]
+  repeat_rows: Option<String>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  headings: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  gridlines: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  area: Option<String>,
+}
+
+impl PrintFile {
+  fn from_settings(p: &PrintSettings) -> Option<Self> {
+    if *p == PrintSettings::default() {
+      return None;
+    }
+    Some(Self {
+      paper: (p.paper != Paper::A4).then(|| p.paper.name().into()),
+      orientation: (p.orientation != Orientation::Auto).then(|| p.orientation.name().into()),
+      fit_width: p.fit_width,
+      repeat_rows: p.repeat_rows.map(|(a, b)| {
+        if a == b {
+          format!("{}", a + 1)
+        } else {
+          format!("{}:{}", a + 1, b + 1)
+        }
+      }),
+      headings: p.headings,
+      gridlines: (!p.gridlines).then_some(false),
+      area: p.area.map(|(lo, hi)| format!("{lo}:{hi}")),
+    })
+  }
+
+  fn to_settings(&self, sheet: &str) -> anyhow::Result<PrintSettings> {
+    let what = |k: &str, v: &str| format!("sheet '{sheet}': invalid print {k} '{v}'");
+    Ok(PrintSettings {
+      paper: match &self.paper {
+        None => Paper::A4,
+        Some(p) => Paper::parse(p).with_context(|| what("paper", p))?,
+      },
+      orientation: match &self.orientation {
+        None => Orientation::Auto,
+        Some(o) => Orientation::parse(o).with_context(|| what("orientation", o))?,
+      },
+      fit_width: self.fit_width,
+      repeat_rows: match &self.repeat_rows {
+        None => None,
+        Some(r) => Some(parse_rows(r).with_context(|| what("repeat_rows", r))?),
+      },
+      headings: self.headings,
+      gridlines: self.gridlines.unwrap_or(true),
+      area: match &self.area {
+        None => None,
+        Some(a) => Some(parse_range(&a.to_ascii_uppercase()).with_context(|| what("area", a))?),
+      },
+    })
+  }
+}
+
+/// `3` or `1:2` (row numbers from 1) -> 0-based first and last row.
+pub fn parse_rows(s: &str) -> Option<(u32, u32)> {
+  let num = |t: &str| {
+    t.trim()
+      .parse::<u32>()
+      .ok()
+      .filter(|n| *n >= 1)
+      .map(|n| n - 1)
+  };
+  match s.split_once(':') {
+    Some((a, b)) => {
+      let (a, b) = (num(a)?, num(b)?);
+      Some((a.min(b), a.max(b)))
+    }
+    None => num(s).map(|n| (n, n)),
+  }
 }
 
 /// A data validation rule.
@@ -583,6 +721,8 @@ struct SheetData {
   filter: Option<FilterFile>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   validation: Vec<ValidationFile>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  print: Option<PrintFile>,
   #[serde(default)]
   cells: Cells,
 }
@@ -756,6 +896,7 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
         charts: s.charts.iter().map(ChartFile::from).collect(),
         hidden_rows: s.hidden_rows.iter().map(|r| r + 1).collect(),
         hidden_columns: s.hidden_cols.iter().map(|c| col_to_letters(*c)).collect(),
+        print: PrintFile::from_settings(&s.print),
         validation: s
           .validation
           .iter()
@@ -966,6 +1107,10 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       filter,
       validation,
       notes,
+      print: match &s.print {
+        None => PrintSettings::default(),
+        Some(p) => p.to_settings(&sheet_name)?,
+      },
       name: s.name,
       cells,
       formats,

@@ -15,7 +15,7 @@ use crate::dialog::{
   ChartDialog, FormatDialog, Level, NameDialog, Outcome, RuleDialog, SettingsDialog, SortDialog,
   SortKey, TransferDialog,
 };
-use crate::dialog::{FilterDialog, ReplaceDialog, ReplaceScope, ValidationDialog};
+use crate::dialog::{FilterDialog, PrintDialog, ReplaceDialog, ReplaceScope, ValidationDialog};
 use crate::file;
 use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
 use crate::formula::help;
@@ -124,6 +124,8 @@ pub enum Mode {
   Filter,
   /// The data validation dialog (`App::validation_dialog`).
   Validation,
+  /// The Print dialog (`App::print_dialog`).
+  Print,
   /// Picking a value of a list rule (`App::pick_items`), `item` selected.
   Pick {
     item: usize,
@@ -202,6 +204,7 @@ impl Mode {
       Mode::Replace => "REPLACE",
       Mode::Filter => "FILTER",
       Mode::Validation => "VALIDATION",
+      Mode::Print => "PRINT",
       Mode::Pick { .. } => "PICK",
     }
   }
@@ -224,6 +227,7 @@ impl Mode {
       | Mode::Replace
       | Mode::Filter
       | Mode::Validation
+      | Mode::Print
       | Mode::Pick { .. } => KeyMode::Dialog,
       Mode::Chart { .. } => KeyMode::Chart,
     }
@@ -401,6 +405,8 @@ pub struct App {
   pub rule_dialog: Option<RuleDialog>,
   /// State of the Sort dialog while it is open.
   pub sort_dialog: Option<SortDialog>,
+  /// State of the Print dialog while it is open.
+  pub print_dialog: Option<PrintDialog>,
   /// State of the validation dialog while it is open; values of the list picker.
   pub validation_dialog: Option<ValidationDialog>,
   pub pick_items: Vec<String>,
@@ -474,6 +480,7 @@ impl App {
       replace_dialog: None,
       filter_dialog: None,
       validation_dialog: None,
+      print_dialog: None,
       pick_items: Vec::new(),
       chart_clip: None,
       chart_session: None,
@@ -718,6 +725,11 @@ impl App {
           d.type_char(c);
         }
       }
+      Mode::Print => {
+        if let Some(d) = self.print_dialog.as_mut() {
+          d.type_char(c);
+        }
+      }
       Mode::Pick { .. } => {}
     }
   }
@@ -792,6 +804,7 @@ impl App {
       Mode::Replace => self.run_replace(a),
       Mode::Filter => self.run_filter(a),
       Mode::Validation => self.run_validation(a),
+      Mode::Print => self.run_print(a),
       Mode::Pick { item } => self.run_pick(a, item),
     }
   }
@@ -1259,10 +1272,7 @@ impl App {
       Action::GoTo => self.start_prompt(PromptKind::GoTo, ""),
       Action::Command => self.start_prompt(PromptKind::Command, ""),
       Action::Settings => self.open_settings(),
-      Action::PrintPdf => {
-        let name = self.export_suggestion(".pdf");
-        self.start_prompt(PromptKind::PrintPdf { overwrite: false }, &name);
-      }
+      Action::PrintPdf => self.open_print_dialog(),
       Action::ExportCsv => {
         let name = self.csv_suggestion();
         self.start_prompt(PromptKind::ExportCsv { overwrite: false }, &name);
@@ -1309,6 +1319,13 @@ impl App {
       }),
       // Removes cell-level formats only; range and sheet formats stay.
       Action::ClearFormat => self.change_format(|_, _| Format::default()),
+      Action::BorderOutline
+      | Action::BorderAll
+      | Action::BorderBottom
+      | Action::BorderTop
+      | Action::BorderLeft
+      | Action::BorderRight
+      | Action::BorderNone => self.borders(a),
       Action::FormatDialog => self.open_format_dialog(),
       Action::SortAscending => self.sort(false),
       Action::SortDescending => self.sort(true),
@@ -2038,6 +2055,53 @@ impl App {
   /// Change the cell-level format of all selected cells as one undo step. `change` gets the
   /// cursor cell's effective format and the cell's own format. Values equal to what the cell
   /// inherits are dropped, so toggling back leaves no explicit value.
+  /// Borders on the selection (cell level, one undo step): sides are added to what the
+  /// cells show (outline / one edge of the selection / all sides of every cell), or all
+  /// removed.
+  fn borders(&mut self, a: Action) {
+    use crate::format::border::*;
+    let loc = self.location();
+    let sheet = self.active_sheet;
+    let (lo, hi) = self.selection();
+    let mut ops = Vec::new();
+    for addr in self.selected_cells() {
+      let edge = |side: u8| match side {
+        TOP if addr.row == lo.row => TOP,
+        BOTTOM if addr.row == hi.row => BOTTOM,
+        LEFT if addr.col == lo.col => LEFT,
+        RIGHT if addr.col == hi.col => RIGHT,
+        _ => 0,
+      };
+      let shown = self.book.effective_format(sheet, addr).border.unwrap_or(0);
+      let mask = match a {
+        Action::BorderAll => shown | ALL,
+        Action::BorderNone => 0,
+        Action::BorderOutline => shown | edge(TOP) | edge(BOTTOM) | edge(LEFT) | edge(RIGHT),
+        Action::BorderBottom => shown | edge(BOTTOM),
+        Action::BorderTop => shown | edge(TOP),
+        Action::BorderLeft => shown | edge(LEFT),
+        _ => shown | edge(RIGHT),
+      };
+      let old = self.book.format(sheet, addr);
+      let inherited = self.book.inherited_format(sheet, addr);
+      let new = Format {
+        border: Some(mask),
+        ..old
+      }
+      .without_inherited(&inherited);
+      if new != old {
+        self.book.set_format(sheet, addr, new);
+        ops.push(Op::SetFormat {
+          sheet: loc.sheet,
+          addr,
+          old,
+          new,
+        });
+      }
+    }
+    self.history.record(ops, loc);
+  }
+
   fn change_format(&mut self, change: impl Fn(Format, Format) -> Format) {
     let loc = self.location();
     let sheet = self.active_sheet;
@@ -3177,6 +3241,8 @@ impl App {
   /// Export the active sheet's data as CSV. An existing file is only overwritten after the
   /// prompt asked again (`overwrite`).
   /// Print the selection, or the sheet's used area (with its charts), to a PDF file.
+  /// Print (command line): the selection, else the sheet's print area, else its used area,
+  /// with the sheet's page setup.
   fn print_pdf(&mut self, name: &str, overwrite: bool) {
     let path = expand_path_ext(name, ".pdf");
     if path.exists() && !overwrite {
@@ -3187,8 +3253,95 @@ impl App {
     let range = if self.has_range() {
       Some(self.selection())
     } else {
-      pdf::used_range(&self.book, sheet)
+      self.book.sheets[sheet]
+        .print
+        .area
+        .or_else(|| pdf::used_range(&self.book, sheet))
     };
+    self.write_pdf(&path, range);
+  }
+
+  /// Open the Print dialog: the selection (or the sheet's print area) and its page setup.
+  fn open_print_dialog(&mut self) {
+    let sheet = self.active_sheet;
+    let settings = self.book.sheets[sheet].print;
+    let area = if self.has_range() {
+      let (lo, hi) = self.selection();
+      format!("{lo}:{hi}")
+    } else {
+      settings
+        .area
+        .map_or(String::new(), |(lo, hi)| format!("{lo}:{hi}"))
+    };
+    let file = self.export_suggestion(".pdf");
+    self.print_dialog = Some(PrintDialog::new(area, settings, file));
+    self.mode = Mode::Print;
+  }
+
+  /// Keys of the Print dialog: OK stores the page setup with the sheet (one undo step when
+  /// it changed) and prints.
+  fn run_print(&mut self, a: Action) {
+    let Some(d) = self.print_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => d.delete(),
+      Action::DialogCancel => {
+        self.print_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      Action::DialogOk => {
+        let settings = match d.result() {
+          Ok(s) => s,
+          Err(e) => {
+            self.message = Some(e);
+            return;
+          }
+        };
+        let path = expand_path_ext(d.file.trim(), ".pdf");
+        if path.exists() && !d.overwrite {
+          d.overwrite = true;
+          let key = self
+            .keymap
+            .key_for(KeyMode::Dialog, Action::DialogOk)
+            .unwrap_or_default();
+          self.message = Some(format!(
+            "{} exists: {key} again overwrites it",
+            path.display()
+          ));
+          return;
+        }
+        self.print_dialog = None;
+        self.mode = Mode::Navigate;
+        let sheet = self.active_sheet;
+        let old = self.book.sheets[sheet].print;
+        if old != settings {
+          let loc = self.location();
+          self.book.sheets[sheet].print = settings;
+          self.history.record(
+            vec![Op::SetPrint {
+              sheet: loc.sheet,
+              old,
+              new: settings,
+            }],
+            loc,
+          );
+        }
+        let range = settings.area.or_else(|| pdf::used_range(&self.book, sheet));
+        self.write_pdf(&path, range);
+      }
+      _ => {}
+    }
+  }
+
+  /// Print a range of the active sheet with its page setup (and its charts) to a PDF.
+  fn write_pdf(&mut self, path: &std::path::Path, range: Option<(CellAddr, CellAddr)>) {
+    let sheet = self.active_sheet;
     let Some((lo, hi)) = range else {
       self.message = Some("Nothing to print on this sheet".into());
       return;
@@ -3218,7 +3371,9 @@ impl App {
       })
       .collect();
     let title = self.book.sheets[sheet].name.clone();
+    let settings = self.book.sheets[sheet].print;
     let (bytes, pages) = pdf::print(pdf::PrintJob {
+      settings: &settings,
       book: &self.book,
       sheet,
       lo,
@@ -3227,7 +3382,7 @@ impl App {
       title,
       charts,
     });
-    self.message = Some(match file::write_bytes_atomic(&path, &bytes) {
+    self.message = Some(match file::write_bytes_atomic(path, &bytes) {
       Ok(()) => format!(
         "Printed {lo}:{hi} to {} ({pages} page{})",
         path.display(),
@@ -4776,6 +4931,75 @@ mod tests {
   }
 
   #[test]
+  fn format_codes_and_borders() {
+    use crate::format::border::*;
+    let mut app = app();
+    fill(&mut app, "A", &["-1234.5", "0", "x"]);
+    // A format code typed in the dialog (accelerator letters go into the code field).
+    app.anchor = Some(addr("A1"));
+    app.cursor = addr("A3");
+    press(&mut app, "ctrl+space f");
+    chars(&mut app, "c");
+    assert_eq!(
+      app.dialog.as_ref().unwrap().focused(),
+      crate::dialog::Field::Code
+    );
+    chars(&mut app, "#,##0.0;[Red](#,##0.0);\"zero\";\"<\"@\">\"");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    let show = |app: &App, a: &str| {
+      let f = app.book.display_format(0, addr(a));
+      (
+        crate::format::display_value(app.book.value(0, addr(a)), &f, &app.numbers),
+        f.fg,
+      )
+    };
+    assert_eq!(
+      show(&app, "A1"),
+      ("(1,234.5)".into(), Some(crate::format::Color::Ansi(1)))
+    );
+    assert_eq!(show(&app, "A2").0, "zero");
+    assert_eq!(show(&app, "A3").0, "<x>");
+    // A bad code is refused.
+    press(&mut app, "ctrl+space f");
+    chars(&mut app, "c");
+    chars(&mut app, "\"open");
+    press(&mut app, "enter");
+    assert!(app.message.as_deref().unwrap().starts_with("Format code:"));
+    press(&mut app, "esc");
+    // Borders: outline of B2:C3, then all on B2, bottom on C3, none on C2.
+    app.anchor = Some(addr("B2"));
+    app.cursor = addr("C3");
+    press(&mut app, "ctrl+space t o");
+    let b = |app: &App, a: &str| app.book.format(0, addr(a)).border;
+    assert_eq!(b(&app, "B2"), Some(TOP | LEFT));
+    assert_eq!(b(&app, "C2"), Some(TOP | RIGHT));
+    assert_eq!(b(&app, "B3"), Some(BOTTOM | LEFT));
+    assert_eq!(b(&app, "C3"), Some(BOTTOM | RIGHT));
+    app.anchor = None;
+    app.cursor = addr("B2");
+    press(&mut app, "ctrl+space t a");
+    assert_eq!(b(&app, "B2"), Some(ALL));
+    app.cursor = addr("C2");
+    press(&mut app, "ctrl+space t n");
+    assert_eq!(b(&app, "C2"), None, "none where nothing is inherited");
+    press(&mut app, "ctrl+z");
+    assert_eq!(b(&app, "C2"), Some(TOP | RIGHT));
+    // The file keeps both.
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(yaml.contains("    border: top+right\n"), "{yaml}");
+    assert!(
+      yaml.contains("    format: '#,##0.0;[Red](#,##0.0);\"zero\";\"<\"@\">\"'\n"),
+      "{yaml}"
+    );
+    let back = file::from_yaml(&yaml).unwrap();
+    for a in ["A1", "B2", "C2", "C3"] {
+      assert_eq!(back.format(0, addr(a)), app.book.format(0, addr(a)), "{a}");
+    }
+    assert!(file::from_yaml(&yaml.replace("border: top+right", "border: diagonal")).is_err());
+  }
+
+  #[test]
   fn format_dialog_cancel_and_incomplete_color() {
     let numbers = NumberSettings::default();
     let mut app = App::new(Settings {
@@ -5466,8 +5690,9 @@ mod tests {
     std::fs::create_dir_all(&dir).unwrap();
     app.path = Some(dir.join("book.sheet.yaml"));
     press(&mut app, "ctrl+space e p");
+    assert_eq!(app.mode, Mode::Print);
     assert_eq!(
-      app.prompt.as_string(),
+      app.print_dialog.as_ref().unwrap().file,
       dir.join("book-Sheet1.pdf").display().to_string()
     );
     press(&mut app, "enter");
@@ -5475,7 +5700,57 @@ mod tests {
       app.message.as_deref(),
       Some("Nothing to print on this sheet")
     );
+    // The dialog: Letter, repeat row 1, area A1:A2; kept with the sheet (one undo step).
     fill(&mut app, "A", &["x", "1"]);
+    press(&mut app, "ctrl+space e p");
+    let d = app.print_dialog.as_mut().unwrap();
+    d.field = crate::dialog::PrintDialog::AREA;
+    chars(&mut app, "a1:a2");
+    press(&mut app, "down right down down down");
+    chars(&mut app, "1");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    let p = app.book.sheets[0].print;
+    assert_eq!(p.paper, crate::pdf::Paper::Letter);
+    assert_eq!(p.repeat_rows, Some((0, 0)));
+    assert_eq!(p.area, Some((addr("A1"), addr("A2"))));
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Printed A1:A2 to")
+    );
+    // Again: the file exists, a second Enter overwrites.
+    press(&mut app, "ctrl+space e p enter");
+    assert_eq!(app.mode, Mode::Print);
+    assert!(app.message.as_deref().unwrap().contains("exists"));
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate);
+    // A bad value is refused.
+    press(&mut app, "ctrl+space e p");
+    app.print_dialog.as_mut().unwrap().repeat = "x".into();
+    press(&mut app, "enter");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Rows to repeat")
+    );
+    press(&mut app, "esc");
+    // File round trip; undo.
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(
+      yaml.contains("  print:\n    paper: letter\n    repeat_rows: '1'\n    area: A1:A2\n"),
+      "{yaml}"
+    );
+    assert_eq!(file::from_yaml(&yaml).unwrap().sheets[0].print, p);
+    press(&mut app, "ctrl+z");
+    assert_eq!(
+      app.book.sheets[0].print,
+      crate::pdf::PrintSettings::default()
+    );
     command(
       &mut app,
       &format!("print_pdf {}", dir.join("out").display()),

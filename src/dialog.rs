@@ -11,6 +11,7 @@ use crate::date::DateStyle;
 use crate::file::parse_range;
 use crate::filter::ColumnFilter;
 use crate::format::{Align, Color, Format, MAX_DECIMALS, NumberKind};
+use crate::pdf::{Orientation, Paper, PrintSettings};
 use crate::transfer::DataFormat;
 use crate::validation::{Validation, ValidationKind};
 
@@ -38,10 +39,12 @@ pub enum Field {
   Number,
   Decimals,
   Thousands,
+  Code,
+  Border,
 }
 
 impl Field {
-  pub const ALL: [Field; 11] = [
+  pub const ALL: [Field; 13] = [
     Field::ApplyTo,
     Field::Fg,
     Field::Bg,
@@ -53,6 +56,8 @@ impl Field {
     Field::Number,
     Field::Decimals,
     Field::Thousands,
+    Field::Code,
+    Field::Border,
   ];
 
   /// Label; `&` marks the accelerator letter (unique, checked by a test).
@@ -69,6 +74,8 @@ impl Field {
       Field::Number => "&Number",
       Field::Decimals => "&Decimals",
       Field::Thousands => "T&housands",
+      Field::Code => "Format &code",
+      Field::Border => "Bo&rder",
     }
   }
 }
@@ -143,7 +150,25 @@ pub struct FormatDialog {
   pub truecolor: bool,
   /// Editing the format of a conditional rule (its description): "Apply to" is fixed.
   pub for_rule: Option<String>,
+  /// Text of the format code field (empty = inherit).
+  pub code_text: String,
 }
+
+/// Border choices of the Format dialog: inherit, none, all, then single sides and pairs.
+pub const BORDER_CHOICES: [Option<u8>; 9] = {
+  use crate::format::border::*;
+  [
+    None,
+    Some(0),
+    Some(ALL),
+    Some(BOTTOM),
+    Some(TOP),
+    Some(LEFT),
+    Some(RIGHT),
+    Some(TOP | BOTTOM),
+    Some(LEFT | RIGHT),
+  ]
+};
 
 impl FormatDialog {
   pub fn new(level: Level, range: (CellAddr, CellAddr), truecolor: bool) -> Self {
@@ -159,6 +184,7 @@ impl FormatDialog {
       from_manager: false,
       truecolor,
       for_rule: None,
+      code_text: String::new(),
     }
   }
 
@@ -172,6 +198,7 @@ impl FormatDialog {
     self.initial = f;
     self.fg = ColorEdit::load(f.fg);
     self.bg = ColorEdit::load(f.bg);
+    self.code_text = f.code.map_or(String::new(), |c| c.text().to_string());
   }
 
   /// The edited format, or an error message (incomplete custom color).
@@ -184,9 +211,17 @@ impl FormatDialog {
       .bg
       .value()
       .map_err(|_| "Background: custom color needs 6 hex digits".to_string())?;
+    let code = match self.code_text.trim() {
+      "" => None,
+      t => {
+        crate::numfmt::check(t).map_err(|e| format!("Format code: {e}"))?;
+        Some(crate::numfmt::Code::new(t))
+      }
+    };
     Ok(Format {
       fg,
       bg,
+      code,
       ..self.format
     })
   }
@@ -231,6 +266,8 @@ impl FormatDialog {
           .collect();
         f.decimals = cycle(&opts, f.decimals, step);
       }
+      Field::Code => {}
+      Field::Border => f.border = cycle(&BORDER_CHOICES, f.border, step),
     }
     Outcome::None
   }
@@ -260,12 +297,20 @@ impl FormatDialog {
       Field::Number => f.number = None,
       Field::Decimals => f.decimals = None,
       Field::Thousands => f.thousands = None,
+      Field::Code => {
+        self.code_text.pop();
+      }
+      Field::Border => f.border = None,
     }
   }
 
   /// A typed character: space changes the field, hex digits go into a custom color being
   /// edited, other letters jump to the field with that accelerator.
   pub fn type_char(&mut self, c: char) -> Outcome {
+    if self.focused() == Field::Code {
+      self.code_text.push(c);
+      return Outcome::None;
+    }
     if c == ' ' {
       return self.change(1);
     }
@@ -792,6 +837,113 @@ impl ChartDialog {
       series_colors: colors,
       scale,
       ..c.clone()
+    })
+  }
+}
+
+/// The Print dialog: what to print, the sheet's page setup and the PDF file.
+#[derive(Debug, Clone)]
+pub struct PrintDialog {
+  /// Print area text (empty = the used area).
+  pub area: String,
+  pub settings: PrintSettings,
+  /// Repeated rows text (`1` or `1:2`, empty = none).
+  pub repeat: String,
+  pub file: String,
+  pub field: usize,
+  /// The file exists and the user was told so: the next OK overwrites.
+  pub overwrite: bool,
+}
+
+impl PrintDialog {
+  pub const AREA: usize = 0;
+  pub const PAPER: usize = 1;
+  pub const ORIENTATION: usize = 2;
+  pub const FIT: usize = 3;
+  pub const REPEAT: usize = 4;
+  pub const HEADINGS: usize = 5;
+  pub const GRID: usize = 6;
+  pub const FILE: usize = 7;
+  pub const FIELDS: usize = 8;
+
+  pub fn new(area: String, settings: PrintSettings, file: String) -> Self {
+    let repeat = settings.repeat_rows.map_or(String::new(), |(a, b)| {
+      if a == b {
+        format!("{}", a + 1)
+      } else {
+        format!("{}:{}", a + 1, b + 1)
+      }
+    });
+    Self {
+      area,
+      settings,
+      repeat,
+      file,
+      field: Self::FILE,
+      overwrite: false,
+    }
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    self.field = (self.field as isize + step).rem_euclid(Self::FIELDS as isize) as usize;
+  }
+
+  pub fn change(&mut self, step: isize) {
+    let s = &mut self.settings;
+    match self.field {
+      Self::PAPER => s.paper = cycle(&Paper::ALL, s.paper, step),
+      Self::ORIENTATION => s.orientation = cycle(&Orientation::ALL, s.orientation, step),
+      Self::FIT => s.fit_width = !s.fit_width,
+      Self::HEADINGS => s.headings = !s.headings,
+      Self::GRID => s.gridlines = !s.gridlines,
+      _ => {}
+    }
+  }
+
+  fn text(&mut self) -> Option<&mut String> {
+    match self.field {
+      Self::AREA => Some(&mut self.area),
+      Self::REPEAT => Some(&mut self.repeat),
+      Self::FILE => Some(&mut self.file),
+      _ => None,
+    }
+  }
+
+  pub fn type_char(&mut self, c: char) {
+    self.overwrite = false;
+    match self.text() {
+      Some(t) => t.push(c),
+      None if c == ' ' => self.change(1),
+      None => {}
+    }
+  }
+
+  pub fn delete(&mut self) {
+    self.overwrite = false;
+    if let Some(t) = self.text() {
+      t.pop();
+    }
+  }
+
+  /// The page setup with the area and repeated rows, or what is wrong.
+  pub fn result(&self) -> Result<PrintSettings, String> {
+    let area = match self.area.trim() {
+      "" => None,
+      t => Some(parse_range(&t.to_ascii_uppercase()).ok_or_else(|| format!("Invalid area: {t}"))?),
+    };
+    let repeat_rows = match self.repeat.trim() {
+      "" => None,
+      t => Some(
+        crate::file::parse_rows(t).ok_or_else(|| format!("Rows to repeat: 1 or 1:2, not {t}"))?,
+      ),
+    };
+    if self.file.trim().is_empty() {
+      return Err("Enter a file name".into());
+    }
+    Ok(PrintSettings {
+      area,
+      repeat_rows,
+      ..self.settings
     })
   }
 }

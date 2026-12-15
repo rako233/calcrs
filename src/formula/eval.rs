@@ -44,6 +44,12 @@ impl Grid {
   }
 }
 
+/// Functions that return a reference (usable as ranges, see `Ctx::reference`).
+pub const REF_FUNCTIONS: &[&str] = &["OFFSET", "INDIRECT", "CHOOSE"];
+
+/// Largest 0-based row/column index a computed reference may reach.
+const MAX_INDEX: i64 = 1_048_575;
+
 pub struct Ctx<'a> {
   pub book: &'a dyn Lookup,
   /// The sheet the formula lives on; references without sheet name point here.
@@ -109,6 +115,15 @@ impl Ctx<'_> {
   }
 
   pub fn eval_arg(&self, e: &Expr) -> Arg {
+    if let Expr::Call(f, _) = e
+      && REF_FUNCTIONS.contains(&f.as_str())
+    {
+      return match self.reference(e) {
+        Some(Ok((id, lo, hi))) => Arg::Refs(self.block(id, lo, hi)),
+        Some(Err(err)) => Arg::Scalar(Value::Error(err)),
+        None => Arg::Scalar(self.eval(e)),
+      };
+    }
     match e {
       Expr::Ref { .. } => Arg::Refs(vec![self.eval(e)]),
       Expr::Range { sheet, start, end } => match self.range(sheet, start, end) {
@@ -126,6 +141,17 @@ impl Ctx<'_> {
 
   /// An argument as a rectangle: a range keeps its shape; a reference or a value is 1x1.
   pub fn grid(&self, e: &Expr) -> Result<Grid, ErrorKind> {
+    if let Expr::Call(f, _) = e
+      && REF_FUNCTIONS.contains(&f.as_str())
+      && let Some(r) = self.reference(e)
+    {
+      let (id, lo, hi) = r?;
+      return Ok(Grid {
+        rows: (hi.row - lo.row + 1) as usize,
+        cols: (hi.col - lo.col + 1) as usize,
+        values: self.block(id, lo, hi),
+      });
+    }
     match e {
       Expr::Range { sheet, start, end } => {
         let (a, b) = (
@@ -155,6 +181,95 @@ impl Ctx<'_> {
         cols: 1,
         values: vec![self.eval(e)],
       }),
+    }
+  }
+
+  /// The cells an expression refers to (sheet, top-left, bottom-right): a reference, a
+  /// range, a name, or what `OFFSET`, `INDIRECT` and `CHOOSE` return. `None` when it is not a
+  /// reference at all.
+  pub fn reference(&self, e: &Expr) -> Option<Result<(SheetId, CellAddr, CellAddr), ErrorKind>> {
+    use ErrorKind::{Name, Ref, Value as Val};
+    Some(match e {
+      Expr::Ref { sheet, cell } => (|| {
+        let a = self.at(cell).ok_or(Ref)?;
+        Ok((self.resolve(sheet).ok_or(Ref)?, a, a))
+      })(),
+      Expr::Range { sheet, start, end } => (|| {
+        let (a, b) = (self.at(start).ok_or(Ref)?, self.at(end).ok_or(Ref)?);
+        let lo = CellAddr::new(a.col.min(b.col), a.row.min(b.row));
+        let hi = CellAddr::new(a.col.max(b.col), a.row.max(b.row));
+        Ok((self.resolve(sheet).ok_or(Ref)?, lo, hi))
+      })(),
+      Expr::Name(n) => match self.book.name(n) {
+        Some(Some(t)) => Ok(t),
+        Some(None) => Err(Ref),
+        None => Err(Name),
+      },
+      Expr::RefError => Err(Ref),
+      Expr::Call(f, args) => match f.as_str() {
+        "OFFSET" if (3..=5).contains(&args.len()) => self.offset_ref(args),
+        "INDIRECT" if (1..=2).contains(&args.len()) => self.indirect_ref(args),
+        "CHOOSE" if args.len() >= 2 => match self.eval(&args[0]).as_number() {
+          Ok(i) if i >= 1.0 && (i as usize) < args.len() => {
+            return self.reference(&args[i as usize]);
+          }
+          Ok(_) => Err(Val),
+          Err(e) => Err(e),
+        },
+        _ => return None,
+      },
+      _ => return None,
+    })
+  }
+
+  /// `OFFSET(reference, rows, cols, [height], [width])`.
+  fn offset_ref(&self, args: &[Expr]) -> Result<(SheetId, CellAddr, CellAddr), ErrorKind> {
+    let (id, lo, hi) = self.reference(&args[0]).ok_or(ErrorKind::Value)??;
+    let int = |i: usize, default: f64| -> Result<i64, ErrorKind> {
+      match args.get(i) {
+        Some(e) => Ok(self.eval(e).as_number()?.trunc() as i64),
+        None => Ok(default as i64),
+      }
+    };
+    let (dr, dc) = (int(1, 0.0)?, int(2, 0.0)?);
+    let h = int(3, f64::from(hi.row - lo.row + 1))?;
+    let w = int(4, f64::from(hi.col - lo.col + 1))?;
+    if h < 1 || w < 1 {
+      return Err(ErrorKind::Ref);
+    }
+    let (r, c) = (i64::from(lo.row) + dr, i64::from(lo.col) + dc);
+    let (r2, c2) = (r + h - 1, c + w - 1);
+    if r < 0 || c < 0 || r2 > MAX_INDEX || c2 > MAX_INDEX {
+      return Err(ErrorKind::Ref);
+    }
+    Ok((
+      id,
+      CellAddr::new(c as u32, r as u32),
+      CellAddr::new(c2 as u32, r2 as u32),
+    ))
+  }
+
+  /// `INDIRECT(text, [a1])`: a reference, range or name given as text (A1 style only).
+  fn indirect_ref(&self, args: &[Expr]) -> Result<(SheetId, CellAddr, CellAddr), ErrorKind> {
+    if let Some(e) = args.get(1)
+      && !self.eval(e).as_bool()?
+    {
+      return Err(ErrorKind::Ref);
+    }
+    let text = self.eval(&args[0]).as_text()?;
+    let e = crate::formula::parse(text.trim()).map_err(|_| ErrorKind::Ref)?;
+    // References in the text are taken as written (no shifting).
+    let ctx = Ctx {
+      book: self.book,
+      sheet: self.sheet,
+      cell: self.cell,
+      offset: (0, 0),
+    };
+    match &e {
+      Expr::Ref { .. } | Expr::Range { .. } | Expr::Name(_) => {
+        ctx.reference(&e).ok_or(ErrorKind::Ref)?
+      }
+      _ => Err(ErrorKind::Ref),
     }
   }
 

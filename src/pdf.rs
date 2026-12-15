@@ -352,6 +352,117 @@ pub struct PrintJob<'a> {
   /// Header text (left: the sheet name; right: e.g. the file name).
   pub title: String,
   pub charts: Vec<ChartImage>,
+  pub settings: &'a PrintSettings,
+}
+
+/// Paper sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Paper {
+  #[default]
+  A4,
+  Letter,
+  Legal,
+  A3,
+}
+
+impl Paper {
+  pub const ALL: [Paper; 4] = [Paper::A4, Paper::Letter, Paper::Legal, Paper::A3];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      Paper::A4 => "a4",
+      Paper::Letter => "letter",
+      Paper::Legal => "legal",
+      Paper::A3 => "a3",
+    }
+  }
+
+  pub fn parse(s: &str) -> Option<Self> {
+    Self::ALL
+      .into_iter()
+      .find(|p| p.name().eq_ignore_ascii_case(s.trim()))
+  }
+
+  /// Portrait width and height in points.
+  pub fn size(self) -> (f32, f32) {
+    match self {
+      Paper::A4 => A4,
+      Paper::Letter => (612.0, 792.0),
+      Paper::Legal => (612.0, 1008.0),
+      Paper::A3 => (841.89, 1190.55),
+    }
+  }
+
+  /// Excel's paper size code.
+  pub fn excel_code(self) -> u8 {
+    match self {
+      Paper::A4 => 9,
+      Paper::Letter => 1,
+      Paper::Legal => 5,
+      Paper::A3 => 8,
+    }
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Orientation {
+  /// Landscape when the columns are wider than a portrait page.
+  #[default]
+  Auto,
+  Portrait,
+  Landscape,
+}
+
+impl Orientation {
+  pub const ALL: [Orientation; 3] = [
+    Orientation::Auto,
+    Orientation::Portrait,
+    Orientation::Landscape,
+  ];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      Orientation::Auto => "auto",
+      Orientation::Portrait => "portrait",
+      Orientation::Landscape => "landscape",
+    }
+  }
+
+  pub fn parse(s: &str) -> Option<Self> {
+    Self::ALL
+      .into_iter()
+      .find(|o| o.name().eq_ignore_ascii_case(s.trim()))
+  }
+}
+
+/// Page setup of a sheet (stored with it, also written to `.xlsx`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrintSettings {
+  pub paper: Paper,
+  pub orientation: Orientation,
+  /// Scale down so all columns fit the page width.
+  pub fit_width: bool,
+  /// Rows (0-based, first..=last) printed on top of every page.
+  pub repeat_rows: Option<(u32, u32)>,
+  /// Row numbers and column letters.
+  pub headings: bool,
+  pub gridlines: bool,
+  /// What is printed when nothing is selected (`None` = the used area).
+  pub area: Option<(CellAddr, CellAddr)>,
+}
+
+impl Default for PrintSettings {
+  fn default() -> Self {
+    Self {
+      paper: Paper::A4,
+      orientation: Orientation::Auto,
+      fit_width: false,
+      repeat_rows: None,
+      headings: false,
+      gridlines: true,
+      area: None,
+    }
+  }
 }
 
 const BLACK: (u8, u8, u8) = (0, 0, 0);
@@ -369,6 +480,7 @@ fn rgb(c: Option<Color>) -> Option<(u8, u8, u8)> {
 pub fn print(job: PrintJob) -> (Vec<u8>, usize) {
   let wb = job.book;
   let sheet = job.sheet;
+  let ps = job.settings;
   let cols: Vec<(u32, f32)> = (job.lo.col..=job.hi.col)
     .filter(|c| !wb.col_hidden(sheet, *c))
     .map(|c| (c, f32::from(wb.col_width(sheet, c)) * CHAR_PT))
@@ -376,13 +488,33 @@ pub fn print(job: PrintJob) -> (Vec<u8>, usize) {
   let rows: Vec<u32> = (job.lo.row..=job.hi.row)
     .filter(|r| !wb.row_hidden(sheet, *r))
     .collect();
-  let total_w: f32 = cols.iter().map(|c| c.1).sum();
-  let (pw, ph) = if total_w > A4.0 - 2.0 * MARGIN {
-    (A4.1, A4.0)
+  let repeat: Vec<u32> = ps
+    .repeat_rows
+    .map(|(a, b)| (a..=b).filter(|r| !wb.row_hidden(sheet, *r)).collect())
+    .unwrap_or_default();
+  let (head_w, head_h) = if ps.headings {
+    (6.0 * CHAR_PT, ROW_PT)
   } else {
-    A4
+    (0.0, 0.0)
   };
-  let (area_w, area_h) = (pw - 2.0 * MARGIN, ph - 2.0 * MARGIN - 2.0 * HEADER);
+  let total_w: f32 = cols.iter().map(|c| c.1).sum::<f32>() + head_w;
+  let (pw0, ph0) = ps.paper.size();
+  let landscape = match ps.orientation {
+    Orientation::Auto => total_w > pw0 - 2.0 * MARGIN,
+    Orientation::Portrait => false,
+    Orientation::Landscape => true,
+  };
+  let (pw, ph) = if landscape { (ph0, pw0) } else { (pw0, ph0) };
+  // Fit to width: the cells are laid out on a larger page and scaled down.
+  let scale = if ps.fit_width {
+    ((pw - 2.0 * MARGIN) / total_w).min(1.0)
+  } else {
+    1.0
+  };
+  let (vw, vh) = (pw / scale, ph / scale);
+  let (m, hdr) = (MARGIN / scale, HEADER / scale);
+  let area_w = vw - 2.0 * m - head_w;
+  let area_h = vh - 2.0 * m - 2.0 * hdr - head_h;
   // Column blocks that fit the page width (at least one column each).
   let mut blocks: Vec<Vec<(u32, f32)>> = vec![Vec::new()];
   let mut used = 0.0;
@@ -396,28 +528,44 @@ pub fn print(job: PrintJob) -> (Vec<u8>, usize) {
       used += c.1;
     }
   }
+  // Row chunks; repeated rows above a chunk are printed on top of it.
   let per_page = ((area_h / ROW_PT) as usize).max(1);
-  let chunks: Vec<&[u32]> = if rows.is_empty() {
-    vec![&[]]
-  } else {
-    rows.chunks(per_page).collect()
-  };
+  let mut chunks: Vec<Vec<u32>> = Vec::new();
+  let mut i = 0;
+  while i < rows.len() {
+    let mut page: Vec<u32> = repeat
+      .iter()
+      .copied()
+      .filter(|r| *r < rows[i] && !rows[i..].contains(r))
+      .collect();
+    let room = per_page.saturating_sub(page.len()).max(1);
+    let end = (i + room).min(rows.len());
+    page.extend(&rows[i..end]);
+    chunks.push(page);
+    i = end;
+  }
+  if chunks.is_empty() {
+    chunks.push(Vec::new());
+  }
   let mut charts: Vec<Option<ChartImage>> = job.charts.into_iter().map(Some).collect();
   let mut pages = Vec::new();
   let count = blocks.len() * chunks.len();
   for block in &blocks {
     for chunk in &chunks {
-      let mut page = Page::new(pw, ph);
-      let top = MARGIN + HEADER;
+      let mut content = Page::new(vw, vh);
+      let (left, top) = (m + head_w, m + hdr + head_h);
+      if ps.headings {
+        draw_headings(&mut content, block, chunk, left, top, ps.gridlines);
+      }
       draw_cells(
-        &mut page,
-        &job.title,
+        &mut content,
         wb,
         sheet,
         job.numbers,
         block,
         chunk,
-        top,
+        (left, top),
+        ps.gridlines,
       );
       // Charts anchored on this page.
       for slot in charts.iter_mut() {
@@ -429,14 +577,21 @@ pub fn print(job: PrintJob) -> (Vec<u8>, usize) {
           continue;
         };
         let c = slot.take().expect("checked");
-        let x = MARGIN + block[..ci].iter().map(|b| b.1).sum::<f32>();
+        let x = left + block[..ci].iter().map(|b| b.1).sum::<f32>();
         let y = top + ri as f32 * ROW_PT;
         let (w, h) = (f32::from(c.cols) * CHAR_PT, f32::from(c.rows) * ROW_PT);
-        page.clip(MARGIN, top, area_w, area_h);
-        page.image(x, y, w, h, c.image);
-        page.end_clip();
+        content.clip(left, top, area_w, area_h);
+        content.image(x, y, w, h, c.image);
+        content.end_clip();
       }
-      // Header and footer.
+      let mut page = Page::new(pw, ph);
+      if scale < 1.0 {
+        page.ops = format!("q {scale:.5} 0 0 {scale:.5} 0 0 cm\n{}Q\n", content.ops);
+      } else {
+        page.ops = content.ops;
+      }
+      page.images = content.images;
+      // Header and footer (not scaled).
       let n = pages.len() + 1;
       page.text(MARGIN, MARGIN + FONT, &job.title, Font::Bold, FONT, BLACK);
       let foot = format!("Page {n} of {count}");
@@ -455,21 +610,69 @@ pub fn print(job: PrintJob) -> (Vec<u8>, usize) {
   (write_pdf(pages, &job.title), count)
 }
 
+/// Column letters above and row numbers left of the cells, on a light gray background.
+fn draw_headings(
+  page: &mut Page,
+  cols: &[(u32, f32)],
+  rows: &[u32],
+  left: f32,
+  top: f32,
+  grid: bool,
+) {
+  const SHADE: (u8, u8, u8) = (235, 235, 235);
+  let head_w = 6.0 * CHAR_PT;
+  let width: f32 = cols.iter().map(|c| c.1).sum();
+  page.fill_rect(left - head_w, top - ROW_PT, head_w + width, ROW_PT, SHADE);
+  page.fill_rect(
+    left - head_w,
+    top,
+    head_w,
+    rows.len() as f32 * ROW_PT,
+    SHADE,
+  );
+  let mut x = left;
+  for (col, w) in cols {
+    let t = crate::address::col_to_letters(*col);
+    let tw = text_width(&t, Font::Regular, FONT);
+    page.text(
+      x + (w - tw) / 2.0,
+      top - ROW_PT + FONT,
+      &t,
+      Font::Regular,
+      FONT,
+      BLACK,
+    );
+    if grid {
+      page.line(x, top - ROW_PT, x, top, 0.3, GRID);
+    }
+    x += w;
+  }
+  for (i, row) in rows.iter().enumerate() {
+    let t = (row + 1).to_string();
+    let tw = text_width(&t, Font::Regular, FONT);
+    let y = top + i as f32 * ROW_PT;
+    page.text(left - PAD - tw, y + FONT, &t, Font::Regular, FONT, BLACK);
+    if grid {
+      page.line(left - head_w, y, left, y, 0.3, GRID);
+    }
+  }
+}
+
 /// Fills, gridlines and texts of one page's cells.
 #[allow(clippy::too_many_arguments)]
 fn draw_cells(
   page: &mut Page,
-  _title: &str,
   wb: &Workbook,
   sheet: usize,
   nums: &NumberSettings,
   cols: &[(u32, f32)],
   rows: &[u32],
-  top: f32,
+  (left, top): (f32, f32),
+  gridlines: bool,
 ) {
   let xs: Vec<f32> = cols
     .iter()
-    .scan(MARGIN, |x, c| {
+    .scan(left, |x, c| {
       let at = *x;
       *x += c.1;
       Some(at)
@@ -477,7 +680,7 @@ fn draw_cells(
     .collect();
   let right = xs
     .last()
-    .map_or(MARGIN, |x| x + cols.last().map_or(0.0, |c| c.1));
+    .map_or(left, |x| x + cols.last().map_or(0.0, |c| c.1));
   let bottom = top + rows.len() as f32 * ROW_PT;
   // Backgrounds.
   for (ri, row) in rows.iter().enumerate() {
@@ -489,12 +692,14 @@ fn draw_cells(
     }
   }
   // Gridlines.
-  for i in 0..=rows.len() {
-    let y = top + i as f32 * ROW_PT;
-    page.line(MARGIN, y, right, y, 0.3, GRID);
-  }
-  for x in xs.iter().copied().chain(std::iter::once(right)) {
-    page.line(x, top, x, bottom, 0.3, GRID);
+  if gridlines {
+    for i in 0..=rows.len() {
+      let y = top + i as f32 * ROW_PT;
+      page.line(left, y, right, y, 0.3, GRID);
+    }
+    for x in xs.iter().copied().chain(std::iter::once(right)) {
+      page.line(x, top, x, bottom, 0.3, GRID);
+    }
   }
   // Texts, clipped to their cell or the empty cells they spill into.
   let empty = |ci: usize, row: u32| wb.raw(sheet, CellAddr::new(cols[ci].0, row)).is_empty();
@@ -553,6 +758,30 @@ fn draw_cells(
         page.line(tx, base - 2.8, tx + tw, base - 2.8, 0.5, color);
       }
       page.end_clip();
+    }
+  }
+  // Borders on top of everything.
+  if wb.has_borders(sheet) {
+    use crate::format::border::*;
+    for (ri, row) in rows.iter().enumerate() {
+      let y = top + ri as f32 * ROW_PT;
+      for (ci, (col, w)) in cols.iter().enumerate() {
+        let m = wb
+          .display_format(sheet, CellAddr::new(*col, *row))
+          .border
+          .unwrap_or(0);
+        let (x0, x1, y1) = (xs[ci], xs[ci] + w, y + ROW_PT);
+        for (side, (ax, ay, bx, by)) in [
+          (TOP, (x0, y, x1, y)),
+          (BOTTOM, (x0, y1, x1, y1)),
+          (LEFT, (x0, y, x0, y1)),
+          (RIGHT, (x1, y, x1, y1)),
+        ] {
+          if m & side != 0 {
+            page.line(ax, ay, bx, by, 0.6, BLACK);
+          }
+        }
+      }
     }
   }
 }
@@ -615,6 +844,7 @@ mod tests {
     let (lo, hi) = used_range(&wb, 0).unwrap();
     assert_eq!(hi, CellAddr::new(2, 119));
     let (pdf, pages) = print(PrintJob {
+      settings: &PrintSettings::default(),
       book: &wb,
       sheet: 0,
       lo,
@@ -669,6 +899,87 @@ mod tests {
     assert!(content.contains("(Row 0) Tj"), "{content}");
     assert!(content.contains("(a long text that spills \\(into\\) the next cells) Tj"));
     assert!(!content.contains("(Row 5) Tj"), "hidden row");
+  }
+
+  #[test]
+  fn page_setup() {
+    let mut wb = Workbook::new();
+    wb.set_cell(0, CellAddr::new(0, 0), "Header");
+    for r in 1..600u32 {
+      wb.set_cell(0, CellAddr::new(0, r), &format!("Row {r}"));
+    }
+    // Wide: 30 columns of 20 characters.
+    for c in 0..30u32 {
+      wb.sheets[0].col_widths.insert(c, 20);
+    }
+    let nums = NumberSettings::default();
+    let job = |settings: &PrintSettings| {
+      print(PrintJob {
+        book: &wb,
+        sheet: 0,
+        lo: CellAddr::new(0, 0),
+        hi: CellAddr::new(29, 599),
+        numbers: &nums,
+        title: "S".into(),
+        charts: Vec::new(),
+        settings,
+      })
+    };
+    let plain = PrintSettings::default();
+    let (_, pages) = job(&plain);
+    assert!(pages > 10, "{pages}: many column blocks");
+    // Fit to width: one column block, the content scaled.
+    let fit = PrintSettings {
+      fit_width: true,
+      orientation: Orientation::Landscape,
+      paper: Paper::Letter,
+      repeat_rows: Some((0, 0)),
+      headings: true,
+      ..plain
+    };
+    let (pdf, pages) = job(&fit);
+    let text = String::from_utf8_lossy(&pdf).to_string();
+    assert!(
+      text.contains("/MediaBox [0 0 792.00 612.00]"),
+      "landscape Letter"
+    );
+    let streams = content_streams(&pdf);
+    assert_eq!(streams.len(), pages);
+    assert!(streams[0].starts_with("q 0."), "scaled");
+    assert!(
+      streams[0].contains("(A) Tj") && streams[0].contains("(AD) Tj"),
+      "headings"
+    );
+    // The header row is repeated on every page; page 2 does not start with row 2.
+    for s in &streams {
+      assert!(s.contains("(Header) Tj"));
+    }
+    assert!(!streams[1].contains("(Row 1) Tj"));
+    assert!(
+      streams[1].contains("(1) Tj"),
+      "row number of the repeated row"
+    );
+  }
+
+  /// The decompressed content streams (the ones that are text).
+  fn content_streams(pdf: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(i) = pdf[pos..].windows(7).position(|w| w == b"stream\n") {
+      let start = pos + i + 7;
+      let end = start
+        + pdf[start..]
+          .windows(10)
+          .position(|w| w == b"\nendstream")
+          .unwrap();
+      if let Ok(data) = miniz_oxide::inflate::decompress_to_vec_zlib(&pdf[start..end])
+        && let Ok(t) = String::from_utf8(data)
+      {
+        out.push(t);
+      }
+      pos = end + 10;
+    }
+    out
   }
 
   fn inflate_first_stream(pdf: &[u8]) -> String {

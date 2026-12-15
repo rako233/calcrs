@@ -117,16 +117,26 @@ mod tests {
       comp("=su"),
       Some((
         1,
-        vec!["SUM", "SUMPRODUCT", "SUBSTITUTE", "SUMIF", "SUMIFS"]
+        vec![
+          "SUM",
+          "SUMPRODUCT",
+          "SUBSTITUTE",
+          "SUMIF",
+          "SUMIFS",
+          "SUMSQ"
+        ]
       ))
     );
     assert_eq!(
       comp("=1+cou"),
-      Some((3, vec!["COUNT", "COUNTIF", "COUNTA", "COUNTIFS"]))
+      Some((
+        3,
+        vec!["COUNT", "COUNTIF", "COUNTA", "COUNTIFS", "COUNTBLANK"]
+      ))
     );
     assert_eq!(
       comp("=SUM"),
-      Some((1, vec!["SUM", "SUMPRODUCT", "SUMIF", "SUMIFS"]))
+      Some((1, vec!["SUM", "SUMPRODUCT", "SUMIF", "SUMIFS", "SUMSQ"]))
     );
     assert_eq!(comp("=sumifs"), Some((1, vec!["SUMIFS"])));
     assert_eq!(comp("su"), None, "not a formula");
