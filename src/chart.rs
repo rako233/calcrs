@@ -23,15 +23,18 @@ pub enum ChartKind {
   Pie,
   /// Columns and lines mixed, on a left and a right value axis (per series).
   Combo,
+  /// Distribution of each series' values in bins.
+  Histogram,
 }
 
 impl ChartKind {
-  pub const ALL: [ChartKind; 7] = [
+  pub const ALL: [ChartKind; 8] = [
     ChartKind::Line,
     ChartKind::Column,
     ChartKind::Bar,
     ChartKind::Area,
     ChartKind::Scatter,
+    ChartKind::Histogram,
     ChartKind::Pie,
     ChartKind::Combo,
   ];
@@ -51,6 +54,7 @@ impl ChartKind {
       ChartKind::Scatter => "scatter",
       ChartKind::Pie => "pie",
       ChartKind::Combo => "combo",
+      ChartKind::Histogram => "histogram",
     }
   }
 
@@ -417,6 +421,8 @@ pub struct Scale {
   pub value2_max: Option<f64>,
   pub x_min: Option<f64>,
   pub x_max: Option<f64>,
+  /// Histograms: width of a bin (`None` = automatic).
+  pub bin_width: Option<f64>,
 }
 
 impl Eq for Scale {}
@@ -430,6 +436,7 @@ impl Hash for Scale {
       self.value2_max,
       self.x_min,
       self.x_max,
+      self.bin_width,
     ] {
       v.map(f64::to_bits).hash(h);
     }
@@ -437,6 +444,32 @@ impl Hash for Scale {
 }
 
 impl Scale {
+  /// Bounds must be finite and min below max where both are set; on a log scale (`log`:
+  /// value axes, `x_log`: x axis) above 0; a bin width above 0.
+  pub fn check_with(&self, log: bool, x_log: bool) -> Result<(), String> {
+    self.check()?;
+    let positive = |v: Option<f64>| v.is_none_or(|v| v > 0.0);
+    if log
+      && ![
+        self.value_min,
+        self.value_max,
+        self.value2_min,
+        self.value2_max,
+      ]
+      .into_iter()
+      .all(positive)
+    {
+      return Err("Value axis bounds must be above 0 on a log scale".into());
+    }
+    if x_log && !(positive(self.x_min) && positive(self.x_max)) {
+      return Err("X axis bounds must be above 0 on a log scale".into());
+    }
+    if !positive(self.bin_width) || self.bin_width.is_some_and(|w| !w.is_finite()) {
+      return Err("Bin width must be a number above 0".into());
+    }
+    Ok(())
+  }
+
   /// Bounds must be finite and min below max where both are set.
   pub fn check(&self) -> Result<(), String> {
     for (name, v) in [
@@ -514,7 +547,14 @@ pub struct Chart {
   /// Scatter charts: trendline per series, and whether the legend shows its equation.
   pub trend: Trend,
   pub trend_equation: bool,
-  /// Manual axis bounds.
+  /// Values written at the bars, points and areas.
+  pub data_labels: bool,
+  /// Logarithmic value axis (both value axes of a combo chart).
+  pub log_scale: bool,
+  /// Scatter charts: logarithmic x axis, and lines connecting the points in data order.
+  pub x_log: bool,
+  pub lines: bool,
+  /// Manual axis bounds (and the bin width of histograms).
   pub scale: Scale,
   /// Top-left cell the chart covers.
   pub anchor: CellAddr,
@@ -545,6 +585,10 @@ impl Chart {
       markers: false,
       trend: Trend::None,
       trend_equation: false,
+      data_labels: false,
+      log_scale: false,
+      x_log: false,
+      lines: false,
       scale: Scale::default(),
       anchor: CellAddr::new(hi.col + 2, lo.row),
       width: DEFAULT_WIDTH,
@@ -674,6 +718,10 @@ impl Chart {
       markers: self.markers,
       trend: self.trend,
       trend_equation: self.trend_equation,
+      data_labels: self.data_labels,
+      log_scale: self.log_scale,
+      x_log: self.x_log,
+      lines: self.lines,
       scale: self.scale,
       data,
       px_w,
@@ -784,6 +832,10 @@ pub struct RenderJob {
   pub markers: bool,
   pub trend: Trend,
   pub trend_equation: bool,
+  pub data_labels: bool,
+  pub log_scale: bool,
+  pub x_log: bool,
+  pub lines: bool,
   pub scale: Scale,
   pub data: ChartData,
   pub px_w: u32,
@@ -836,28 +888,14 @@ impl RenderJob {
     for s in &overlay.strokes {
       stroke(&mut buf, w, h, s);
     }
-    if overlay.legend.is_some() || !overlay.labels.is_empty() {
-      let samples = {
-        let root = BitMapBackend::with_buffer(&mut buf, (w, h)).into_drawing_area();
-        for l in &overlay.labels {
-          let style = (FONT, l.size)
-            .into_font()
-            .color(&rgb(l.color))
-            .pos(plotters::style::text_anchor::Pos::new(l.h, l.v));
-          root
-            .draw(&Text::new(l.text.as_str(), l.pos, style))
-            .map_err(|e| e.to_string())?;
-        }
-        let samples = match &overlay.legend {
-          Some(legend) => draw_legend(&root, legend, self).map_err(|e| e.to_string())?,
-          None => Vec::new(),
-        };
-        root.present().map_err(|e| e.to_string())?;
-        samples
-      };
-      for s in &samples {
-        stroke(&mut buf, w, h, s);
-      }
+    // Texts and the legend: own rasterizing, so every glyph sits on the baseline (plotters
+    // rounds each glyph's offset towards zero, which lifts a `.` by a pixel at small sizes).
+    for l in &overlay.labels {
+      let pos = (l.pos.0 as f64, l.pos.1 as f64);
+      draw_text(&mut buf, w, h, &l.text, l.size, pos, (l.h, l.v), l.color);
+    }
+    if let Some(legend) = &overlay.legend {
+      draw_legend(&mut buf, w, h, legend, self);
     }
     Ok(buf)
   }
@@ -1090,19 +1128,115 @@ fn fill_pie(buf: &mut [u8], w: u32, h: u32, p: &PieSpec) {
   }
 }
 
-/// Draw the legend box, names and block samples; returns the line/dot samples to stroke.
-fn draw_legend<DB: DrawingBackend>(
-  root: &DrawingArea<DB, plotters::coord::Shift>,
-  lg: &LegendSpec,
-  job: &RenderJob,
-) -> DrawResult<Vec<Stroke>>
-where
-  DB::ErrorType: 'static,
-{
-  let fg = rgb(job.colors.fg);
-  let bg = rgb(job.colors.bg);
+/// The bundled font for own text rasterizing.
+fn font() -> &'static ab_glyph::FontRef<'static> {
+  static FONT_REF: std::sync::OnceLock<ab_glyph::FontRef<'static>> = std::sync::OnceLock::new();
+  FONT_REF.get_or_init(|| ab_glyph::FontRef::try_from_slice(FONT_DATA).expect("bundled font"))
+}
+
+/// Width of a text in pixels (advances and kerning).
+fn text_width(text: &str, size: f64) -> f64 {
+  use ab_glyph::{Font, ScaleFont};
+  let sf = font().as_scaled(size as f32);
+  let mut w = 0.0;
+  let mut prev = None;
+  for c in text.chars() {
+    let id = sf.glyph_id(c);
+    if let Some(p) = prev {
+      w += sf.kern(p, id);
+    }
+    w += sf.h_advance(id);
+    prev = Some(id);
+  }
+  w as f64
+}
+
+/// Draw a text anchored at `pos` (horizontal: left/center/right; vertical: top of the line,
+/// middle of the digits, bottom of the line), each glyph placed on the common baseline.
+#[allow(clippy::too_many_arguments)]
+fn draw_text(
+  buf: &mut [u8],
+  w: u32,
+  h: u32,
+  text: &str,
+  size: f64,
+  (x, y): (f64, f64),
+  (hpos, vpos): (HPos, VPos),
+  color: (u8, u8, u8),
+) {
+  use ab_glyph::{Font, ScaleFont};
+  let f = font();
+  let sf = f.as_scaled(size as f32);
+  let width = text_width(text, size);
+  let left = match hpos {
+    HPos::Left => x,
+    HPos::Center => x - width / 2.0,
+    HPos::Right => x - width,
+  };
+  let (ascent, descent) = (sf.ascent() as f64, sf.descent() as f64);
+  let baseline = match vpos {
+    VPos::Top => y + ascent,
+    // Digits are centered: their height is about 0.73 of the size.
+    VPos::Center => y + size * 0.365,
+    VPos::Bottom => y + descent,
+  };
+  let mut pen = left as f32;
+  let mut prev = None;
+  for c in text.chars() {
+    let id = sf.glyph_id(c);
+    if let Some(p) = prev {
+      pen += sf.kern(p, id);
+    }
+    let glyph = id.with_scale_and_position(sf.scale(), ab_glyph::point(pen, baseline as f32));
+    if let Some(outline) = f.outline_glyph(glyph) {
+      let b = outline.px_bounds();
+      outline.draw(|gx, gy, cov| {
+        let (px, py) = (b.min.x as i64 + gx as i64, b.min.y as i64 + gy as i64);
+        if px < 0 || py < 0 || px >= w as i64 || py >= h as i64 {
+          return;
+        }
+        let o = (py as usize * w as usize + px as usize) * 3;
+        for (k, v) in [color.0, color.1, color.2].into_iter().enumerate() {
+          let old = buf[o + k] as f32;
+          buf[o + k] = (old + (v as f32 - old) * cov.min(1.0)).round() as u8;
+        }
+      });
+    }
+    pen += sf.h_advance(id);
+    prev = Some(id);
+  }
+}
+
+/// Fill a rectangle (pixels x0..x1, y0..y1), blending `color` with `alpha`.
+fn fill_rect(
+  buf: &mut [u8],
+  w: u32,
+  h: u32,
+  r: (i32, i32, i32, i32),
+  color: (u8, u8, u8),
+  alpha: f64,
+) {
+  let (x0, y0) = (r.0.max(0) as usize, r.1.max(0) as usize);
+  let (x1, y1) = (
+    r.2.min(w as i32).max(0) as usize,
+    r.3.min(h as i32).max(0) as usize,
+  );
+  for py in y0..y1 {
+    for px in x0..x1 {
+      let o = (py * w as usize + px) * 3;
+      for (k, v) in [color.0, color.1, color.2].into_iter().enumerate() {
+        let old = buf[o + k] as f64;
+        buf[o + k] = (old + (v as f64 - old) * alpha).round() as u8;
+      }
+    }
+  }
+}
+
+/// Draw the legend: box, samples and names.
+fn draw_legend(buf: &mut [u8], w: u32, h: u32, lg: &LegendSpec, job: &RenderJob) {
+  let (fg, bg) = (job.colors.fg, job.colors.bg);
   let fs = job.font_px.max(8) as f64;
-  let font = (FONT, fs * 0.85).into_font().color(&fg);
+  let size = fs * 0.85;
   let row = (fs * 1.3).round() as i32;
   let pad = (fs * 0.4).round() as i32;
   let sample_w = (fs * 1.6).round() as i32;
@@ -1110,11 +1244,7 @@ where
   let text_w = lg
     .entries
     .iter()
-    .map(|(name, _, _)| {
-      root
-        .estimate_text_size(name, &font)
-        .map_or(0, |(w, _)| w as i32)
-    })
+    .map(|(name, _, _)| text_width(name, size).ceil() as i32)
     .max()
     .unwrap_or(0);
   let (bw, bh) = (
@@ -1139,24 +1269,27 @@ where
   } else {
     ay1 - margin - bh
   };
-  root.draw(&Rectangle::new(
-    [(x0, y0), (x0 + bw, y0 + bh)],
-    bg.mix(0.85).filled(),
-  ))?;
-  root.draw(&Rectangle::new(
-    [(x0, y0), (x0 + bw, y0 + bh)],
-    ShapeStyle::from(&fg.mix(0.3)).stroke_width(1),
-  ))?;
-  let mut strokes = Vec::new();
+  // Box: slightly see-through background, faint 1 px border.
+  fill_rect(buf, w, h, (x0, y0, x0 + bw, y0 + bh), bg, 0.85);
+  for r in [
+    (x0, y0, x0 + bw, y0 + 1),
+    (x0, y0 + bh - 1, x0 + bw, y0 + bh),
+    (x0, y0, x0 + 1, y0 + bh),
+    (x0 + bw - 1, y0, x0 + bw, y0 + bh),
+  ] {
+    fill_rect(buf, w, h, r, fg, 0.3);
+  }
   let no_clip = (0.0, 0.0, f64::MAX, f64::MAX);
   for (i, (name, sample, color)) in lg.entries.iter().enumerate() {
     let cy = y0 + pad + row * i as i32 + row / 2;
     let sx = x0 + pad;
     let mid = ((sx + sample_w / 2) as f64, cy as f64);
+    let line = [(sx as f64, cy as f64), ((sx + sample_w) as f64, cy as f64)];
+    let mut strokes = Vec::new();
     match *sample {
       Sample::Line(marker) => {
         strokes.push(Stroke {
-          pts: vec![(sx as f64, cy as f64), ((sx + sample_w) as f64, cy as f64)],
+          pts: line.to_vec(),
           width: lg.line_width,
           color: *color,
           clip: no_clip,
@@ -1172,13 +1305,13 @@ where
       }
       Sample::Block => {
         let half = (fs * 0.35).round() as i32;
-        root.draw(&Rectangle::new(
-          [
-            (sx + sample_w / 4, cy - half),
-            (sx + sample_w * 3 / 4, cy + half),
-          ],
-          rgb(*color).filled(),
-        ))?;
+        let r = (
+          sx + sample_w / 4,
+          cy - half,
+          sx + sample_w * 3 / 4,
+          cy + half,
+        );
+        fill_rect(buf, w, h, r, *color, 1.0);
       }
       Sample::Dot(d) => strokes.push(Stroke {
         pts: vec![mid],
@@ -1187,7 +1320,6 @@ where
         clip: no_clip,
       }),
       Sample::Dashed => {
-        let line = [(sx as f64, cy as f64), ((sx + sample_w) as f64, cy as f64)];
         let (on, off) = dash_lengths(lg.line_width);
         for pts in dashes(&line, on, off) {
           strokes.push(Stroke {
@@ -1199,13 +1331,12 @@ where
         }
       }
     }
-    let style = font.pos(plotters::style::text_anchor::Pos::new(
-      HPos::Left,
-      VPos::Center,
-    ));
-    root.draw(&Text::new(name.as_str(), (sx + sample_w + gap, cy), style))?;
+    for s in &strokes {
+      stroke(buf, w, h, s);
+    }
+    let at = ((sx + sample_w + gap) as f64, cy as f64);
+    draw_text(buf, w, h, name, size, at, (HPos::Left, VPos::Center), fg);
   }
-  Ok(strokes)
 }
 
 /// Pixel rectangle of a chart's plot area.
@@ -1323,6 +1454,29 @@ where
   let d = &job.data;
   let n = d.categories.len();
   let ns = d.series.len();
+  // Log axes: values are drawn as log10 (values <= 0 cannot be shown and are left out).
+  let log = job.log_scale;
+  let x_log = job.x_log && kind == ChartKind::Scatter;
+  let lv = move |v: f64| -> Option<f64> {
+    if !log {
+      Some(v)
+    } else {
+      (v > 0.0).then(|| v.log10())
+    }
+  };
+  let lx = move |x: f64| -> Option<f64> {
+    if !x_log {
+      Some(x)
+    } else {
+      (x > 0.0).then(|| x.log10())
+    }
+  };
+  let ix = move |t: f64| if x_log { 10f64.powf(t) } else { t };
+  let hist = if kind == ChartKind::Histogram {
+    histogram(&d.series, job.scale.bin_width)
+  } else {
+    None
+  };
   // Each series' own type and axis: combo series are columns or lines, left or right.
   let combo = kind == ChartKind::Combo;
   let styles: Vec<SeriesStyle> = (0..ns)
@@ -1336,25 +1490,61 @@ where
     })
     .collect();
   let mut right: Vec<bool> = (0..ns).map(|i| combo && styles[i].right).collect();
-  let segs = segments(d, kind, job.stacking);
+  // (base, top) per series and category (histograms: per bin) in real values, and in axis
+  // units; a base a log axis cannot show (0) is -inf there, meaning the axis bottom.
+  let raw_segs: Vec<Vec<Option<(f64, f64)>>> = match &hist {
+    Some(h) => h
+      .counts
+      .iter()
+      .map(|c| c.iter().map(|&k| Some((0.0, k))).collect())
+      .collect(),
+    None => segments(d, kind, job.stacking),
+  };
+  let segs: Vec<Vec<Option<(f64, f64)>>> = raw_segs
+    .iter()
+    .map(|s| {
+      s.iter()
+        .map(|seg| {
+          let (b, t) = (*seg)?;
+          Some((lv(b).unwrap_or(f64::NEG_INFINITY), lv(t)?))
+        })
+        .collect()
+    })
+    .collect();
+  let values: Vec<Vec<Option<f64>>> = d
+    .series
+    .iter()
+    .map(|s| s.values.iter().map(|v| v.and_then(lv)).collect())
+    .collect();
+  let xs: Vec<Option<f64>> = d.xs.iter().map(|x| x.and_then(lx)).collect();
   let stacked = kind.stacks() && job.stacking != Stacking::None;
   let percent = kind.stacks() && job.stacking == Stacking::Percent;
+  let filled_kind = |k: ChartKind| {
+    matches!(
+      k,
+      ChartKind::Column | ChartKind::Bar | ChartKind::Area | ChartKind::Histogram
+    )
+  };
   // Values of the series on one axis, and whether any of them is filled (starts at 0).
   let axis_values = |on_right: bool, right: &[bool]| {
     let mut vals = Vec::new();
     let mut filled = false;
     for si in (0..ns).filter(|&si| right[si] == on_right) {
-      if matches!(
-        kinds[si],
-        ChartKind::Column | ChartKind::Bar | ChartKind::Area
-      ) {
+      if filled_kind(kinds[si]) {
         filled = true;
-        vals.extend(segs[si].iter().flatten().flat_map(|&(b, t)| [b, t]));
+        vals.extend(
+          segs[si]
+            .iter()
+            .flatten()
+            .flat_map(|&(b, t)| [b, t])
+            .filter(|v| v.is_finite()),
+        );
       } else {
-        vals.extend(d.series[si].values.iter().flatten());
+        vals.extend(values[si].iter().flatten());
       }
     }
-    (vals, filled)
+    // A log axis does not start at 0.
+    (vals, filled && !log)
   };
   let (mut lvals, mut lfilled) = axis_values(false, &right);
   let (mut rvals, mut rfilled) = axis_values(true, &right);
@@ -1365,19 +1555,39 @@ where
     rfilled = false;
   }
   let has_right = right.iter().any(|r| *r);
-  if n == 0 || lvals.is_empty() {
+  if (n == 0 && hist.is_none()) || lvals.is_empty() {
     return no_data(root, job);
   }
+  let bound = |v: Option<f64>| v.and_then(lv);
   let (vlo, vhi) = bounded(
-    auto_range(&lvals, lfilled, percent),
-    job.scale.value_min,
-    job.scale.value_max,
+    auto_range(&lvals, lfilled, percent && !log),
+    bound(job.scale.value_min),
+    bound(job.scale.value_max),
   );
+  // Data labels above (below negative) values need room inside the frame; stacked bars
+  // carry them inside, manual bounds stay as set.
+  let (vlo, vhi) = if job.data_labels && !(kind.stacks() && job.stacking != Stacking::None) {
+    let room = (vhi - vlo) * 0.08;
+    (
+      if job.scale.value_min.is_none() && vlo < 0.0 && !log {
+        vlo - room
+      } else {
+        vlo
+      },
+      if job.scale.value_max.is_none() {
+        vhi + room
+      } else {
+        vhi
+      },
+    )
+  } else {
+    (vlo, vhi)
+  };
   let (v2lo, v2hi) = if has_right {
     bounded(
       auto_range(&rvals, rfilled, false),
-      job.scale.value2_min,
-      job.scale.value2_max,
+      bound(job.scale.value2_min),
+      bound(job.scale.value2_max),
     )
   } else {
     (vlo, vhi)
@@ -1403,6 +1613,14 @@ where
   // Integer digits, sign and (for small spans) decimals of the value ticks.
   let int_digits = |v: f64| format!("{}", v.abs().floor() as i64).len();
   let chars = |lo: f64, hi: f64| {
+    if log {
+      return [lo.floor(), hi.ceil()]
+        .map(|k| log_tick(&k, hi - lo).chars().count())
+        .into_iter()
+        .max()
+        .unwrap_or(4)
+        + 1;
+    }
     int_digits(lo).max(int_digits(hi))
       + usize::from(lo < 0.0)
       + if hi - lo < 10.0 { 2 } else { 0 }
@@ -1425,7 +1643,7 @@ where
   }
 
   // Category axis: categories at 0..n-1 (top to bottom for horizontal bars); scatter
-  // charts have numbers there.
+  // charts and histograms have numbers there.
   let cat_pos = |i: usize| {
     if horizontal {
       (n - 1 - i) as f64
@@ -1433,27 +1651,35 @@ where
       i as f64
     }
   };
-  let (clo, chi) = match kind {
-    ChartKind::Scatter => {
-      let xs = d.xs.iter().flatten();
-      let (a, b) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
-        (a.min(*x), b.max(*x))
-      });
+  let numeric_x = matches!(kind, ChartKind::Scatter | ChartKind::Histogram);
+  let (clo, chi) = match (kind, &hist) {
+    (ChartKind::Histogram, Some(h)) => (h.start, h.start + h.w * h.bins() as f64),
+    (ChartKind::Scatter, _) => {
+      let (a, b) = xs
+        .iter()
+        .flatten()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+          (a.min(*x), b.max(*x))
+        });
       let auto = if a.is_finite() {
         let p = if b > a { (b - a) * 0.05 } else { 1.0 };
         (a - p, b + p)
       } else {
         (0.0, 1.0)
       };
-      bounded(auto, job.scale.x_min, job.scale.x_max)
+      bounded(
+        auto,
+        job.scale.x_min.and_then(lx),
+        job.scale.x_max.and_then(lx),
+      )
     }
     // Lines span the categories with matplotlib's margins (also a combo of lines only).
-    ChartKind::Line | ChartKind::Combo if !kinds.contains(&ChartKind::Column) => {
+    (ChartKind::Line | ChartKind::Combo, _) if !kinds.contains(&ChartKind::Column) => {
       let m = ((n as f64 - 1.0) * 0.05).max(0.5);
       (-m, n as f64 - 1.0 + m)
     }
     // Areas fill from the first to the last category.
-    ChartKind::Area if n > 1 => (0.0, n as f64 - 1.0),
+    (ChartKind::Area, _) if n > 1 => (0.0, n as f64 - 1.0),
     _ => (-0.5, n as f64 - 0.5),
   };
   // The secondary coordinates only label the right axis (series are drawn in left-axis
@@ -1476,8 +1702,24 @@ where
     d.categories[if horizontal { n - 1 - i } else { i }].clone()
   };
   let value_label = |v: &f64| {
-    if percent {
+    if log {
+      log_tick(v, vhi - vlo)
+    } else if percent {
       format!("{}%", tick(v))
+    } else {
+      tick(v)
+    }
+  };
+  let value2_label = |v: &f64| {
+    if log {
+      log_tick(v, v2hi - v2lo)
+    } else {
+      tick(v)
+    }
+  };
+  let x_label = |v: &f64| {
+    if x_log {
+      log_tick(v, chi - clo)
     } else {
       tick(v)
     }
@@ -1526,8 +1768,8 @@ where
         .y_label_formatter(&cat_label);
     } else {
       mesh.y_labels(6).y_label_formatter(&value_label);
-      if kind == ChartKind::Scatter {
-        mesh.x_labels(8).x_label_formatter(&tick);
+      if numeric_x {
+        mesh.x_labels(8).x_label_formatter(&x_label);
       } else {
         mesh.x_labels(max_labels).x_label_formatter(&cat_label);
       }
@@ -1541,7 +1783,7 @@ where
       .label_style(font(0.9))
       .axis_desc_style(font(0.95))
       .y_labels(6)
-      .y_label_formatter(&tick);
+      .y_label_formatter(&value2_label);
     if !job.y2_title.is_empty() {
       sec.y_desc(&job.y2_title);
     }
@@ -1581,6 +1823,31 @@ where
     area.2 as f64 - inset,
     area.3 as f64 - inset,
   );
+  // Data labels: texts placed in the second pass, only inside the plot.
+  let label_size = fs * 0.75;
+  let mut dlabels: Vec<Label> = Vec::new();
+  let mut put_label = |text: String, (x, y): (f64, f64), h: HPos, v: VPos, color| {
+    if x >= area.0 as f64 && x <= area.2 as f64 && y >= area.1 as f64 && y <= area.3 as f64 {
+      dlabels.push(Label {
+        text,
+        pos: (x.round() as i32, y.round() as i32),
+        h,
+        v,
+        size: label_size,
+        color,
+      });
+    }
+  };
+  // Text on a filled shape: black or white, whichever reads better.
+  let on = |c: (u8, u8, u8)| {
+    let lum = 0.299 * c.0 as f64 + 0.587 * c.1 as f64 + 0.114 * c.2 as f64;
+    if lum > 150.0 {
+      (0, 0, 0)
+    } else {
+      (255, 255, 255)
+    }
+  };
+  let above = fs * 0.25;
   let mut overlay = Overlay::default();
   let mut entries = Vec::new();
   let mut occupied: Vec<(f64, f64)> = Vec::new();
@@ -1596,22 +1863,46 @@ where
     let tc = TAB10[si % TAB10.len()];
     let c = rgb(tc);
     let conv = |v: f64| if right[si] { to_left(v) } else { v };
+    // Base of a filled shape: -inf (0 on a log axis) is the axis bottom.
+    let base = |b: f64| if b.is_finite() { conv(b) } else { vlo };
     let name = if right[si] {
       format!("{} (right)", s.name)
     } else {
       s.name.clone()
     };
+    // The real value of category `i` as label text (percent stacking: the share).
+    let value_text = |i: usize| -> Option<String> {
+      if percent {
+        let (b, t) = raw_segs[si].get(i).copied().flatten()?;
+        return Some(format!("{:.0}%", t - b));
+      }
+      Some(sig(s.values.get(i).copied().flatten()?))
+    };
     match kinds[si] {
       ChartKind::Line => {
         // Gaps split the line.
         let mut runs: Vec<Vec<(f64, f64)>> = vec![Vec::new()];
-        for (i, v) in s.values.iter().enumerate() {
+        for (i, v) in values[si].iter().enumerate() {
           match v {
             Some(v) => runs
               .last_mut()
               .expect("non-empty")
               .push((i as f64, conv(*v))),
             None => runs.push(Vec::new()),
+          }
+        }
+        if job.data_labels {
+          for (i, v) in values[si].iter().enumerate() {
+            if let (Some(v), Some(text)) = (v, value_text(i)) {
+              let (x, y) = to_px(i as f64, conv(*v));
+              put_label(
+                text,
+                (x, y - above),
+                HPos::Center,
+                VPos::Bottom,
+                job.colors.fg,
+              );
+            }
           }
         }
         for run in runs.into_iter().filter(|r| !r.is_empty()) {
@@ -1646,19 +1937,54 @@ where
         entries.push((name, Sample::Line(job.markers.then_some(marker_d)), tc));
       }
       ChartKind::Scatter => {
-        for (x, v) in d.xs.iter().zip(&s.values) {
-          if let (Some(x), Some(v)) = (x, v) {
-            occupied.push(norm(*x, *v));
+        // Optional lines through the points in data order (gaps split them).
+        let mut runs: Vec<Vec<(f64, f64)>> = vec![Vec::new()];
+        for (i, (x, v)) in xs.iter().zip(&values[si]).enumerate() {
+          let (Some(x), Some(v)) = (x, v) else {
+            runs.push(Vec::new());
+            continue;
+          };
+          occupied.push(norm(*x, *v));
+          let p = to_px(*x, *v);
+          runs.last_mut().expect("non-empty").push(p);
+          overlay.strokes.push(Stroke {
+            pts: vec![p],
+            width: dot_d,
+            color: tc,
+            clip,
+          });
+          if job.data_labels
+            && let Some(text) = value_text(i)
+          {
+            put_label(
+              text,
+              (p.0, p.1 - dot_d / 2.0 - above),
+              HPos::Center,
+              VPos::Bottom,
+              job.colors.fg,
+            );
+          }
+        }
+        if job.lines {
+          for pts in runs.into_iter().filter(|r| r.len() > 1) {
             overlay.strokes.push(Stroke {
-              pts: vec![to_px(*x, *v)],
-              width: dot_d,
+              pts,
+              width: data_w,
               color: tc,
               clip,
             });
           }
         }
-        entries.push((name, Sample::Dot(dot_d), tc));
-        // Trendline: the fit sampled across the x axis, dashed.
+        entries.push((
+          name,
+          if job.lines {
+            Sample::Line(Some(dot_d))
+          } else {
+            Sample::Dot(dot_d)
+          },
+          tc,
+        ));
+        // Trendline: fitted to the real values, sampled across the x axis, dashed.
         let pts: Vec<(f64, f64)> = d
           .xs
           .iter()
@@ -1669,11 +1995,11 @@ where
           const STEPS: usize = 200;
           let curve: Vec<(f64, f64)> = (0..=STEPS)
             .filter_map(|k| {
-              let x = clo + (chi - clo) * k as f64 / STEPS as f64;
-              let y = fit.eval(x)?;
+              let xt = clo + (chi - clo) * k as f64 / STEPS as f64;
+              let y = lv(fit.eval(ix(xt))?)?;
               // Far outside the plot: cut (clipping does the rest).
               let span = vhi - vlo;
-              (y > vlo - 10.0 * span && y < vhi + 10.0 * span).then_some((x, y))
+              (y > vlo - 10.0 * span && y < vhi + 10.0 * span).then_some((xt, y))
             })
             .collect();
           for &(x, y) in curve.iter().step_by(10) {
@@ -1700,31 +2026,90 @@ where
       }
       ChartKind::Column | ChartKind::Bar => {
         let w = 0.8 / k;
-        let rects: Vec<_> = segs[si]
-          .iter()
-          .enumerate()
-          .filter_map(|(i, seg)| {
-            let (b, t) = (*seg)?;
-            let (b, t) = (conv(b), conv(t));
-            let p = cat_pos(i);
-            let slot = bar_slot[si] as f64;
-            let (c0, c1) = if stacked {
-              (p - 0.4, p + 0.4)
+        let mut rects = Vec::new();
+        for (i, seg) in segs[si].iter().enumerate() {
+          let Some((b, t)) = *seg else { continue };
+          let (b, t) = (base(b), conv(t));
+          let p = cat_pos(i);
+          let slot = bar_slot[si] as f64;
+          let (c0, c1) = if stacked {
+            (p - 0.4, p + 0.4)
+          } else if horizontal {
+            // Series top to bottom within the category.
+            let top = p + 0.4 - slot * w;
+            (top - w, top)
+          } else {
+            let left = p - 0.4 + slot * w;
+            (left, left + w)
+          };
+          for step in 0..=10 {
+            let v = b + (t - b) * step as f64 / 10.0;
+            occupied.push(norm((c0 + c1) / 2.0, v));
+          }
+          rects.push(Rectangle::new([coord(c0, b), coord(c1, t)], c.filled()));
+          if job.data_labels
+            && let Some(text) = value_text(i)
+          {
+            let mid = (c0 + c1) / 2.0;
+            let (bx, by) = to_px(mid, b);
+            let (tx, ty) = to_px(mid, t);
+            let up = t >= b;
+            if stacked {
+              // Inside the segment, if it is big enough.
+              let len = if horizontal { tx - bx } else { by - ty }.abs();
+              if len >= label_size {
+                let m = ((bx + tx) / 2.0, (by + ty) / 2.0);
+                put_label(text, m, HPos::Center, VPos::Center, on(tc));
+              }
             } else if horizontal {
-              // Series top to bottom within the category.
-              let top = p + 0.4 - slot * w;
-              (top - w, top)
+              let (h, dx) = if up {
+                (HPos::Left, above)
+              } else {
+                (HPos::Right, -above)
+              };
+              put_label(text, (tx + dx, ty), h, VPos::Center, job.colors.fg);
             } else {
-              let left = p - 0.4 + slot * w;
-              (left, left + w)
-            };
-            for step in 0..=10 {
-              let v = b + (t - b) * step as f64 / 10.0;
-              occupied.push(norm((c0 + c1) / 2.0, v));
+              let (v, dy) = if up {
+                (VPos::Bottom, -above)
+              } else {
+                (VPos::Top, above)
+              };
+              put_label(text, (tx, ty + dy), HPos::Center, v, job.colors.fg);
             }
-            Some(Rectangle::new([coord(c0, b), coord(c1, t)], c.filled()))
-          })
-          .collect();
+          }
+        }
+        chart.draw_series(rects)?;
+        entries.push((name, Sample::Block, tc));
+      }
+      ChartKind::Histogram => {
+        let Some(h) = &hist else { continue };
+        // Several series overlap see-through; bins are separated by a thin gap.
+        let alpha = if ns > 1 { 0.6 } else { 1.0 };
+        let mut rects = Vec::new();
+        for (i, seg) in segs[si].iter().enumerate() {
+          let Some((b, t)) = *seg else { continue };
+          let (b, t) = (base(b), t);
+          let (x0, x1) = (h.start + h.w * i as f64, h.start + h.w * (i + 1) as f64);
+          for step in 0..=10 {
+            occupied.push(norm((x0 + x1) / 2.0, b + (t - b) * step as f64 / 10.0));
+          }
+          rects.push(Rectangle::new([(x0, b), (x1, t)], c.mix(alpha).filled()));
+          rects.push(Rectangle::new(
+            [(x0, b), (x1, t)],
+            ShapeStyle::from(&bg).stroke_width(1),
+          ));
+          if job.data_labels {
+            let (x, y) = to_px((x0 + x1) / 2.0, t);
+            let count = raw_segs[si][i].map_or(0.0, |(_, t)| t);
+            put_label(
+              sig(count),
+              (x, y - above),
+              HPos::Center,
+              VPos::Bottom,
+              job.colors.fg,
+            );
+          }
+        }
         chart.draw_series(rects)?;
         entries.push((name, Sample::Block, tc));
       }
@@ -1734,10 +2119,22 @@ where
         let mut runs: Vec<Vec<(f64, f64, f64)>> = vec![Vec::new()];
         for (i, seg) in segs[si].iter().enumerate() {
           match seg {
-            Some((b, t)) => runs
-              .last_mut()
-              .expect("non-empty")
-              .push((cat_pos(i), *b, *t)),
+            Some((b, t)) => {
+              let (b, t) = (base(*b), conv(*t));
+              runs.last_mut().expect("non-empty").push((cat_pos(i), b, t));
+              if job.data_labels
+                && let Some(text) = value_text(i)
+              {
+                let (x, y) = to_px(cat_pos(i), t);
+                put_label(
+                  text,
+                  (x, y - above),
+                  HPos::Center,
+                  VPos::Bottom,
+                  job.colors.fg,
+                );
+              }
+            }
             None => runs.push(Vec::new()),
           }
         }
@@ -1762,6 +2159,7 @@ where
       ChartKind::Pie | ChartKind::Combo => unreachable!("pies: draw_pie; combo: per series"),
     }
   }
+  overlay.labels = dlabels;
   frame(&*chart, axis)?;
   // Equations are shown in the legend, so they bring it along.
   let equations = kind == ChartKind::Scatter && job.trend != Trend::None && job.trend_equation;
@@ -1774,6 +2172,101 @@ where
     });
   }
   Ok(overlay)
+}
+
+/// Bins shared by all series of a histogram: start, width and the count per series and bin.
+#[derive(Debug, Clone, PartialEq)]
+struct Hist {
+  start: f64,
+  w: f64,
+  counts: Vec<Vec<f64>>,
+}
+
+impl Hist {
+  fn bins(&self) -> usize {
+    self.counts.first().map_or(0, Vec::len)
+  }
+}
+
+/// Most bins a histogram gets (a smaller bin width is widened).
+const MAX_BINS: usize = 500;
+
+/// Count each series' values in bins of `width` (automatic: Scott's rule 3.5·σ/n^(1/3) like
+/// Common spreadsheets, rounded up to 1, 2, 2.5 or 5 times a power of ten); bins start at a multiple of
+/// the width. `None` without any value.
+fn histogram(series: &[Series], width: Option<f64>) -> Option<Hist> {
+  let all: Vec<f64> = series
+    .iter()
+    .flat_map(|s| s.values.iter().flatten().copied())
+    .collect();
+  if all.is_empty() {
+    return None;
+  }
+  let (min, max) = all
+    .iter()
+    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+      (a.min(*v), b.max(*v))
+    });
+  let n = all.len() as f64;
+  let mean = all.iter().sum::<f64>() / n;
+  let sd = if all.len() > 1 {
+    (all.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt()
+  } else {
+    0.0
+  };
+  let auto = 3.5 * sd / n.cbrt();
+  let mut w = match width {
+    Some(w) if w > 0.0 && w.is_finite() => w,
+    _ if auto > 0.0 && auto.is_finite() => nice(auto),
+    // All values equal (or a single one): one bin of width 1, or of a tenth of the span.
+    _ if max > min => nice((max - min) / 10.0),
+    _ => 1.0,
+  };
+  if (max - min) / w > MAX_BINS as f64 {
+    w = nice((max - min) / MAX_BINS as f64);
+  }
+  let start = (min / w).floor() * w;
+  let bins = (((max - start) / w).floor() as usize + 1).min(MAX_BINS + 1);
+  let counts = series
+    .iter()
+    .map(|s| {
+      let mut c = vec![0.0; bins];
+      for v in s.values.iter().flatten() {
+        let i = (((v - start) / w).floor().max(0.0) as usize).min(bins - 1);
+        c[i] += 1.0;
+      }
+      c
+    })
+    .collect();
+  Some(Hist { start, w, counts })
+}
+
+/// The smallest of 1, 2, 2.5, 5, 10 times a power of ten that is at least `x`.
+fn nice(x: f64) -> f64 {
+  let p = 10f64.powf(x.log10().floor());
+  [1.0, 2.0, 2.5, 5.0, 10.0]
+    .into_iter()
+    .map(|m| m * p)
+    .find(|v| *v >= x * (1.0 - 1e-9))
+    .unwrap_or(10.0 * p)
+}
+
+/// Tick label of a log axis at log10 position `t`: powers of ten (`1`, `100`, `1e7`); other
+/// ticks only when the axis spans less than two decades.
+fn log_tick(t: &f64, span: f64) -> String {
+  if (t - t.round()).abs() < 1e-9 {
+    let k = t.round() as i32;
+    return if (-4..=6).contains(&k) {
+      tick(&10f64.powi(k))
+    } else {
+      format!("1e{k}")
+    };
+  }
+  if span < 2.0 {
+    sig(10f64.powf(*t))
+  } else {
+    String::new()
+  }
 }
 
 /// Automatic range of an axis: the values with matplotlib's 5% margins; filled charts
@@ -1848,14 +2341,9 @@ where
     top += fs * 1.8;
   }
   let label_size = fs * 0.9;
-  let label_font = TextStyle::from((FONT, label_size).into_font());
   let label_w = slices
     .iter()
-    .map(|(name, _)| {
-      root
-        .estimate_text_size(name, &label_font)
-        .map_or(0.0, |(w, _)| w as f64)
-    })
+    .map(|(name, _)| text_width(name, label_size))
     .fold(0.0, f64::max);
   let margin = fs * 0.6;
   let r = ((w - 2.0 * (label_w + 2.0 * margin)) / 2.0)
@@ -2168,6 +2656,44 @@ mod tests {
   }
 
   #[test]
+  fn histogram_bins() {
+    let s = |v: &[f64]| Series {
+      name: String::new(),
+      values: v.iter().map(|x| Some(*x)).collect(),
+    };
+    // Given width: bins start at a multiple of it; the maximum falls in the last bin.
+    let h = histogram(&[s(&[1.0, 2.0, 2.5, 7.0, 9.99])], Some(2.0)).unwrap();
+    assert_eq!((h.start, h.w), (0.0, 2.0));
+    assert_eq!(h.counts[0], [1.0, 2.0, 0.0, 1.0, 1.0]);
+    // Shared bins across series.
+    let h = histogram(&[s(&[1.0]), s(&[5.0, 5.5])], Some(1.0)).unwrap();
+    assert_eq!((h.start, h.bins()), (1.0, 5));
+    assert_eq!(h.counts[1], [0.0, 0.0, 0.0, 0.0, 2.0]);
+    // Automatic: Scott's rule rounded to a nice number.
+    let vals: Vec<f64> = (0..100).map(|i| i as f64).collect();
+    let h = histogram(&[s(&vals)], None).unwrap();
+    // sd = 29.01, 3.5 sd / 100^(1/3) = 21.9 -> 25.
+    assert_eq!(h.w, 25.0);
+    assert_eq!(h.counts[0].iter().sum::<f64>(), 100.0);
+    // All equal: one bin; nothing: no histogram.
+    assert_eq!(histogram(&[s(&[3.0, 3.0])], None).unwrap().bins(), 1);
+    assert!(histogram(&[s(&[])], None).is_none());
+    // Too many bins are limited.
+    let h = histogram(&[s(&[0.0, 1e6])], Some(1.0)).unwrap();
+    assert!(h.bins() <= MAX_BINS + 1, "{}", h.bins());
+    assert_eq!((nice(21.9), nice(0.3), nice(1.0)), (25.0, 0.5, 1.0));
+  }
+
+  #[test]
+  fn log_ticks() {
+    assert_eq!(log_tick(&2.0, 4.0), "100");
+    assert_eq!(log_tick(&-2.0, 4.0), "0.01");
+    assert_eq!(log_tick(&7.0, 4.0), "1e7");
+    assert_eq!(log_tick(&0.5, 4.0), "", "between decades on a wide axis");
+    assert_eq!(log_tick(&0.5, 1.0), "3.162", "narrow axis");
+  }
+
+  #[test]
   fn dashes_follow_the_line() {
     // 0..20 along x, dashes of 4 with gaps of 2: 0-4, 6-10, 12-16, 18-20.
     let d = dashes(&[(0.0, 0.0), (7.0, 0.0), (20.0, 0.0)], 4.0, 2.0);
@@ -2307,6 +2833,46 @@ mod tests {
       3
     ];
     render("combo-right-only", &c, data);
+    // Data labels, log scale, scatter lines, histogram.
+    c.trend = Trend::None;
+    c.trend_equation = false;
+    c.data_labels = true;
+    c.kind = ChartKind::Column;
+    render("column-labels", &c, sample());
+    c.stacking = Stacking::Stacked;
+    render("column-stacked-labels", &c, sample());
+    c.stacking = Stacking::None;
+    c.kind = ChartKind::Line;
+    c.markers = true;
+    render("line-labels", &c, sample());
+    c.markers = false;
+    c.data_labels = false;
+    let mut growth = sample();
+    growth.series[0].values = (0..12).map(|x| Some(3f64.powi(x))).collect();
+    c.kind = ChartKind::Line;
+    c.log_scale = true;
+    render("line-log", &c, growth.clone());
+    c.kind = ChartKind::Column;
+    render("column-log", &c, growth);
+    c.log_scale = false;
+    c.kind = ChartKind::Scatter;
+    c.lines = true;
+    render("scatter-lines", &c, sample());
+    c.lines = false;
+    let mut normal = sample();
+    normal.series[0].values = (0..200)
+      .map(|i| {
+        // A rough bell shape without randomness.
+        let u = (i as f64 * 0.618).fract();
+        let v = ((i * 7) as f64 * 0.414).fract();
+        Some(50.0 + 10.0 * (u + v - 1.0) * 2.0)
+      })
+      .collect();
+    normal.series.truncate(1);
+    c.kind = ChartKind::Histogram;
+    c.data_labels = true;
+    render("histogram", &c, normal);
+    c.data_labels = false;
     // Gridlines: value axis (horizontal bars: vertical lines), both axes.
     c.combo.clear();
     c.y2_title.clear();

@@ -41,6 +41,7 @@ From top to bottom:
   `dirs` (XDG config directory), `chrono` (calendar math and local time, default features off),
   `plotters` (chart drawing; default features off: `bitmap_backend`, `ab_glyph`,
   `line_series`, `point_series`, so no system font lookup), `png` (chart images),
+  `ab_glyph` (own text rasterizing in chart images, same version as plotters'),
   `ratatui-image` (only its `Picker` for terminal detection: Kitty support, cell size in
   pixels, tmux; default features off plus `crossterm`). Added 2026-12-15.
 - Formatting: `rustfmt.toml` with 2-space indent and max width 100 (matches the modeline).
@@ -875,8 +876,8 @@ Decided and implemented 2026-12-15. Charts float over a sheet like in common spr
 with the Kitty graphics protocol in a matplotlib-like style.
 
 - **Model** (`chart::Chart`, `Sheet.charts`, drawn in list order, later on top): type
-  (`line`, `column` = vertical bars, `bar` = horizontal bars, `area`, `scatter`, `pie`,
-  `combo`; area, pie and combo added 2026-12-15), data range,
+  (`line`, `column` = vertical bars, `bar` = horizontal bars, `area`, `scatter`,
+  `histogram`, `pie`, `combo`; area, pie, combo and histogram added 2026-12-15), data range,
   `by_rows` (series in rows), `header` (series names in the first row / column), `labels`
   (category labels in the first column / row; x values for scatter), title, legend on/off,
   axis titles (`x_title`/`y_title`: the horizontal/vertical axis as on screen), `stacking`
@@ -917,6 +918,36 @@ with the Kitty graphics protocol in a matplotlib-like style.
     gets the first slice's color. Title drawn above it.
   - The dialog shows only the fields of the type (`ChartDialog::shows`); values of hidden
     fields are dropped on OK. For pies a hint says that only the first series is used.
+- **Data labels, log scale, scatter lines, histogram** (decided 2026-12-15):
+  - `data_labels`: values (sig. 4 digits) above columns / right of bars (below / left for
+    negative), centered inside stacked segments (black or white by color, only when the
+    segment is at least the text size; 100% stacking shows the share), above line, area
+    and scatter points, counts above histogram bins; only inside the plot; drawn before
+    the legend. With labels the value range gets 8% room at the top (and at the bottom with
+    negative values) unless the bound is set, not for stacked charts.
+  - `log_scale` (all but pie; hidden with 100% stacking), `x_log` (scatter): data is drawn
+    in log10 space on a linear plotters axis; values <= 0 are left out; stacked segments
+    are computed on real values, then transformed; a base a log axis cannot show (0) is
+    the axis bottom. Ticks: powers of ten (`log_tick`: `1`, `100`, `0.01`, `1e7`), other
+    ticks only for spans under two decades. Bounds must be > 0 (`Scale::check_with`, also
+    on load). Trendlines are fitted to real values and sampled in the transformed space.
+    Combo: both value axes.
+  - `lines` (scatter): polyline through the points in data order, gaps split it; legend
+    sample line with dot.
+  - `histogram`: `chart::histogram` counts each series' values in shared bins: width
+    `Scale.bin_width` or Scott's rule (3.5 sd / n^(1/3), sample sd, like common spreadsheets) rounded up
+    by `nice` (1, 2, 2.5, 5 x 10^k); bins start at a multiple of the width, a value on an
+    edge goes to the higher bin, at most 500 bins (wider then). Drawn as adjacent bars on
+    a numeric x axis (bin edges, no margins) with a 1 px background-colored outline;
+    several series overlap see-through (alpha 0.6). Categories are not used.
+  - Dialog: Data labels (not pie), Lines and Log scale (x) (scatter), Log scale, Bin width
+    (histogram, number text, empty = auto). The dialog is 76 columns wide.
+- **Own text rasterizing** (decided 2026-12-15): data labels, pie labels and the legend
+  (box, samples, names) are drawn by `chart::draw_text` / `draw_legend` directly into the
+  RGB buffer with `ab_glyph` (direct dependency, same version as plotters'): glyphs are
+  placed on an exact baseline. plotters' ab_glyph backend truncates each glyph's vertical
+  offset towards zero, which lifts a `.` by a pixel at small sizes (reads like `18·57`).
+  Axis ticks and titles are still drawn by plotters. There is no second plotters pass.
 - **Gridlines** (decided 2026-12-15): `Chart.grid` (`chart::Grid`: `none` default like
   matplotlib, `value` = at the value axis ticks, horizontal or vertical for `bar` charts,
   `both`); not for pies. plotters' mesh bold lines at the major ticks (`fg` at 18% over the
@@ -996,7 +1027,8 @@ with the Kitty graphics protocol in a matplotlib-like style.
   step (`Op::SetCharts`, old/new list), and the cursor returns where it was.
 - **Chart dialog** (`<leader> p n` new, `<leader> p e` edit, mode `CHART SETUP`, dialog
   keymap): Type, Data (text), Series in, Names in, Labels in, Title (text), X/Y axis title,
-  right axis title, Legend, Gridlines, Stacking, Markers, Trendline, Equation/R², value/right/x axis
+  right axis title, Legend, Gridlines, Data labels, Stacking, Markers, Lines, Trendline,
+  Log scale, Log scale (x), Bin width, Equation/R², value/right/x axis
   bounds, series styles (as the type allows). New
   charts take the selection, or the current region around the cursor (an empty cell gives
   a hint); `enter` places a new chart two columns right of its data and selects it (chart
@@ -1005,7 +1037,8 @@ with the Kitty graphics protocol in a matplotlib-like style.
 - File: per sheet `charts:`, e.g.
   `- { type: line, data: A1:C13, anchor: E2, size: 60x18, header: true, labels: true,
   title: Sales }`; `series_in: rows`, `legend: false`, `x_title`, `y_title`, `y2_title`,
-  `grid: value|both`, `stacking: stacked|percent`, `markers: true`, `trendline`, `trend_equation`, `series: [{ type: column|line, axis:
+  `grid: value|both`, `stacking: stacked|percent`, `markers: true`, `trendline`,
+  `data_labels`, `log_scale`, `x_log`, `lines`, `bin_width`, `trend_equation`, `series: [{ type: column|line, axis:
   left|right }, ...]` (combo) and the bounds `value_min`, `value_max`, `value2_min`,
   `value2_max`, `x_min`, `x_max` only when set. Bad series types/axes are load errors. Unknown types, bad
   ranges/anchors and sizes out of range are load errors.

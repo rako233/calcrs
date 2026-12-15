@@ -435,6 +435,8 @@ pub struct ChartDialog {
   pub bounds: [String; 6],
   /// Names of the chart's series (set by the app from the data), for the combo fields.
   pub series_names: Vec<String>,
+  /// Text of the bin width field (histograms); empty = automatic.
+  pub bin_text: String,
 }
 
 impl ChartDialog {
@@ -449,18 +451,23 @@ impl ChartDialog {
   pub const Y2_TITLE: usize = 8;
   pub const LEGEND: usize = 9;
   pub const GRID: usize = 10;
-  pub const STACKING: usize = 11;
-  pub const MARKERS: usize = 12;
-  pub const TREND: usize = 13;
-  pub const TREND_EQUATION: usize = 14;
-  pub const VALUE_MIN: usize = 15;
-  pub const VALUE_MAX: usize = 16;
-  pub const VALUE2_MIN: usize = 17;
-  pub const VALUE2_MAX: usize = 18;
-  pub const X_MIN: usize = 19;
-  pub const X_MAX: usize = 20;
+  pub const DATA_LABELS: usize = 11;
+  pub const STACKING: usize = 12;
+  pub const MARKERS: usize = 13;
+  pub const LINES: usize = 14;
+  pub const TREND: usize = 15;
+  pub const TREND_EQUATION: usize = 16;
+  pub const LOG: usize = 17;
+  pub const X_LOG: usize = 18;
+  pub const BIN_WIDTH: usize = 19;
+  pub const VALUE_MIN: usize = 20;
+  pub const VALUE_MAX: usize = 21;
+  pub const VALUE2_MIN: usize = 22;
+  pub const VALUE2_MAX: usize = 23;
+  pub const X_MIN: usize = 24;
+  pub const X_MAX: usize = 25;
   /// Combo charts: one field per series from here on.
-  pub const SERIES0: usize = 21;
+  pub const SERIES0: usize = 26;
 
   pub fn new(chart: Chart, index: Option<usize>) -> Self {
     let range = format!("{}:{}", chart.lo, chart.hi);
@@ -481,6 +488,7 @@ impl ChartDialog {
       field: Self::TYPE,
       index,
       series_names: Vec::new(),
+      bin_text: s.bin_width.map_or(String::new(), |v| v.to_string()),
     }
   }
 
@@ -516,8 +524,15 @@ impl ChartDialog {
       | Self::Y_TITLE
       | Self::LEGEND
       | Self::GRID
+      | Self::DATA_LABELS
       | Self::VALUE_MIN
       | Self::VALUE_MAX => kind != ChartKind::Pie,
+      // Shares of 100% on a log scale make no sense.
+      Self::LOG => {
+        kind != ChartKind::Pie && !(kind.stacks() && self.chart.stacking == Stacking::Percent)
+      }
+      Self::LINES | Self::X_LOG => kind == ChartKind::Scatter,
+      Self::BIN_WIDTH => kind == ChartKind::Histogram,
       Self::STACKING => kind.stacks(),
       Self::MARKERS => matches!(kind, ChartKind::Line | ChartKind::Combo),
       Self::X_MIN | Self::X_MAX | Self::TREND => kind == ChartKind::Scatter,
@@ -548,6 +563,10 @@ impl ChartDialog {
       Self::LABELS => c.labels = !c.labels,
       Self::LEGEND => c.legend = !c.legend,
       Self::GRID => c.grid = cycle(&Grid::ALL, c.grid, step),
+      Self::DATA_LABELS => c.data_labels = !c.data_labels,
+      Self::LINES => c.lines = !c.lines,
+      Self::LOG => c.log_scale = !c.log_scale,
+      Self::X_LOG => c.x_log = !c.x_log,
       Self::STACKING => c.stacking = cycle(&Stacking::ALL, c.stacking, step),
       Self::MARKERS => c.markers = !c.markers,
       Self::TREND => c.trend = cycle(&Trend::ALL, c.trend, step),
@@ -568,6 +587,7 @@ impl ChartDialog {
       Self::X_TITLE => Some(&mut self.chart.x_title),
       Self::Y_TITLE => Some(&mut self.chart.y_title),
       Self::Y2_TITLE => Some(&mut self.chart.y2_title),
+      Self::BIN_WIDTH => Some(&mut self.bin_text),
       f @ Self::VALUE_MIN..=Self::X_MAX => Some(&mut self.bounds[f - Self::VALUE_MIN]),
       _ => None,
     }
@@ -576,7 +596,8 @@ impl ChartDialog {
   /// A typed character goes into the focused text field; space on a choice changes it.
   /// Bound fields take only characters of numbers.
   pub fn type_char(&mut self, c: char) {
-    let number_field = (Self::VALUE_MIN..=Self::X_MAX).contains(&self.field);
+    let number_field =
+      (Self::VALUE_MIN..=Self::X_MAX).contains(&self.field) || self.field == Self::BIN_WIDTH;
     if number_field && !(c.is_ascii_digit() || "+-.,eE".contains(c)) {
       return;
     }
@@ -633,8 +654,18 @@ impl ChartDialog {
       value2_max: b[3],
       x_min: b[4],
       x_max: b[5],
+      bin_width: match self.bin_text.trim() {
+        t if t.is_empty() || !self.shows(Self::BIN_WIDTH) => None,
+        t => Some(
+          t.replace(',', ".")
+            .parse::<f64>()
+            .map_err(|_| format!("Bin width: '{t}' is not a number"))?,
+        ),
+      },
     };
-    scale.check()?;
+    let log = self.shows(Self::LOG) && self.chart.log_scale;
+    let x_log = self.shows(Self::X_LOG) && self.chart.x_log;
+    scale.check_with(log, x_log)?;
     let c = &self.chart;
     let kept = |field: usize, text: &str| {
       if self.shows(field) {
@@ -668,6 +699,10 @@ impl ChartDialog {
         Trend::None
       },
       trend_equation: c.trend_equation && self.shows(Self::TREND_EQUATION),
+      data_labels: c.data_labels && self.shows(Self::DATA_LABELS),
+      lines: c.lines && self.shows(Self::LINES),
+      log_scale: log,
+      x_log,
       combo: if combo { c.combo.clone() } else { Vec::new() },
       scale,
       ..c.clone()
@@ -1006,7 +1041,15 @@ mod tests {
     d.change(1);
     assert_eq!(d.chart.grid, Grid::Value);
     d.move_field(1);
+    assert_eq!(d.field, ChartDialog::DATA_LABELS);
+    d.move_field(1);
     assert_eq!(d.field, ChartDialog::MARKERS);
+    d.move_field(1);
+    assert_eq!(
+      d.field,
+      ChartDialog::LOG,
+      "no lines, trendline, x log or bins"
+    );
     d.move_field(1);
     assert_eq!(d.field, ChartDialog::VALUE_MIN);
     for ch in "-1x,5".chars() {
@@ -1039,7 +1082,7 @@ mod tests {
     assert_eq!((r.x_title.as_str(), r.stacking), ("", Stacking::None));
     assert_eq!(r.grid, Grid::None, "pies have no gridlines");
     d.chart.kind = ChartKind::Area;
-    d.field = ChartDialog::GRID;
+    d.field = ChartDialog::DATA_LABELS;
     d.move_field(1);
     d.change(1);
     assert_eq!(d.chart.stacking, Stacking::Percent, "cycles from stacked");
@@ -1056,6 +1099,39 @@ mod tests {
     d.chart.kind = ChartKind::Line;
     let r = d.result().unwrap();
     assert!(r.trend == Trend::None && !r.trend_equation, "scatter only");
+    // Log scale: bounds must be above 0; not offered with 100% stacking.
+    d.chart.log_scale = true;
+    d.bounds = Default::default();
+    d.bounds[0] = "0".into();
+    assert!(d.result().unwrap_err().contains("log scale"));
+    d.bounds[0] = "1".into();
+    assert!(d.result().unwrap().log_scale);
+    d.chart.kind = ChartKind::Column;
+    d.chart.stacking = Stacking::Percent;
+    assert!(!d.shows(ChartDialog::LOG));
+    assert!(!d.result().unwrap().log_scale);
+    d.chart.stacking = Stacking::None;
+    // Histogram: bin width (number characters only), no stacking or markers.
+    d.chart.kind = ChartKind::Histogram;
+    assert!(d.shows(ChartDialog::BIN_WIDTH) && !d.shows(ChartDialog::STACKING));
+    d.field = ChartDialog::BIN_WIDTH;
+    for ch in "2x.5".chars() {
+      d.type_char(ch);
+    }
+    assert_eq!(d.result().unwrap().scale.bin_width, Some(2.5));
+    d.bin_text = "0".into();
+    assert!(d.result().unwrap_err().contains("Bin width"));
+    d.bin_text.clear();
+    // Scatter: lines and x log; data labels for everything but pies.
+    d.chart.kind = ChartKind::Scatter;
+    d.chart.lines = true;
+    d.chart.x_log = true;
+    d.chart.data_labels = true;
+    let r = d.result().unwrap();
+    assert!(r.lines && r.x_log && r.data_labels && r.scale.bin_width.is_none());
+    d.chart.kind = ChartKind::Pie;
+    let r = d.result().unwrap();
+    assert!(!r.lines && !r.x_log && !r.data_labels && !r.log_scale);
     // Existing bounds show in the fields.
     let mut c = d.chart.clone();
     c.scale.value_max = Some(2.5);

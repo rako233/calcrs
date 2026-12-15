@@ -554,6 +554,10 @@ mod tests {
       markers: false,
       trend: Default::default(),
       trend_equation: false,
+      data_labels: false,
+      log_scale: false,
+      x_log: false,
+      lines: false,
       scale: Default::default(),
       data: crate::chart::ChartData {
         categories: vec![],

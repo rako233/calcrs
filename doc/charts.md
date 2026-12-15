@@ -1,7 +1,7 @@
 # Charts
 
-Charts float over a sheet like in common spreadsheets: line, column, bar, area, scatter, pie and combo
-charts in a matplotlib-like style, drawn as images with the **Kitty graphics protocol**.
+Charts float over a sheet like in common spreadsheets: line, column, bar, area, scatter, histogram, pie
+and combo charts in a matplotlib-like style, drawn as images with the **Kitty graphics protocol**.
 
 ## Terminal support
 
@@ -37,6 +37,7 @@ set -g allow-passthrough on
 | `column` / `bar` | vertical / horizontal bars, one per series and category |
 | `area` | the area under each line, see-through so the series overlap |
 | `scatter` | points at (x, value); the labels column holds the x values |
+| `histogram` | how the values of each series are distributed: counts per bin |
 | `pie` | the shares of the **first series** (positive values), names outside, percentages inside |
 | `combo` | columns and lines mixed, with a **second value axis** on the right |
 
@@ -47,12 +48,32 @@ The dialog shows only the fields that fit the type:
 - **Legend**: on or off (not for pies, which name their slices).
 - **Gridlines**: `none`, `value axis` (lines across the chart at the value ticks:
   horizontal, vertical for `bar` charts) or `both axes`; faint lines under the data.
+- **Data labels**: the values written at the bars (above, or inside stacked segments; 100%
+  stacking shows the shares), points and areas; histograms show the counts. The value axis
+  gets some room at the top for them.
+- **Log scale**: a logarithmic value axis with ticks at the powers of ten (both value axes
+  of a combo chart; not with 100% stacking). Values of 0 and below cannot be shown and are
+  left out; bars start at the bottom of the axis. **Log scale (x)** does the same for the x
+  axis of scatter charts. Bounds must be above 0.
+- **Lines** (`scatter`): connects the points in data order (the usual "scatter with lines").
+- **Bin width** (`histogram`): see below.
 - **Stacking** (`column`, `bar`, `area`): `none` (side by side / overlapping), `stacked`
   (on top of each other; negative bars stack downwards), `100%` (shares of each category's
   total, the axis runs to 100%).
 - **Markers** (`line`, and the lines of `combo`): a dot at every data point.
 - **Trendline** (`scatter`): see below.
 - **Value min / max**, **X min / max**: see below.
+
+### Histograms
+
+A histogram counts how many values of each series fall into each bin; the categories
+(labels column) are not used. The bins are the same for all series, which overlap
+see-through when there are several.
+
+- **Bin width** empty (`auto`): Scott's rule like common spreadsheets (3.5 · standard deviation /
+  count^(1/3)), rounded up to 1, 2, 2.5 or 5 times a power of ten, e.g. 25.
+- Bins start at a multiple of the width (with width 10: 0–10, 10–20, ...); a value on a
+  bin edge belongs to the higher bin. At most 500 bins.
 
 ### Trendlines
 
@@ -164,7 +185,7 @@ chart: { fg: "#c0caf5", bg: "#1a1b26" }
 sheets:
   - name: Sales
     charts:
-      - type: line           # line, column, bar, area, scatter, pie, combo
+      - type: line           # line, column, bar, area, scatter, histogram, pie, combo
         data: A1:C13
         anchor: E2           # top-left cell
         size: 60x18          # screen columns x rows (10..290 x 4..290)
@@ -180,6 +201,11 @@ sheets:
         markers: true        # line charts
         trendline: linear    # scatter: linear, exponential, logarithmic, power, polynomial
         trend_equation: true # scatter: equation and R² in the legend
+        data_labels: true    # values at the bars, points and areas
+        log_scale: true      # logarithmic value axis
+        x_log: true          # scatter: logarithmic x axis
+        lines: true          # scatter: lines through the points
+        bin_width: 5         # histogram (default automatic)
         series:              # combo charts: type and axis per series, in order
           - { type: column, axis: left }
           - { type: line, axis: right }
