@@ -419,6 +419,10 @@ pub struct App {
   /// Where the UI drew the context menu: x, y, width, height of the box and the first
   /// item shown (for mouse clicks).
   pub context_box: std::cell::Cell<Option<MenuBox>>,
+  /// Where the UI drew the open drop-down menu (like `context_box`).
+  pub menu_box: std::cell::Cell<Option<MenuBox>>,
+  /// The menu bar: its screen line and each title's x range (start, end exclusive).
+  pub menu_titles: std::cell::RefCell<(u16, Vec<(u16, u16)>)>,
   /// Last search text (Find, find next/previous).
   find_query: String,
   /// Remembered cursor/scroll of sheets that are not active.
@@ -505,6 +509,8 @@ impl App {
       page_rows: 20,
       menu_scroll: Default::default(),
       context_box: Default::default(),
+      menu_box: Default::default(),
+      menu_titles: Default::default(),
       find_query: String::new(),
       views: HashMap::new(),
       mode: Mode::Navigate,
@@ -4663,6 +4669,55 @@ impl App {
   /// scrolls; dragging a chart moves it, its bottom-right corner (or the frame's corner of
   /// the selected chart) resizes it. Ignored in other modes.
   pub fn handle_mouse(&mut self, kind: MouseEventKind, x: u16, y: u16) {
+    // The menu bar: a click on a title opens that menu (closes it when it is open), a click
+    // beside the titles closes an open menu.
+    let menus_allowed = matches!(
+      self.mode,
+      Mode::Navigate | Mode::Chart { .. } | Mode::Menu { .. } | Mode::Context { .. }
+    );
+    let bar_y = self.menu_titles.borrow().0;
+    if menus_allowed && kind == MouseEventKind::Down(MouseButton::Left) && y == bar_y {
+      let title = self
+        .menu_titles
+        .borrow()
+        .1
+        .iter()
+        .position(|(x0, x1)| (*x0..*x1).contains(&x));
+      if let Mode::Chart { .. } = self.mode {
+        self.finish_chart_session();
+      }
+      match (title, self.mode) {
+        (Some(i), Mode::Menu { menu, .. }) if menu == i => self.mode = Mode::Navigate,
+        (Some(i), _) => self.open_menu(i),
+        (None, _) => self.mode = Mode::Navigate,
+      }
+      return;
+    }
+    // An open drop-down: a click on an item runs it, elsewhere closes the menu.
+    if let Mode::Menu { menu, .. } = self.mode {
+      if let MouseEventKind::Down(_) = kind {
+        if kind == MouseEventKind::Down(MouseButton::Left)
+          && let Some((bx, by, bw, bh, offset)) = self.menu_box.get()
+          && x > bx
+          && x + 1 < bx + bw
+          && y > by
+          && y + 1 < by + bh
+        {
+          let item = offset + (y - by - 1) as usize;
+          if MENUS[menu]
+            .items
+            .get(item)
+            .is_some_and(|i| i.is_selectable())
+          {
+            self.mode = Mode::Menu { menu, item };
+            self.select_menu_item();
+          }
+          return;
+        }
+        self.mode = Mode::Navigate;
+      }
+      return;
+    }
     // An open context menu: a click on an item runs it, a click elsewhere closes the menu
     // (a right click opens it again there).
     if let Mode::Context { .. } = self.mode {

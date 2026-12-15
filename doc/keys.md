@@ -140,6 +140,9 @@ A selected chart (see [Charts](charts.md)).
 | `Enter` or the underlined letter | run the item |
 | `Esc`, `F10` | close |
 
+With the mouse: click a title to open its menu (again to close it), click an item to run
+it; a click elsewhere closes the menu.
+
 **Context menu** (right click on a cell, `Shift+F10` or `<leader> .`, action
 `context_menu`): Cut, Copy, Paste, Paste format only, Bold, Italic, Underline, Wrap text,
 Merge and center, Unmerge cells, Border outline, Borders all, Border bottom, No borders, Format…, Clear formatting, Add
