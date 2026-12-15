@@ -2,7 +2,7 @@
 //! (cells, a range or the sheet); the app loads the level's format and applies the result.
 
 use crate::address::CellAddr;
-use crate::chart::{Chart, ChartKind, SeriesStyle, Stacking, Trend};
+use crate::chart::{Chart, ChartKind, Grid, SeriesStyle, Stacking, Trend};
 use crate::conditional::{CondFormat, RuleKind};
 use crate::config::{Config, check_config};
 use crate::date::DateStyle;
@@ -448,18 +448,19 @@ impl ChartDialog {
   pub const Y_TITLE: usize = 7;
   pub const Y2_TITLE: usize = 8;
   pub const LEGEND: usize = 9;
-  pub const STACKING: usize = 10;
-  pub const MARKERS: usize = 11;
-  pub const TREND: usize = 12;
-  pub const TREND_EQUATION: usize = 13;
-  pub const VALUE_MIN: usize = 14;
-  pub const VALUE_MAX: usize = 15;
-  pub const VALUE2_MIN: usize = 16;
-  pub const VALUE2_MAX: usize = 17;
-  pub const X_MIN: usize = 18;
-  pub const X_MAX: usize = 19;
+  pub const GRID: usize = 10;
+  pub const STACKING: usize = 11;
+  pub const MARKERS: usize = 12;
+  pub const TREND: usize = 13;
+  pub const TREND_EQUATION: usize = 14;
+  pub const VALUE_MIN: usize = 15;
+  pub const VALUE_MAX: usize = 16;
+  pub const VALUE2_MIN: usize = 17;
+  pub const VALUE2_MAX: usize = 18;
+  pub const X_MIN: usize = 19;
+  pub const X_MAX: usize = 20;
   /// Combo charts: one field per series from here on.
-  pub const SERIES0: usize = 20;
+  pub const SERIES0: usize = 21;
 
   pub fn new(chart: Chart, index: Option<usize>) -> Self {
     let range = format!("{}:{}", chart.lo, chart.hi);
@@ -511,9 +512,12 @@ impl ChartDialog {
   pub fn shows(&self, field: usize) -> bool {
     let kind = self.chart.kind;
     match field {
-      Self::X_TITLE | Self::Y_TITLE | Self::LEGEND | Self::VALUE_MIN | Self::VALUE_MAX => {
-        kind != ChartKind::Pie
-      }
+      Self::X_TITLE
+      | Self::Y_TITLE
+      | Self::LEGEND
+      | Self::GRID
+      | Self::VALUE_MIN
+      | Self::VALUE_MAX => kind != ChartKind::Pie,
       Self::STACKING => kind.stacks(),
       Self::MARKERS => matches!(kind, ChartKind::Line | ChartKind::Combo),
       Self::X_MIN | Self::X_MAX | Self::TREND => kind == ChartKind::Scatter,
@@ -543,6 +547,7 @@ impl ChartDialog {
       Self::HEADER => c.header = !c.header,
       Self::LABELS => c.labels = !c.labels,
       Self::LEGEND => c.legend = !c.legend,
+      Self::GRID => c.grid = cycle(&Grid::ALL, c.grid, step),
       Self::STACKING => c.stacking = cycle(&Stacking::ALL, c.stacking, step),
       Self::MARKERS => c.markers = !c.markers,
       Self::TREND => c.trend = cycle(&Trend::ALL, c.trend, step),
@@ -652,6 +657,11 @@ impl ChartDialog {
         Stacking::None
       },
       markers: c.markers && self.shows(Self::MARKERS),
+      grid: if self.shows(Self::GRID) {
+        c.grid
+      } else {
+        Grid::None
+      },
       trend: if self.shows(Self::TREND) {
         c.trend
       } else {
@@ -989,8 +999,12 @@ mod tests {
       CellKind::Number
     });
     let mut d = ChartDialog::new(c, None);
-    // Line chart: no stacking (skipped), markers, then the value bounds.
+    // Line chart: gridlines, no stacking (skipped), markers, then the value bounds.
     d.field = ChartDialog::LEGEND;
+    d.move_field(1);
+    assert_eq!(d.field, ChartDialog::GRID);
+    d.change(1);
+    assert_eq!(d.chart.grid, Grid::Value);
     d.move_field(1);
     assert_eq!(d.field, ChartDialog::MARKERS);
     d.move_field(1);
@@ -1023,8 +1037,9 @@ mod tests {
     assert_eq!(d.field, ChartDialog::TYPE);
     let r = d.result().unwrap();
     assert_eq!((r.x_title.as_str(), r.stacking), ("", Stacking::None));
+    assert_eq!(r.grid, Grid::None, "pies have no gridlines");
     d.chart.kind = ChartKind::Area;
-    d.field = ChartDialog::LEGEND;
+    d.field = ChartDialog::GRID;
     d.move_field(1);
     d.change(1);
     assert_eq!(d.chart.stacking, Stacking::Percent, "cycles from stacked");

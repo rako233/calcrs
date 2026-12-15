@@ -210,6 +210,9 @@ struct ChartFile {
   series: Vec<SeriesFile>,
   #[serde(default = "yes", skip_serializing_if = "is_true")]
   legend: bool,
+  /// Gridlines: `value` or `both` (omitted = none).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  grid: Option<String>,
   /// `stacked` or `percent` (column, bar, area); omitted = side by side.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   stacking: Option<String>,
@@ -273,6 +276,7 @@ impl ChartFile {
         })
         .collect(),
       legend: c.legend,
+      grid: (c.grid != chart::Grid::None).then(|| c.grid.name().to_string()),
       stacking: (c.stacking != chart::Stacking::None).then(|| c.stacking.name().to_string()),
       markers: c.markers,
       trendline: (c.trend != chart::Trend::None).then(|| c.trend.name().to_string()),
@@ -375,10 +379,16 @@ impl ChartFile {
         )
       })?,
     };
+    let grid = match &self.grid {
+      None => chart::Grid::None,
+      Some(g) => chart::Grid::parse(g)
+        .with_context(|| format!("{}: grid must be none, value or both, not '{g}'", what()))?,
+    };
     Ok(Chart {
       kind,
       scale,
       combo,
+      grid,
       trend,
       trend_equation: self.trend_equation,
       y2_title: self.y2_title.clone(),
@@ -1148,6 +1158,14 @@ mod tests {
     );
     assert_eq!(from_yaml(&scatter).unwrap().sheets[0].charts, [c.clone()]);
     assert!(from_yaml(&scatter.replace("trendline: power", "trendline: wavy")).is_err());
+    // Gridlines.
+    let mut wb = Workbook::new();
+    c.grid = chart::Grid::Both;
+    wb.sheets[0].charts = vec![c.clone()];
+    let grid = to_yaml(&wb).unwrap();
+    assert!(grid.contains("    grid: both\n"), "{grid}");
+    assert_eq!(from_yaml(&grid).unwrap().sheets[0].charts, [c.clone()]);
+    assert!(from_yaml(&grid.replace("grid: both", "grid: dense")).is_err());
     let pie = yaml.replace("type: column", "type: pie");
     assert_eq!(
       from_yaml(&pie).unwrap().sheets[0].charts[0].kind,

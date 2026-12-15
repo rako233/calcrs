@@ -45,6 +45,8 @@ The dialog shows only the fields that fit the type:
 - **X axis title / Y axis title**: the titles of the horizontal and the vertical axis (as on
   screen, so for `bar` charts the value axis is X).
 - **Legend**: on or off (not for pies, which name their slices).
+- **Gridlines**: `none`, `value axis` (lines across the chart at the value ticks:
+  horizontal, vertical for `bar` charts) or `both axes`; faint lines under the data.
 - **Stacking** (`column`, `bar`, `area`): `none` (side by side / overlapping), `stacked`
   (on top of each other; negative bars stack downwards), `100%` (shares of each category's
   total, the axis runs to 100%).
@@ -171,6 +173,7 @@ sheets:
         title: Monthly sales
         series_in: rows      # optional, default columns
         legend: false        # optional, default true
+        grid: value          # optional gridlines: value or both (default none)
         x_title: Month       # optional axis titles
         y_title: Amount
         stacking: stacked    # column, bar, area: stacked or percent (default: side by side)

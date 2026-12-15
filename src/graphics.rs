@@ -549,6 +549,7 @@ mod tests {
       y2_title: String::new(),
       combo: Vec::new(),
       legend: false,
+      grid: Default::default(),
       stacking: Default::default(),
       markers: false,
       trend: Default::default(),

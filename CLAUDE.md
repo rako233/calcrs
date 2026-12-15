@@ -917,6 +917,11 @@ with the Kitty graphics protocol in a matplotlib-like style.
     gets the first slice's color. Title drawn above it.
   - The dialog shows only the fields of the type (`ChartDialog::shows`); values of hidden
     fields are dropped on OK. For pies a hint says that only the first series is used.
+- **Gridlines** (decided 2026-12-15): `Chart.grid` (`chart::Grid`: `none` default like
+  matplotlib, `value` = at the value axis ticks, horizontal or vertical for `bar` charts,
+  `both`); not for pies. plotters' mesh bold lines at the major ticks (`fg` at 18% over the
+  background, 1 px, light lines transparent), drawn before the data so they lie under it.
+  Dialog field Gridlines (`none` / `value axis` / `both axes`), file `grid: value|both`.
 - **Trendlines** (decided 2026-12-15, scatter charts only): `Chart.trend` (`chart::Trend`:
   none, linear, exponential, logarithmic, power, polynomial of order 2) and
   `trend_equation`. Per series a least-squares fit (`chart::Fit`), like Excel: exponential,
@@ -991,7 +996,7 @@ with the Kitty graphics protocol in a matplotlib-like style.
   step (`Op::SetCharts`, old/new list), and the cursor returns where it was.
 - **Chart dialog** (`<leader> p n` new, `<leader> p e` edit, mode `CHART SETUP`, dialog
   keymap): Type, Data (text), Series in, Names in, Labels in, Title (text), X/Y axis title,
-  right axis title, Legend, Stacking, Markers, Trendline, Equation/R², value/right/x axis
+  right axis title, Legend, Gridlines, Stacking, Markers, Trendline, Equation/R², value/right/x axis
   bounds, series styles (as the type allows). New
   charts take the selection, or the current region around the cursor (an empty cell gives
   a hint); `enter` places a new chart two columns right of its data and selects it (chart
@@ -1000,7 +1005,7 @@ with the Kitty graphics protocol in a matplotlib-like style.
 - File: per sheet `charts:`, e.g.
   `- { type: line, data: A1:C13, anchor: E2, size: 60x18, header: true, labels: true,
   title: Sales }`; `series_in: rows`, `legend: false`, `x_title`, `y_title`, `y2_title`,
-  `stacking: stacked|percent`, `markers: true`, `trendline`, `trend_equation`, `series: [{ type: column|line, axis:
+  `grid: value|both`, `stacking: stacked|percent`, `markers: true`, `trendline`, `trend_equation`, `series: [{ type: column|line, axis:
   left|right }, ...]` (combo) and the bounds `value_min`, `value_max`, `value2_min`,
   `value2_max`, `x_min`, `x_max` only when set. Bad series types/axes are load errors. Unknown types, bad
   ranges/anchors and sizes out of range are load errors.
