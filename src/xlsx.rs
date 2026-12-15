@@ -40,6 +40,8 @@ pub fn is_xlsx(path: &Path) -> bool {
 pub fn load(path: &Path) -> anyhow::Result<Workbook> {
   let mut book = calamine::open_workbook_auto(path)
     .with_context(|| format!("cannot open {}", path.display()))?;
+  // Layout calamine does not read (only in .xlsx/.xlsm): widths, panes, hidden, notes.
+  let mut layouts = read_layouts(path).unwrap_or_default();
   let mut sheets = Vec::new();
   for name in book.sheet_names() {
     let values = book
@@ -73,10 +75,26 @@ pub fn load(path: &Path) -> anyhow::Result<Workbook> {
         formats.push((CellAddr::new(c, r), f));
       }
     }
+    let lay = layouts.remove(&name).unwrap_or_default();
     sheets.push(SheetData {
       name,
       cells: cells.into_iter().collect(),
       formats,
+      col_widths: lay.col_widths,
+      hidden_cols: lay.hidden_cols,
+      hidden_rows: lay.hidden_rows,
+      freeze: lay.freeze,
+      notes: lay.notes,
+      // Custom heights other than one line: in screen lines (15 pt each).
+      row_heights: lay
+        .row_heights
+        .iter()
+        .map(|(r, pt)| {
+          let lines = (f64::from(*pt) / LINE_PT).round() as u16;
+          (*r, lines.clamp(1, crate::workbook::MAX_ROW_HEIGHT))
+        })
+        .filter(|(_, h)| *h != 1)
+        .collect(),
       ..SheetData::default()
     });
   }
@@ -89,6 +107,13 @@ pub fn load(path: &Path) -> anyhow::Result<Workbook> {
     .filter_map(|(n, r)| named_range(n, r))
     .collect::<Vec<_>>();
   let mut wb = Workbook::from_sheets(sheets);
+  // Heights that only fit wrapped text stay automatic.
+  for i in 0..wb.sheets.len() {
+    let auto = wb.wrap_heights(i);
+    wb.sheets[i]
+      .row_heights
+      .retain(|r, h| auto.get(r) != Some(h));
+  }
   let names = names
     .into_iter()
     .filter(|n| {
@@ -99,6 +124,294 @@ pub fn load(path: &Path) -> anyhow::Result<Workbook> {
     .collect();
   wb.set_names(names);
   Ok(wb)
+}
+
+/// What `load` takes from a sheet's XML besides calamine's data.
+#[derive(Default)]
+struct Layout {
+  col_widths: BTreeMap<u32, u16>,
+  hidden_cols: std::collections::BTreeSet<u32>,
+  hidden_rows: std::collections::BTreeSet<u32>,
+  /// Row heights in points (custom heights only).
+  row_heights: BTreeMap<u32, f32>,
+  freeze: CellAddr,
+  notes: BTreeMap<CellAddr, String>,
+}
+
+type Zip = zip::ZipArchive<std::io::BufReader<std::fs::File>>;
+
+fn zip_text(zip: &mut Zip, name: &str) -> Option<String> {
+  use std::io::Read;
+  let mut f = zip.by_name(name.trim_start_matches('/')).ok()?;
+  let mut s = String::new();
+  f.read_to_string(&mut s).ok()?;
+  Some(s)
+}
+
+/// Attributes of an element by local name (namespace prefixes dropped).
+fn attrs(e: &quick_xml::events::BytesStart) -> BTreeMap<String, String> {
+  e.attributes()
+    .flatten()
+    .map(|a| {
+      let key = a.key.local_name().as_ref().to_string();
+      let value = a
+        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+      (key, value)
+    })
+    .collect()
+}
+
+/// What `walk` reports.
+enum Ev<'a> {
+  /// An element (start or empty) with its attributes.
+  Elem(&'a str, &'a BTreeMap<String, String>),
+  /// Text (entities resolved) and the name of the element it is in.
+  Text(&'a str, &'a str),
+  /// The end of an element (also right after an empty one).
+  End(&'a str),
+}
+
+/// The elements and texts of an XML document, in order.
+fn walk(xml: &str, mut f: impl FnMut(Ev)) {
+  use quick_xml::events::Event;
+  let mut r = quick_xml::Reader::from_str(xml);
+  let mut stack: Vec<String> = Vec::new();
+  loop {
+    match r.read_event() {
+      Ok(Event::Start(e)) => {
+        let name = e.local_name().as_ref().to_string();
+        f(Ev::Elem(&name, &attrs(&e)));
+        stack.push(name);
+      }
+      Ok(Event::Empty(e)) => {
+        let name = e.local_name().as_ref().to_string();
+        f(Ev::Elem(&name, &attrs(&e)));
+        f(Ev::End(&name));
+      }
+      Ok(Event::End(_)) => {
+        if let Some(name) = stack.pop() {
+          f(Ev::End(&name));
+        }
+      }
+      Ok(Event::Text(t)) => {
+        f(Ev::Text(
+          stack.last().map_or("", String::as_str),
+          &t.xml10_content(),
+        ));
+      }
+      Ok(Event::GeneralRef(g)) => {
+        let c = match g.resolve_char_ref() {
+          Ok(Some(c)) => Some(c),
+          _ => match &*g.xml10_content() {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => None,
+          },
+        };
+        if let Some(c) = c {
+          f(Ev::Text(
+            stack.last().map_or("", String::as_str),
+            &c.to_string(),
+          ));
+        }
+      }
+      Ok(Event::Eof) | Err(_) => break,
+      _ => {}
+    }
+  }
+}
+
+/// Relationship id -> target path (resolved against `base`, the folder of the part).
+fn relationships(zip: &mut Zip, rels: &str, base: &str) -> BTreeMap<String, (String, String)> {
+  let mut out = BTreeMap::new();
+  if let Some(xml) = zip_text(zip, rels) {
+    walk(&xml, |ev| {
+      if let Ev::Elem("Relationship", a) = ev
+        && let (Some(id), Some(target)) = (a.get("Id"), a.get("Target"))
+      {
+        let kind = a.get("Type").cloned().unwrap_or_default();
+        out.insert(id.clone(), (resolve_path(base, target), kind));
+      }
+    });
+  }
+  out
+}
+
+/// `xl/worksheets` + `../comments1.xml` -> `xl/comments1.xml`; absolute targets as they are.
+fn resolve_path(base: &str, target: &str) -> String {
+  if let Some(abs) = target.strip_prefix('/') {
+    return abs.to_string();
+  }
+  let mut parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
+  for seg in target.split('/') {
+    match seg {
+      ".." => {
+        parts.pop();
+      }
+      "." | "" => {}
+      s => parts.push(s),
+    }
+  }
+  parts.join("/")
+}
+
+/// A spreadsheet column width (characters of the default font) as calcrs width (with the gap).
+/// The stored width includes the usual 5 px padding: `px = trunc(w · 7 + 0.5)` with 7 px
+/// digits; the content is `(px − 5) / 7` characters, plus the gap.
+fn width_from_office(w: f64) -> u16 {
+  let px = (w * 7.0 + 0.5).trunc();
+  (((px - 5.0) / 7.0).round() as i64 + 1).clamp(2, 200) as u16
+}
+
+/// The layout of every sheet of an .xlsx/.xlsm file, by sheet name.
+fn read_layouts(path: &Path) -> Option<BTreeMap<String, Layout>> {
+  let file = std::fs::File::open(path).ok()?;
+  let mut zip: Zip = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
+  let book = zip_text(&mut zip, "xl/workbook.xml")?;
+  let rels = relationships(&mut zip, "xl/_rels/workbook.xml.rels", "xl");
+  let mut sheets = Vec::new();
+  walk(&book, |ev| {
+    if let Ev::Elem("sheet", a) = ev
+      && let (Some(n), Some(id)) = (a.get("name"), a.get("id"))
+      && let Some((target, _)) = rels.get(id)
+    {
+      sheets.push((n.clone(), target.clone()));
+    }
+  });
+  let mut out = BTreeMap::new();
+  for (name, part) in sheets {
+    let Some(xml) = zip_text(&mut zip, &part) else {
+      continue;
+    };
+    let mut lay = Layout::default();
+    let mut default_width: Option<f64> = None;
+    let mut cols: Vec<(u32, u32, Option<f64>, bool)> = Vec::new();
+    walk(&xml, |ev| {
+      let Ev::Elem(elem, a) = ev else { return };
+      match elem {
+        "sheetFormatPr" => default_width = a.get("defaultColWidth").and_then(|w| w.parse().ok()),
+        "col" => {
+          let n = |k: &str| a.get(k).and_then(|v| v.parse::<u32>().ok());
+          if let (Some(min), Some(max)) = (n("min"), n("max")) {
+            let hidden = a.get("hidden").is_some_and(|h| h == "1" || h == "true");
+            cols.push((
+              min,
+              max,
+              a.get("width").and_then(|w| w.parse().ok()),
+              hidden,
+            ));
+          }
+        }
+        "row" => {
+          if let Some(r) = a
+            .get("r")
+            .and_then(|r| r.parse::<u32>().ok())
+            .filter(|r| *r >= 1)
+          {
+            if a.get("hidden").is_some_and(|h| h == "1" || h == "true") {
+              lay.hidden_rows.insert(r - 1);
+            }
+            if a
+              .get("customHeight")
+              .is_some_and(|h| h == "1" || h == "true")
+              && let Some(ht) = a.get("ht").and_then(|h| h.parse::<f32>().ok())
+            {
+              lay.row_heights.insert(r - 1, ht);
+            }
+          }
+        }
+        "pane" => {
+          let frozen = a.get("state").is_some_and(|s| s.starts_with("frozen"));
+          let n = |k: &str| a.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) as u32;
+          if frozen {
+            lay.freeze = CellAddr::new(n("xSplit"), n("ySplit"));
+          }
+        }
+        _ => {}
+      }
+    });
+    let default = default_width.unwrap_or(8.43);
+    for (min, max, width, hidden) in cols {
+      // Very wide spans are formatting of whole columns, not individual widths.
+      for c in (min - 1)..max.min(min + 1000) {
+        if hidden {
+          lay.hidden_cols.insert(c);
+        }
+        // The usual default (8.43 characters = 64 px) is no custom width.
+        if let Some(w) = width
+          && (w - default).abs() > 0.05
+          && (w * 7.0 + 0.5).trunc() != 64.0
+          && w > 0.0
+        {
+          let ours = width_from_office(w);
+          if ours != crate::workbook::DEFAULT_COL_WIDTH {
+            lay.col_widths.insert(c, ours);
+          }
+        }
+      }
+    }
+    // Notes from the sheet's comments part.
+    let base = part.rsplit_once('/').map_or("", |(b, _)| b).to_string();
+    let file = part
+      .rsplit_once('/')
+      .map_or(part.as_str(), |(_, f)| f)
+      .to_string();
+    let srels = relationships(&mut zip, &format!("{base}/_rels/{file}.rels"), &base);
+    for (target, kind) in srels.values() {
+      if !kind.ends_with("/comments") {
+        continue;
+      }
+      let Some(xml) = zip_text(&mut zip, target) else {
+        continue;
+      };
+      let mut authors: Vec<String> = Vec::new();
+      let mut current: Option<(CellAddr, String)> = None;
+      let mut author = String::new();
+      walk(&xml, |ev| match ev {
+        Ev::Elem("comment", a) => {
+          if let Some(addr) = a.get("ref").and_then(|r| CellAddr::parse(r)) {
+            current = Some((addr, String::new()));
+          }
+        }
+        Ev::Elem(..) => {}
+        Ev::Text(inside, text) => {
+          if inside == "author" {
+            author.push_str(text);
+          } else if inside == "t"
+            && let Some((_, t)) = current.as_mut()
+          {
+            t.push_str(text);
+          }
+        }
+        Ev::End(elem) => {
+          if elem == "author" {
+            authors.push(std::mem::take(&mut author));
+          } else if elem == "comment"
+            && let Some((addr, text)) = current.take()
+          {
+            // Common spreadsheets start a note with "Author:" on its own line.
+            let mut t = text.trim().to_string();
+            for a in &authors {
+              if let Some(rest) = t.strip_prefix(&format!("{a}:")) {
+                t = rest.trim().to_string();
+              }
+            }
+            let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !t.is_empty() {
+              lay.notes.insert(addr, t);
+            }
+          }
+        }
+      });
+    }
+    out.insert(name, lay);
+  }
+  Some(out)
 }
 
 /// A cell value as content typed in calcrs (text that would read as something else gets `'`).
@@ -172,6 +485,7 @@ fn format_of(st: &calamine::Style) -> Format {
   }
   if let Some(al) = &st.alignment {
     use calamine::HorizontalAlignment as H;
+    f.wrap = al.wrap_text.then_some(true);
     f.align = match al.horizontal {
       H::Left => Some(Align::Left),
       H::Center | H::CenterContinuous => Some(Align::Center),
@@ -276,6 +590,9 @@ fn needs_code(code: &str, plain: &str) -> bool {
   extra_sections || bracket_color || has_text || names || fractions || scaled || plain.contains('?')
 }
 
+/// Points of one screen line in office row heights.
+const LINE_PT: f64 = 15.0;
+
 // ---- writing
 
 /// Write the workbook as `.xlsx` (atomically). Returns what was left out, for the message.
@@ -346,6 +663,14 @@ pub fn save(
     }
     for col in &s.hidden_cols {
       ws.set_column_hidden(*col as u16)?;
+    }
+    // Row heights: a screen line is 15 pt (the usual default row).
+    let mut heights = wb.wrap_heights(si);
+    heights.extend(s.row_heights.iter().map(|(r, h)| (*r, *h)));
+    for (row, h) in heights {
+      if h != 1 || s.row_heights.contains_key(&row) {
+        ws.set_row_height(row, f64::from(h) * LINE_PT)?;
+      }
     }
     if s.freeze != CellAddr::new(0, 0) {
       ws.set_freeze_panes(s.freeze.row, s.freeze.col as u16)?;
@@ -848,6 +1173,9 @@ fn xformat(f: &Format, v: &Value, nums: &NumberSettings) -> xw::Format {
   if !code.is_empty() {
     x = x.set_num_format(code);
   }
+  if f.wrap == Some(true) {
+    x = x.set_text_wrap();
+  }
   if let Some(m) = f.border.filter(|m| *m != 0) {
     use crate::format::border::*;
     let thin = xw::FormatBorder::Thin;
@@ -1014,6 +1342,14 @@ mod tests {
       },
     );
     s.notes.insert(a("A2"), "monthly".into());
+    s.formats.insert(
+      a("A3"),
+      Format {
+        wrap: Some(true),
+        ..Format::default()
+      },
+    );
+    s.row_heights.insert(5, 3);
     s.freeze = a("A2");
     s.hidden_cols.insert(4);
     s.col_widths.insert(0, 21);
@@ -1059,6 +1395,14 @@ mod tests {
       Some("0.0 \"kg\"")
     );
     assert_eq!(f.border, Some(crate::format::border::ALL));
+    // Layout read from the sheet XML.
+    let bs = &back.sheets[0];
+    assert_eq!(bs.col_widths.get(&0), Some(&21), "{:?}", bs.col_widths);
+    assert!(bs.hidden_cols.contains(&4));
+    assert_eq!(bs.freeze, a("A2"));
+    assert_eq!(bs.notes.get(&a("A2")).map(String::as_str), Some("monthly"));
+    assert_eq!(back.effective_format(0, a("A3")).wrap, Some(true));
+    assert_eq!(bs.row_heights.get(&5), Some(&3), "{:?}", bs.row_heights);
     assert_eq!(back.names.len(), 1);
     assert_eq!(back.names[0].refers_to(), "Sheet1!$B$2:$B$3");
     // Conditional formats and charts: written; a histogram is reported as left out.
@@ -1112,6 +1456,28 @@ mod tests {
     if std::env::var_os("CALCRS_KEEP_XLSX").is_none() {
       std::fs::remove_dir_all(&dir).ok();
     }
+  }
+
+  #[test]
+  fn office_widths_and_paths() {
+    // calcrs widths written as w - 1 characters come back as w.
+    assert_eq!(width_from_office(9.140625), 9, "the usual 64 px default");
+    for w in [2u16, 5, 10, 21, 40, 200] {
+      let px_width = f64::from(w - 1) + 0.7109375;
+      assert_eq!(width_from_office(px_width), w, "{w}");
+    }
+    assert_eq!(
+      resolve_path("xl/worksheets", "../comments1.xml"),
+      "xl/comments1.xml"
+    );
+    assert_eq!(
+      resolve_path("xl", "worksheets/sheet1.xml"),
+      "xl/worksheets/sheet1.xml"
+    );
+    assert_eq!(
+      resolve_path("xl", "/xl/worksheets/sheet2.xml"),
+      "xl/worksheets/sheet2.xml"
+    );
   }
 
   #[test]

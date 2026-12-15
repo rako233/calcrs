@@ -46,6 +46,19 @@ pub enum Op {
     old: (BTreeSet<u32>, BTreeSet<u32>),
     new: (BTreeSet<u32>, BTreeSet<u32>),
   },
+  /// The pivot tables of a sheet (old/new list).
+  SetPivots {
+    sheet: SheetId,
+    old: Vec<crate::pivot::Pivot>,
+    new: Vec<crate::pivot::Pivot>,
+  },
+  /// A row's height set by hand (`None` = fitted automatically).
+  SetRowHeight {
+    sheet: SheetId,
+    row: u32,
+    old: Option<u16>,
+    new: Option<u16>,
+  },
   /// The page setup of a sheet.
   SetPrint {
     sheet: SheetId,
@@ -145,6 +158,10 @@ impl Op {
       Op::SetFilter { sheet, new, .. } => set_filter(wb, *sheet, new),
       Op::SetValidation { sheet, new, .. } => set_validation(wb, *sheet, new),
       Op::SetPrint { sheet, new, .. } => set_print(wb, *sheet, *new),
+      Op::SetPivots { sheet, new, .. } => set_pivots(wb, *sheet, new),
+      Op::SetRowHeight {
+        sheet, row, new, ..
+      } => set_row_height(wb, *sheet, *row, *new),
       Op::SetNote {
         sheet, addr, new, ..
       } => set_note(wb, *sheet, *addr, new),
@@ -181,6 +198,10 @@ impl Op {
       Op::SetFilter { sheet, old, .. } => set_filter(wb, *sheet, old),
       Op::SetValidation { sheet, old, .. } => set_validation(wb, *sheet, old),
       Op::SetPrint { sheet, old, .. } => set_print(wb, *sheet, *old),
+      Op::SetPivots { sheet, old, .. } => set_pivots(wb, *sheet, old),
+      Op::SetRowHeight {
+        sheet, row, old, ..
+      } => set_row_height(wb, *sheet, *row, *old),
       Op::SetNote {
         sheet, addr, old, ..
       } => set_note(wb, *sheet, *addr, old),
@@ -238,6 +259,21 @@ fn set_hidden(wb: &mut Workbook, id: SheetId, (rows, cols): &(BTreeSet<u32>, BTr
 fn set_filter(wb: &mut Workbook, id: SheetId, f: &Option<crate::filter::AutoFilter>) {
   if let Some(i) = wb.index_of(id) {
     wb.sheets[i].filter = f.clone();
+  }
+}
+
+fn set_pivots(wb: &mut Workbook, id: SheetId, p: &[crate::pivot::Pivot]) {
+  if let Some(i) = wb.index_of(id) {
+    wb.sheets[i].pivots = p.to_vec();
+  }
+}
+
+fn set_row_height(wb: &mut Workbook, id: SheetId, row: u32, h: Option<u16>) {
+  if let Some(i) = wb.index_of(id) {
+    match h {
+      Some(h) => wb.sheets[i].row_heights.insert(row, h),
+      None => wb.sheets[i].row_heights.remove(&row),
+    };
   }
 }
 
@@ -376,6 +412,15 @@ impl History {
     let loc = step.loc;
     self.undo.push(step);
     Some(loc)
+  }
+
+  /// Changes whenever a step is recorded, undone or redone.
+  pub fn version(&self) -> (usize, usize, Option<u64>) {
+    (
+      self.undo.len(),
+      self.redo.len(),
+      self.undo.last().map(|s| s.id),
+    )
   }
 
   pub fn mark_saved(&mut self) {

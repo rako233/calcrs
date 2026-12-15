@@ -528,8 +528,9 @@ pub fn print(job: PrintJob) -> (Vec<u8>, usize) {
       used += c.1;
     }
   }
-  // Row chunks; repeated rows above a chunk are printed on top of it.
-  let per_page = ((area_h / ROW_PT) as usize).max(1);
+  // Row chunks that fit the page height (rows are `row_height` lines tall); repeated rows
+  // above a chunk are printed on top of it.
+  let rh = |r: u32| f32::from(wb.row_height(sheet, r)) * ROW_PT;
   let mut chunks: Vec<Vec<u32>> = Vec::new();
   let mut i = 0;
   while i < rows.len() {
@@ -538,11 +539,14 @@ pub fn print(job: PrintJob) -> (Vec<u8>, usize) {
       .copied()
       .filter(|r| *r < rows[i] && !rows[i..].contains(r))
       .collect();
-    let room = per_page.saturating_sub(page.len()).max(1);
-    let end = (i + room).min(rows.len());
-    page.extend(&rows[i..end]);
+    let mut used: f32 = page.iter().map(|r| rh(*r)).sum();
+    let start = i;
+    while i < rows.len() && (i == start || used + rh(rows[i]) <= area_h + 0.01) {
+      used += rh(rows[i]);
+      i += 1;
+    }
+    page.extend(&rows[start..i]);
     chunks.push(page);
-    i = end;
   }
   if chunks.is_empty() {
     chunks.push(Vec::new());
@@ -554,6 +558,16 @@ pub fn print(job: PrintJob) -> (Vec<u8>, usize) {
     for chunk in &chunks {
       let mut content = Page::new(vw, vh);
       let (left, top) = (m + head_w, m + hdr + head_h);
+      // Each row with its top and height.
+      let placed: Vec<(u32, f32, f32)> = chunk
+        .iter()
+        .scan(top, |y, r| {
+          let at = *y;
+          *y += rh(*r);
+          Some((*r, at, rh(*r)))
+        })
+        .collect();
+      let chunk = &placed;
       if ps.headings {
         draw_headings(&mut content, block, chunk, left, top, ps.gridlines);
       }
@@ -573,12 +587,11 @@ pub fn print(job: PrintJob) -> (Vec<u8>, usize) {
         let Some(ci) = block.iter().position(|b| b.0 == c.anchor.col) else {
           continue;
         };
-        let Some(ri) = chunk.iter().position(|r| *r == c.anchor.row) else {
+        let Some(&(_, y, _)) = chunk.iter().find(|p| p.0 == c.anchor.row) else {
           continue;
         };
         let c = slot.take().expect("checked");
         let x = left + block[..ci].iter().map(|b| b.1).sum::<f32>();
-        let y = top + ri as f32 * ROW_PT;
         let (w, h) = (f32::from(c.cols) * CHAR_PT, f32::from(c.rows) * ROW_PT);
         content.clip(left, top, area_w, area_h);
         content.image(x, y, w, h, c.image);
@@ -614,7 +627,7 @@ pub fn print(job: PrintJob) -> (Vec<u8>, usize) {
 fn draw_headings(
   page: &mut Page,
   cols: &[(u32, f32)],
-  rows: &[u32],
+  rows: &[(u32, f32, f32)],
   left: f32,
   top: f32,
   grid: bool,
@@ -622,14 +635,9 @@ fn draw_headings(
   const SHADE: (u8, u8, u8) = (235, 235, 235);
   let head_w = 6.0 * CHAR_PT;
   let width: f32 = cols.iter().map(|c| c.1).sum();
+  let height: f32 = rows.iter().map(|r| r.2).sum();
   page.fill_rect(left - head_w, top - ROW_PT, head_w + width, ROW_PT, SHADE);
-  page.fill_rect(
-    left - head_w,
-    top,
-    head_w,
-    rows.len() as f32 * ROW_PT,
-    SHADE,
-  );
+  page.fill_rect(left - head_w, top, head_w, height, SHADE);
   let mut x = left;
   for (col, w) in cols {
     let t = crate::address::col_to_letters(*col);
@@ -647,10 +655,9 @@ fn draw_headings(
     }
     x += w;
   }
-  for (i, row) in rows.iter().enumerate() {
+  for &(row, y, _) in rows {
     let t = (row + 1).to_string();
     let tw = text_width(&t, Font::Regular, FONT);
-    let y = top + i as f32 * ROW_PT;
     page.text(left - PAD - tw, y + FONT, &t, Font::Regular, FONT, BLACK);
     if grid {
       page.line(left - head_w, y, left, y, 0.3, GRID);
@@ -666,7 +673,7 @@ fn draw_cells(
   sheet: usize,
   nums: &NumberSettings,
   cols: &[(u32, f32)],
-  rows: &[u32],
+  rows: &[(u32, f32, f32)],
   (left, top): (f32, f32),
   gridlines: bool,
 ) {
@@ -681,20 +688,19 @@ fn draw_cells(
   let right = xs
     .last()
     .map_or(left, |x| x + cols.last().map_or(0.0, |c| c.1));
-  let bottom = top + rows.len() as f32 * ROW_PT;
+  let bottom = rows.last().map_or(top, |r| r.1 + r.2);
   // Backgrounds.
-  for (ri, row) in rows.iter().enumerate() {
+  for &(row, y, h) in rows {
     for (ci, (col, w)) in cols.iter().enumerate() {
-      let f = wb.display_format(sheet, CellAddr::new(*col, *row));
+      let f = wb.display_format(sheet, CellAddr::new(*col, row));
       if let Some(bg) = rgb(f.bg) {
-        page.fill_rect(xs[ci], top + ri as f32 * ROW_PT, *w, ROW_PT, bg);
+        page.fill_rect(xs[ci], y, *w, h, bg);
       }
     }
   }
   // Gridlines.
   if gridlines {
-    for i in 0..=rows.len() {
-      let y = top + i as f32 * ROW_PT;
+    for y in rows.iter().map(|r| r.1).chain(std::iter::once(bottom)) {
       page.line(left, y, right, y, 0.3, GRID);
     }
     for x in xs.iter().copied().chain(std::iter::once(right)) {
@@ -703,8 +709,8 @@ fn draw_cells(
   }
   // Texts, clipped to their cell or the empty cells they spill into.
   let empty = |ci: usize, row: u32| wb.raw(sheet, CellAddr::new(cols[ci].0, row)).is_empty();
-  for (ri, row) in rows.iter().enumerate() {
-    let y = top + ri as f32 * ROW_PT;
+  for &(row, y, h) in rows {
+    let row = &row;
     for (ci, (col, w)) in cols.iter().enumerate() {
       let a = CellAddr::new(*col, *row);
       let v = wb.value(sheet, a);
@@ -712,6 +718,30 @@ fn draw_cells(
         continue;
       }
       let f = wb.display_format(sheet, a);
+      // Wrapped text: line by line in the cell, no spilling.
+      if f.wrap == Some(true) && matches!(v, Value::Text(_)) {
+        let font = Font::of(f.bold == Some(true), f.italic == Some(true));
+        let color = rgb(f.fg).unwrap_or(BLACK);
+        page.clip(xs[ci], y, *w, h);
+        for (k, line) in wb.wrapped_lines(sheet, a, nums).iter().enumerate() {
+          let tw = text_width(line, font, FONT);
+          let tx = match f.align.unwrap_or(Align::General) {
+            Align::Right => xs[ci] + w - PAD - tw,
+            Align::Center => xs[ci] + (w - tw) / 2.0,
+            _ => xs[ci] + PAD,
+          };
+          let base = y + k as f32 * ROW_PT + FONT;
+          page.text(tx, base, line, font, FONT, color);
+          if f.underline == Some(true) {
+            page.line(tx, base + 1.2, tx + tw, base + 1.2, 0.5, color);
+          }
+          if f.strikethrough == Some(true) {
+            page.line(tx, base - 2.8, tx + tw, base - 2.8, 0.5, color);
+          }
+        }
+        page.end_clip();
+        continue;
+      }
       let font = Font::of(f.bold == Some(true), f.italic == Some(true));
       let number = matches!(v, Value::Number(_));
       let mut text = display_value(v, &f, nums);
@@ -749,7 +779,7 @@ fn draw_cells(
       };
       let base = y + FONT;
       let color = rgb(f.fg).unwrap_or(BLACK);
-      page.clip(x0, y, x1 - x0, ROW_PT);
+      page.clip(x0, y, x1 - x0, h);
       page.text(tx, base, &text, font, FONT, color);
       if f.underline == Some(true) {
         page.line(tx, base + 1.2, tx + tw, base + 1.2, 0.5, color);
@@ -763,14 +793,13 @@ fn draw_cells(
   // Borders on top of everything.
   if wb.has_borders(sheet) {
     use crate::format::border::*;
-    for (ri, row) in rows.iter().enumerate() {
-      let y = top + ri as f32 * ROW_PT;
+    for &(row, y, h) in rows {
       for (ci, (col, w)) in cols.iter().enumerate() {
         let m = wb
-          .display_format(sheet, CellAddr::new(*col, *row))
+          .display_format(sheet, CellAddr::new(*col, row))
           .border
           .unwrap_or(0);
-        let (x0, x1, y1) = (xs[ci], xs[ci] + w, y + ROW_PT);
+        let (x0, x1, y1) = (xs[ci], xs[ci] + w, y + h);
         for (side, (ax, ay, bx, by)) in [
           (TOP, (x0, y, x1, y)),
           (BOTTOM, (x0, y1, x1, y1)),
@@ -959,6 +988,44 @@ mod tests {
       streams[1].contains("(1) Tj"),
       "row number of the repeated row"
     );
+  }
+
+  #[test]
+  fn wrapped_text_and_tall_rows() {
+    let mut wb = Workbook::new();
+    wb.set_cell(0, CellAddr::new(0, 0), "one two three four");
+    wb.set_cell(0, CellAddr::new(0, 1), "below");
+    wb.set_format(
+      0,
+      CellAddr::new(0, 0),
+      crate::format::Format {
+        wrap: Some(true),
+        ..crate::format::Format::default()
+      },
+    );
+    wb.refit(0);
+    let nums = NumberSettings::default();
+    let (pdf, _) = print(PrintJob {
+      book: &wb,
+      sheet: 0,
+      lo: CellAddr::new(0, 0),
+      hi: CellAddr::new(0, 1),
+      numbers: &nums,
+      title: "S".into(),
+      charts: Vec::new(),
+      settings: &PrintSettings::default(),
+    });
+    let s = &content_streams(&pdf)[0];
+    // Three lines of 12 pt: the text below starts 36 pt lower than the first line.
+    let y = |t: &str| -> f32 {
+      let i = s
+        .find(&format!("({t}) Tj"))
+        .unwrap_or_else(|| panic!("{t}: {s}"));
+      let td = s[..i].rfind(" Td").unwrap();
+      s[..td].split_whitespace().last().unwrap().parse().unwrap()
+    };
+    assert_eq!(y("one two") - y("three"), ROW_PT);
+    assert_eq!(y("one two") - y("below"), 3.0 * ROW_PT);
   }
 
   /// The decompressed content streams (the ones that are text).

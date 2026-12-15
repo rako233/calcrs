@@ -65,6 +65,8 @@ struct StyleData {
   /// Border sides: `all`, `none`, `top+bottom`, ...
   #[serde(skip_serializing_if = "Option::is_none")]
   border: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  wrap: Option<bool>,
 }
 
 impl From<&Format> for StyleData {
@@ -82,6 +84,7 @@ impl From<&Format> for StyleData {
       number: f.number.map(|k| k.name().to_string()),
       format: f.code.map(|c| c.text().to_string()),
       border: f.border.map(crate::format::border::name),
+      wrap: f.wrap,
     }
   }
 }
@@ -137,6 +140,7 @@ impl StyleData {
       number,
       code,
       border,
+      wrap: self.wrap,
     })
   }
 }
@@ -166,6 +170,7 @@ pub fn style_name(f: &Format) -> String {
         crate::format::border::name(b).replace('+', "-")
       )
     }),
+    flag(f.wrap, "wrap"),
   ]
   .into_iter()
   .flatten()
@@ -226,6 +231,93 @@ struct SeriesFile {
   kind: String,
   /// `left` or `right`.
   axis: String,
+}
+
+/// A pivot table: source (with sheet), fields as column letters of the source sheet.
+#[derive(Serialize, Deserialize)]
+struct PivotFile {
+  source: String,
+  rows: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  columns: Option<String>,
+  values: Vec<PivotValueFile>,
+  anchor: String,
+  output: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PivotValueFile {
+  field: String,
+  /// `sum`, `count`, `average`, `min`, `max`.
+  function: String,
+}
+
+impl PivotFile {
+  fn from_pivot(p: &crate::pivot::Pivot) -> Self {
+    let letters = |off: u32| col_to_letters(p.src_lo.col + off);
+    let source = format!("{}:{}", p.src_lo, p.src_hi);
+    Self {
+      source: if p.src_sheet.is_empty() {
+        format!("#REF!{source}")
+      } else {
+        format!(
+          "{}!{source}",
+          crate::formula::quote_sheet_name(&p.src_sheet)
+        )
+      },
+      rows: letters(p.rows),
+      columns: p.cols.map(letters),
+      values: p
+        .values
+        .iter()
+        .map(|(off, agg)| PivotValueFile {
+          field: letters(*off),
+          function: agg.name().into(),
+        })
+        .collect(),
+      anchor: p.anchor.to_string(),
+      output: format!("{}:{}", p.anchor, p.out_hi),
+    }
+  }
+
+  fn to_pivot(&self, sheet: &str) -> anyhow::Result<crate::pivot::Pivot> {
+    let what = || format!("sheet '{sheet}': pivot table at {}", self.anchor);
+    let (src_sheet, src_lo, src_hi) = crate::chart::parse_data_range(&self.source)
+      .with_context(|| format!("{}: invalid source '{}'", what(), self.source))?;
+    let field = |letters: &str| -> anyhow::Result<u32> {
+      let col = CellAddr::parse(&format!("{}1", letters.trim().to_ascii_uppercase()))
+        .map(|a| a.col)
+        .filter(|c| (src_lo.col..=src_hi.col).contains(c))
+        .with_context(|| format!("{}: field '{letters}' is not in the source", what()))?;
+      Ok(col - src_lo.col)
+    };
+    let values = self
+      .values
+      .iter()
+      .map(|v| {
+        let agg = crate::pivot::Agg::parse(&v.function)
+          .with_context(|| format!("{}: unknown function '{}'", what(), v.function))?;
+        Ok((field(&v.field)?, agg))
+      })
+      .collect::<anyhow::Result<Vec<_>>>()?;
+    if values.is_empty() {
+      bail!("{}: no value field", what());
+    }
+    let anchor = CellAddr::parse(&self.anchor.to_ascii_uppercase())
+      .with_context(|| format!("{}: invalid anchor", what()))?;
+    let (_, out_hi) = parse_range(&self.output.to_ascii_uppercase())
+      .with_context(|| format!("{}: invalid output '{}'", what(), self.output))?;
+    Ok(crate::pivot::Pivot {
+      src_sheet: src_sheet.unwrap_or_else(|| sheet.to_string()),
+      src_lo,
+      src_hi,
+      rows: field(&self.rows)?,
+      cols: self.columns.as_deref().map(field).transpose()?,
+      values,
+      anchor,
+      out_hi,
+    })
+  }
 }
 
 /// Page setup of a sheet; only values that differ from the defaults are written.
@@ -723,6 +815,11 @@ struct SheetData {
   validation: Vec<ValidationFile>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   print: Option<PrintFile>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pivots: Vec<PivotFile>,
+  /// Row heights set by hand, in screen lines, by row number (from 1).
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  row_heights: BTreeMap<u32, u16>,
   #[serde(default)]
   cells: Cells,
 }
@@ -897,6 +994,8 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
         hidden_rows: s.hidden_rows.iter().map(|r| r + 1).collect(),
         hidden_columns: s.hidden_cols.iter().map(|c| col_to_letters(*c)).collect(),
         print: PrintFile::from_settings(&s.print),
+        row_heights: s.row_heights.iter().map(|(r, h)| (r + 1, *h)).collect(),
+        pivots: s.pivots.iter().map(PivotFile::from_pivot).collect(),
         validation: s
           .validation
           .iter()
@@ -1111,6 +1210,24 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
         None => PrintSettings::default(),
         Some(p) => p.to_settings(&sheet_name)?,
       },
+      pivots: s
+        .pivots
+        .iter()
+        .map(|p| p.to_pivot(&sheet_name))
+        .collect::<anyhow::Result<_>>()?,
+      row_heights: s
+        .row_heights
+        .iter()
+        .map(|(r, h)| {
+          if *r == 0 || !(1..=workbook::MAX_ROW_HEIGHT).contains(h) {
+            bail!(
+              "sheet '{sheet_name}': row height {r}: {h} must be 1..={} lines (rows from 1)",
+              workbook::MAX_ROW_HEIGHT
+            );
+          }
+          Ok((r - 1, *h))
+        })
+        .collect::<anyhow::Result<_>>()?,
       name: s.name,
       cells,
       formats,

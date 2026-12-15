@@ -42,6 +42,48 @@ An AutoFilter hides the rows of a table that do not match, like the usual filter
 - The filter is re-applied whenever values change. It moves with inserted/deleted rows and
   columns, is undoable and stored in the file.
 
+## Pivot tables
+
+A pivot table summarizes a table by the values of one column (and optionally another):
+total sales per fruit, or per fruit and region.
+
+| Key | Action |
+|---|---|
+| `<leader> j n` (Data › Pivot table…) | new pivot table for the selection or the table around the cursor |
+| `<leader> j e` (Data › Edit pivot table…) | change the pivot table the cursor is in |
+| `<leader> j r` (Data › Refresh pivot tables) | rebuild all pivot tables (new or removed categories) |
+| `<leader> j d` (Data › Delete pivot table) | remove the pivot table the cursor is in, with its cells |
+
+The dialog:
+
+| Field | Meaning |
+|---|---|
+| Source | the table, with its field names in the first row (`A1:D100`, `Data!A1:D100`) |
+| Rows | the field whose values become the rows |
+| Columns | none, or a field whose values become the columns |
+| Values 1–3 | fields to summarize, each with *sum*, *count*, *average*, *min* or *max* (with a column field only the first one) |
+| Place at | where the table goes (`F2`, `Report!A1`); empty = a new sheet *Pivot* |
+
+```
+Sum of Sales   north   south   Total          Fruit   Sum of Sales   Count of Sales
+apple            100       5     105          apple            105                2
+fig                7       0       7          fig                7                1
+pear               0      20      20          pear              20                1
+Total            107      25     132          Total            132                4
+```
+
+- The rows and columns are the field's distinct values, sorted (numbers, then text without
+  case, then TRUE/FALSE; empty cells as `(blank)` last). Header and total rows are bold.
+- The numbers are ordinary formulas (`=SUMIFS(Data!$C$2:$C$5, Data!$A$2:$A$5, "=apple")`,
+  totals `=SUM(...)`), so they change at once when the source changes and can be used in
+  other formulas. A new category (a new fruit) needs *Refresh*; so does a source that
+  grew beyond its range (edit the pivot table and change *Source*).
+- The pivot table never overwrites other cells: if the place is not free, the dialog says
+  which cell is in the way.
+- Its source follows a renamed sheet and inserted or deleted rows and columns. Create,
+  edit, refresh and delete are one undo step each. Pivot tables are saved with the
+  workbook; in `.xlsx` files their cells are written as normal cells and formulas.
+
 ## Data validation
 
 Rules for what may be entered into cells.
@@ -98,8 +140,10 @@ Opening an `.xlsx`, `.xlsm`, `.xls` or `.ods` file converts it:
   date, time where those fit, otherwise kept as its [format code](formatting.md#format-codes));
 - named ranges.
 
-Column widths, frozen panes, hidden rows, comments, charts, conditional formats, filters and
-validation are not read from office spreadsheet files.
+From `.xlsx` and `.xlsm` files the layout is read too: column widths, frozen panes, hidden
+rows and columns, row heights and comments (as notes, single line). Charts, conditional
+formats, filters and validation are not read; neither is the layout of `.xls` and `.ods`
+files.
 
 Saving to a name ending in `.xlsx` (`F12`, `report.xlsx`) writes an office spreadsheet workbook: sheets,
 contents, formulas (with their current results, so common spreadsheets show them right away), cell,
@@ -224,6 +268,7 @@ styles:
   bold: { bold: true }
   money: { number: currency }
   weight: { format: '0.0 "kg"', border: all }    # a format code, borders
+  note: { wrap: true }                          # wrapped text
 sheets:
   - name: Budget
     freeze: A2
@@ -266,6 +311,10 @@ sheets:
         C: { condition: '>100' }
     print: { paper: letter, orientation: landscape, fit_width: true, repeat_rows: '1',
              headings: true, gridlines: false, area: A1:F40 }
+    row_heights: { 4: 3 }                # set by hand, in lines (row 4)
+    pivots:
+      - { source: Data!A1:C100, rows: A, columns: B, values: [{ field: C, function: sum }],
+          anchor: A1, output: A1:D6 }
     validation:
       - { range: B2:B20, type: list, value: 'red, green, blue' }
       - { range: C2:C20, type: whole, value: '1', value2: '10', error: warning }
