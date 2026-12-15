@@ -13,6 +13,12 @@ pub enum Token {
   RefError,
   LParen,
   RParen,
+  /// `{` `}` of an array constant, `;` between its rows.
+  LBrace,
+  RBrace,
+  Semicolon,
+  /// `#` after a cell: the whole spill area (`A1#`).
+  Hash,
   Comma,
   Colon,
   Bang,
@@ -43,6 +49,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
       c if c.is_whitespace() => continue,
       '(' => Token::LParen,
       ')' => Token::RParen,
+      '{' => Token::LBrace,
+      '}' => Token::RBrace,
+      ';' => Token::Semicolon,
       ',' => Token::Comma,
       ':' => Token::Colon,
       '!' => Token::Bang,
@@ -63,6 +72,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
         i += 4;
         Token::RefError
       }
+      '#' => Token::Hash,
       '=' => Token::Eq,
       '<' if next == Some('>') => {
         i += 1;
@@ -173,6 +183,6 @@ mod tests {
   #[test]
   fn errors() {
     assert!(tokenize("\"open").is_err());
-    assert!(tokenize("1 # 2").is_err());
+    assert!(tokenize("1 ~ 2").is_err());
   }
 }
