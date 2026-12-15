@@ -144,16 +144,19 @@ pub enum Trend {
   Power,
   /// y = a·x² + b·x + c
   Polynomial,
+  /// Average of the last `period` points (in data order).
+  MovingAverage,
 }
 
 impl Trend {
-  pub const ALL: [Trend; 6] = [
+  pub const ALL: [Trend; 7] = [
     Trend::None,
     Trend::Linear,
     Trend::Exponential,
     Trend::Logarithmic,
     Trend::Power,
     Trend::Polynomial,
+    Trend::MovingAverage,
   ];
 
   pub fn name(self) -> &'static str {
@@ -164,6 +167,7 @@ impl Trend {
       Trend::Logarithmic => "logarithmic",
       Trend::Power => "power",
       Trend::Polynomial => "polynomial",
+      Trend::MovingAverage => "moving_average",
     }
   }
 
@@ -173,6 +177,150 @@ impl Trend {
       .find(|k| k.name().eq_ignore_ascii_case(s.trim()))
   }
 }
+
+/// Moving average over `period` points in data order: (x, average) from the point where a
+/// full period is available (like Excel).
+pub fn moving_average(pts: &[(f64, f64)], period: usize) -> Vec<(f64, f64)> {
+  let p = period.max(2);
+  if pts.len() < p {
+    return Vec::new();
+  }
+  pts
+    .windows(p)
+    .map(|w| (w[p - 1].0, w.iter().map(|q| q.1).sum::<f64>() / p as f64))
+    .collect()
+}
+
+/// Error bars of line, column/bar, scatter and bubble charts (like Excel's).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ErrorBars {
+  #[default]
+  None,
+  /// ± a fixed amount (default 1).
+  Fixed,
+  /// ± a percentage of each value (default 5).
+  Percent,
+  /// ± a multiple of the series' standard deviation (default 1).
+  StdDev,
+  /// ± the series' standard error.
+  StdErr,
+}
+
+impl ErrorBars {
+  pub const ALL: [ErrorBars; 5] = [
+    ErrorBars::None,
+    ErrorBars::Fixed,
+    ErrorBars::Percent,
+    ErrorBars::StdDev,
+    ErrorBars::StdErr,
+  ];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      ErrorBars::None => "none",
+      ErrorBars::Fixed => "fixed",
+      ErrorBars::Percent => "percent",
+      ErrorBars::StdDev => "stddev",
+      ErrorBars::StdErr => "stderr",
+    }
+  }
+
+  pub fn parse(s: &str) -> Option<Self> {
+    Self::ALL
+      .into_iter()
+      .find(|k| k.name().eq_ignore_ascii_case(s.trim()))
+  }
+
+  /// The amount used when none is set.
+  pub fn default_amount(self) -> f64 {
+    match self {
+      ErrorBars::Percent => 5.0,
+      _ => 1.0,
+    }
+  }
+
+  /// The ± size at each value of a series (`None` without error bars or values).
+  pub fn sizes(self, amount: Option<f64>, values: &[Option<f64>]) -> Vec<Option<f64>> {
+    let a = amount.unwrap_or(self.default_amount());
+    let nums: Vec<f64> = values.iter().flatten().copied().collect();
+    let n = nums.len() as f64;
+    let sd = if nums.len() > 1 {
+      let mean = nums.iter().sum::<f64>() / n;
+      (nums.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt()
+    } else {
+      0.0
+    };
+    values
+      .iter()
+      .map(|v| {
+        let v = (*v)?;
+        Some(match self {
+          ErrorBars::None => return None,
+          ErrorBars::Fixed => a,
+          ErrorBars::Percent => v.abs() * a / 100.0,
+          ErrorBars::StdDev => sd * a,
+          ErrorBars::StdErr => sd / n.sqrt(),
+        })
+      })
+      .collect()
+  }
+}
+
+/// Where the legend goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum LegendPos {
+  /// The corner with the fewest data points (like matplotlib's `best`).
+  #[default]
+  Auto,
+  UpperRight,
+  UpperLeft,
+  LowerRight,
+  LowerLeft,
+  /// Outside, right of the plot.
+  Right,
+  /// Outside, below the plot.
+  Bottom,
+}
+
+impl LegendPos {
+  pub const ALL: [LegendPos; 7] = [
+    LegendPos::Auto,
+    LegendPos::UpperRight,
+    LegendPos::UpperLeft,
+    LegendPos::LowerRight,
+    LegendPos::LowerLeft,
+    LegendPos::Right,
+    LegendPos::Bottom,
+  ];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      LegendPos::Auto => "auto",
+      LegendPos::UpperRight => "upper_right",
+      LegendPos::UpperLeft => "upper_left",
+      LegendPos::LowerRight => "lower_right",
+      LegendPos::LowerLeft => "lower_left",
+      LegendPos::Right => "right",
+      LegendPos::Bottom => "bottom",
+    }
+  }
+
+  pub fn parse(s: &str) -> Option<Self> {
+    Self::ALL
+      .into_iter()
+      .find(|k| k.name().eq_ignore_ascii_case(s.trim()))
+  }
+}
+
+/// RGB of a series color choice.
+pub fn color_rgb(i: u8) -> (u8, u8, u8) {
+  TAB10[i as usize % TAB10.len()]
+}
+
+/// Names of the series colors to choose from (matplotlib's `tab10`, in its order).
+pub const COLOR_NAMES: [&str; 10] = [
+  "blue", "orange", "green", "red", "purple", "brown", "pink", "gray", "olive", "cyan",
+];
 
 /// A fitted trendline: y = f(x) with coefficients `a`, `b`, `c` (see `Trend`) and R².
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -219,7 +367,7 @@ impl Fit {
     let fit = |a, b, c, r2| Some(Fit { trend, a, b, c, r2 });
     let ln = |v: f64| (v > 0.0).then(|| v.ln());
     match trend {
-      Trend::None => None,
+      Trend::None | Trend::MovingAverage => None,
       Trend::Linear => {
         let (a, b, r2) = linear_fit(pts)?;
         fit(a, b, 0.0, r2)
@@ -273,7 +421,7 @@ impl Fit {
   /// The fitted y at x (`None` outside the domain, e.g. x <= 0 for log and power).
   pub fn eval(&self, x: f64) -> Option<f64> {
     let y = match self.trend {
-      Trend::None => return None,
+      Trend::None | Trend::MovingAverage => return None,
       Trend::Linear => self.a * x + self.b,
       Trend::Exponential => self.b * (self.a * x).exp(),
       Trend::Logarithmic if x > 0.0 => self.a * x.ln() + self.b,
@@ -302,7 +450,7 @@ impl Fit {
       }
     };
     match self.trend {
-      Trend::None => String::new(),
+      Trend::None | Trend::MovingAverage => String::new(),
       Trend::Linear => format!("y = {a}x{}", term(bv, b)),
       Trend::Exponential => format!("y = {b}e^({a}x)"),
       Trend::Logarithmic => format!("y = {a} ln(x){}", term(bv, b)),
@@ -458,6 +606,8 @@ pub struct Scale {
   pub x_max: Option<f64>,
   /// Histograms: width of a bin (`None` = automatic).
   pub bin_width: Option<f64>,
+  /// Size of the error bars (`None` = the kind's default).
+  pub error_amount: Option<f64>,
 }
 
 impl Eq for Scale {}
@@ -472,6 +622,7 @@ impl Hash for Scale {
       self.x_min,
       self.x_max,
       self.bin_width,
+      self.error_amount,
     ] {
       v.map(f64::to_bits).hash(h);
     }
@@ -501,6 +652,9 @@ impl Scale {
     }
     if !positive(self.bin_width) || self.bin_width.is_some_and(|w| !w.is_finite()) {
       return Err("Bin width must be a number above 0".into());
+    }
+    if self.error_amount.is_some_and(|a| !a.is_finite() || a < 0.0) {
+      return Err("Error amount must be a number of 0 or more".into());
     }
     Ok(())
   }
@@ -589,6 +743,18 @@ pub struct Chart {
   /// Scatter charts: logarithmic x axis, and lines connecting the points in data order.
   pub x_log: bool,
   pub lines: bool,
+  /// Line charts: steps instead of slopes (each value holds until the next point).
+  pub steps: bool,
+  /// Error bars (amount in `scale.error_amount`).
+  pub error_bars: ErrorBars,
+  /// Moving average trendline: points per average.
+  pub period: u16,
+  /// Where the legend goes.
+  pub legend_pos: LegendPos,
+  /// Per series: an index into `COLOR_NAMES` (`None` = automatic).
+  pub series_colors: Vec<Option<u8>>,
+  /// Sheet the data range is on (`None` = the chart's own sheet; empty = deleted, `#REF!`).
+  pub data_sheet: Option<String>,
   /// Manual axis bounds (and the bin width of histograms).
   pub scale: Scale,
   /// Top-left cell the chart covers.
@@ -624,6 +790,12 @@ impl Chart {
       log_scale: false,
       x_log: false,
       lines: false,
+      steps: false,
+      error_bars: ErrorBars::None,
+      period: 2,
+      legend_pos: LegendPos::Auto,
+      series_colors: Vec::new(),
+      data_sheet: None,
       scale: Scale::default(),
       anchor: CellAddr::new(hi.col + 2, lo.row),
       width: DEFAULT_WIDTH,
@@ -717,6 +889,17 @@ impl Chart {
     }
   }
 
+  /// The data range as text: `A1:C13`, `Data!A1:C13`, `'My Data'!A1:C13`, `#REF!A1:C13`
+  /// when its sheet was deleted.
+  pub fn data_range_text(&self) -> String {
+    let range = format!("{}:{}", self.lo, self.hi);
+    match self.data_sheet.as_deref() {
+      None => range,
+      Some("") => format!("#REF!{range}"),
+      Some(name) => format!("{}!{range}", crate::formula::quote_sheet_name(name)),
+    }
+  }
+
   /// The data cells of each series (without header and labels), in order.
   pub fn series_cells(&self) -> Vec<Vec<CellAddr>> {
     let (n_series, n_items) = self.dims();
@@ -777,6 +960,11 @@ impl Chart {
       log_scale: self.log_scale,
       x_log: self.x_log,
       lines: self.lines,
+      steps: self.steps,
+      error_bars: self.error_bars,
+      period: self.period,
+      legend_pos: self.legend_pos,
+      series_colors: self.series_colors.clone(),
       scale: self.scale,
       data,
       formats: NumFormats::default(),
@@ -791,6 +979,25 @@ impl Chart {
   pub fn covers_row(&self, row: u32) -> bool {
     row >= self.anchor.row && row < self.anchor.row + self.height as u32
   }
+}
+
+/// Parse a data range as `Chart::data_range_text` writes it (also a single cell): the sheet
+/// (`None` = the chart's own, empty = deleted) and the corners.
+pub fn parse_data_range(text: &str) -> Option<(Option<String>, CellAddr, CellAddr)> {
+  let text = text.trim();
+  if let Some(rest) = text.strip_prefix("#REF!") {
+    let (lo, hi) = crate::file::parse_range(&rest.to_ascii_uppercase())?;
+    return Some((Some(String::new()), lo, hi));
+  }
+  use crate::formula::Expr;
+  let (sheet, a, b) = match crate::formula::parse(text).ok()? {
+    Expr::Ref { sheet, cell } => (sheet, cell.addr, cell.addr),
+    Expr::Range { sheet, start, end } => (sheet, start.addr, end.addr),
+    _ => return None,
+  };
+  let lo = CellAddr::new(a.col.min(b.col), a.row.min(b.row));
+  let hi = CellAddr::new(a.col.max(b.col), a.row.max(b.row));
+  Some((sheet, lo, hi))
 }
 
 /// What a cell holds, for guessing a chart's layout.
@@ -932,6 +1139,11 @@ pub struct RenderJob {
   pub log_scale: bool,
   pub x_log: bool,
   pub lines: bool,
+  pub steps: bool,
+  pub error_bars: ErrorBars,
+  pub period: u16,
+  pub legend_pos: LegendPos,
+  pub series_colors: Vec<Option<u8>>,
   pub scale: Scale,
   pub data: ChartData,
   /// Number formats of the data, for axes and data labels.
@@ -1034,9 +1246,38 @@ enum Sample {
 #[derive(Debug, Clone)]
 struct LegendSpec {
   entries: Vec<(String, Sample, (u8, u8, u8))>,
-  corner: SeriesLabelPosition,
+  place: LegendPlace,
   area: (i32, i32, i32, i32),
   line_width: f64,
+}
+
+/// Where a legend is drawn: in a corner of the plot area, or outside right of / below it
+/// (the plot was made smaller for it).
+#[derive(Debug, Clone)]
+enum LegendPlace {
+  Corner(SeriesLabelPosition),
+  Right,
+  Bottom,
+}
+
+/// Size of a legend box with these names: entries one per row, or side by side.
+fn legend_size(names: &[String], fs: f64, side_by_side: bool) -> (i32, i32) {
+  let size = fs * 0.85;
+  let row = (fs * 1.3).round() as i32;
+  let pad = (fs * 0.4).round() as i32;
+  let sample_w = (fs * 1.6).round() as i32;
+  let gap = (fs * 0.4).round() as i32;
+  let widths = names.iter().map(|n| text_width(n, size).ceil() as i32);
+  if side_by_side {
+    let w: i32 = widths.map(|t| sample_w + gap + t + pad * 2).sum();
+    (w + pad, pad * 2 + row)
+  } else {
+    let t = widths.max().unwrap_or(0);
+    (
+      pad * 2 + sample_w + gap + t,
+      pad * 2 + row * names.len() as i32,
+    )
+  }
 }
 
 /// A text placed in the second pass (pie labels).
@@ -1393,33 +1634,35 @@ fn draw_legend(buf: &mut [u8], w: u32, h: u32, lg: &LegendSpec, job: &RenderJob)
   let pad = (fs * 0.4).round() as i32;
   let sample_w = (fs * 1.6).round() as i32;
   let gap = (fs * 0.4).round() as i32;
-  let text_w = lg
-    .entries
-    .iter()
-    .map(|(name, _, _)| text_width(name, size).ceil() as i32)
-    .max()
-    .unwrap_or(0);
-  let (bw, bh) = (
-    pad * 2 + sample_w + gap + text_w,
-    pad * 2 + row * lg.entries.len() as i32,
-  );
+  let names: Vec<String> = lg.entries.iter().map(|e| e.0.clone()).collect();
+  let side_by_side = matches!(lg.place, LegendPlace::Bottom);
+  let (bw, bh) = legend_size(&names, fs, side_by_side);
   let margin = (fs * 0.5).round() as i32;
   let (ax0, ay0, ax1, ay1) = lg.area;
-  let (right, upper) = match lg.corner {
-    SeriesLabelPosition::UpperLeft => (false, true),
-    SeriesLabelPosition::LowerRight => (true, false),
-    SeriesLabelPosition::LowerLeft => (false, false),
-    _ => (true, true),
-  };
-  let x0 = if right {
-    ax1 - margin - bw
-  } else {
-    ax0 + margin
-  };
-  let y0 = if upper {
-    ay0 + margin
-  } else {
-    ay1 - margin - bh
+  let (x0, y0) = match &lg.place {
+    LegendPlace::Corner(c) => {
+      let (right, upper) = match c {
+        SeriesLabelPosition::UpperLeft => (false, true),
+        SeriesLabelPosition::LowerRight => (true, false),
+        SeriesLabelPosition::LowerLeft => (false, false),
+        _ => (true, true),
+      };
+      (
+        if right {
+          ax1 - margin - bw
+        } else {
+          ax0 + margin
+        },
+        if upper {
+          ay0 + margin
+        } else {
+          ay1 - margin - bh
+        },
+      )
+    }
+    // Outside: at the image's right edge, centered on the plot; below, centered.
+    LegendPlace::Right => (w as i32 - margin - bw, (ay0 + ay1 - bh) / 2),
+    LegendPlace::Bottom => ((ax0 + ax1 - bw) / 2, h as i32 - margin - bh),
   };
   // Box: slightly see-through background, faint 1 px border.
   fill_rect(buf, w, h, (x0, y0, x0 + bw, y0 + bh), bg, 0.85);
@@ -1431,10 +1674,24 @@ fn draw_legend(buf: &mut [u8], w: u32, h: u32, lg: &LegendSpec, job: &RenderJob)
   ] {
     fill_rect(buf, w, h, r, fg, 0.3);
   }
+  // Entry positions: rows, or side by side.
+  let mut next_x = x0 + pad;
+  let starts: Vec<(i32, i32)> = names
+    .iter()
+    .enumerate()
+    .map(|(i, n)| {
+      if side_by_side {
+        let at = (next_x, y0 + pad + row / 2);
+        next_x += sample_w + gap + text_width(n, size).ceil() as i32 + pad * 2;
+        at
+      } else {
+        (x0 + pad, y0 + pad + row * i as i32 + row / 2)
+      }
+    })
+    .collect();
   let no_clip = (0.0, 0.0, f64::MAX, f64::MAX);
   for (i, (name, sample, color)) in lg.entries.iter().enumerate() {
-    let cy = y0 + pad + row * i as i32 + row / 2;
-    let sx = x0 + pad;
+    let (sx, cy) = starts[i];
     let mid = ((sx + sample_w / 2) as f64, cy as f64);
     let line = [(sx as f64, cy as f64), ((sx + sample_w) as f64, cy as f64)];
     let mut strokes = Vec::new();
@@ -1750,6 +2007,27 @@ where
       } else {
         vals.extend(values[si].iter().flatten());
       }
+      // Error bars belong in the automatic scale (not on stacked bars).
+      let with_errors = matches!(
+        kinds[si],
+        ChartKind::Line
+          | ChartKind::Scatter
+          | ChartKind::Bubble
+          | ChartKind::Column
+          | ChartKind::Bar
+      ) && !(kind.stacks() && job.stacking != Stacking::None);
+      if with_errors {
+        let s = &d.series[si];
+        for (v, e) in s
+          .values
+          .iter()
+          .zip(job.error_bars.sizes(job.scale.error_amount, &s.values))
+        {
+          if let (Some(v), Some(e)) = (v, e) {
+            vals.extend([v - e, v + e].into_iter().filter_map(lv));
+          }
+        }
+      }
     }
     // A log axis does not start at 0.
     (vals, filled && !log)
@@ -1841,8 +2119,48 @@ where
   };
   let plain_tick = |v: f64| tick(&v);
   let horizontal = kind == ChartKind::Bar;
+  // Equations are shown in the legend, so they bring it along; a box plot names its series
+  // on the axis already.
+  let equations = kind == ChartKind::Scatter && job.trend != Trend::None && job.trend_equation;
+  let show_legend = (job.legend || equations) && kind != ChartKind::BoxPlot;
   let mut builder = ChartBuilder::on(root);
   builder.margin((fs * 0.8) as i32);
+  // A legend outside the plot makes it smaller: measure it first.
+  if show_legend && matches!(job.legend_pos, LegendPos::Right | LegendPos::Bottom) {
+    let mut names: Vec<String> = Vec::new();
+    if kind == ChartKind::Waterfall {
+      names.extend(["Increase", "Decrease", "Total"].map(String::from));
+    } else {
+      for (si, s) in d.series.iter().enumerate() {
+        names.push(if right[si] {
+          format!("{} (right)", s.name)
+        } else {
+          s.name.clone()
+        });
+        if kind == ChartKind::Scatter && job.trend != Trend::None {
+          let pts: Vec<(f64, f64)> = d
+            .xs
+            .iter()
+            .zip(&s.values)
+            .filter_map(|(x, v)| Some(((*x)?, (*v)?)))
+            .collect();
+          names.push(trend_label(
+            job,
+            &s.name,
+            Fit::new(job.trend, &pts).as_ref(),
+          ));
+        }
+      }
+    }
+    let bottom = job.legend_pos == LegendPos::Bottom;
+    let (bw, bh) = legend_size(&names, fs, bottom);
+    let room = fs * 1.3;
+    if bottom {
+      builder.margin_bottom((fs * 0.8 + bh as f64 + room) as i32);
+    } else {
+      builder.margin_right((fs * 0.8 + bw as f64 + room) as i32);
+    }
+  }
   if !job.title.is_empty() {
     builder.caption(&job.title, font(1.15));
   }
@@ -2152,9 +2470,32 @@ where
   let bubble_max = ((area.2 - area.0).min(area.3 - area.1)) as f64 * 0.15;
   let mut wf_legend = [false; 3];
   for (si, s) in d.series.iter().enumerate() {
-    let tc = TAB10[si % TAB10.len()];
+    let tc = series_color(job, orig(si), si);
     let c = rgb(tc);
     let conv = |v: f64| if right[si] { to_left(v) } else { v };
+    // An error bar at axis position `c` around the real value `v` (± `e`), with caps; on a
+    // log axis an end at 0 or below goes to the axis bottom.
+    let error_bar = |strokes: &mut Vec<Stroke>, c: f64, v: f64, e: f64| {
+      let end = |x: f64| conv(lv(x).unwrap_or(vlo));
+      let (a, b) = (to_px(c, end(v - e)), to_px(c, end(v + e)));
+      let cap = fs * 0.3;
+      let caps = |p: (f64, f64)| {
+        if horizontal {
+          vec![(p.0, p.1 - cap), (p.0, p.1 + cap)]
+        } else {
+          vec![(p.0 - cap, p.1), (p.0 + cap, p.1)]
+        }
+      };
+      for pts in [vec![a, b], caps(a), caps(b)] {
+        strokes.push(Stroke {
+          pts,
+          width: line_w as f64,
+          color: job.colors.fg,
+          clip,
+          alpha: 0.85,
+        });
+      }
+    };
     // Base of a filled shape: -inf (0 on a log axis) is the axis bottom.
     let base = |b: f64| if b.is_finite() { conv(b) } else { vlo };
     let name = if right[si] {
@@ -2198,7 +2539,27 @@ where
             }
           }
         }
+        // Error bars at the points.
+        let errs = job.error_bars.sizes(job.scale.error_amount, &s.values);
+        for (i, e) in errs.iter().enumerate() {
+          if let (Some(e), Some(v)) = (e, s.values.get(i).copied().flatten()) {
+            error_bar(&mut overlay.strokes, i as f64, v, *e);
+          }
+        }
         for run in runs.into_iter().filter(|r| !r.is_empty()) {
+          // Steps: each value holds until the next point.
+          let run: Vec<(f64, f64)> = if job.steps {
+            let mut st = Vec::with_capacity(run.len() * 2);
+            for (k, p) in run.iter().enumerate() {
+              if k > 0 {
+                st.push((p.0, run[k - 1].1));
+              }
+              st.push(*p);
+            }
+            st
+          } else {
+            run
+          };
           for w in run.windows(2) {
             for t in 1..8 {
               let t = t as f64 / 8.0;
@@ -2211,7 +2572,11 @@ where
           occupied.extend(run.iter().map(|&(c, v)| norm(c, v)));
           let pts: Vec<(f64, f64)> = run.iter().map(|&(c, v)| to_px(c, v)).collect();
           if job.markers {
-            for p in &pts {
+            // At the data points (not at the step corners).
+            for (k, p) in pts.iter().enumerate() {
+              if job.steps && k % 2 == 1 {
+                continue;
+              }
               overlay.strokes.push(Stroke {
                 pts: vec![*p],
                 width: marker_d,
@@ -2259,6 +2624,12 @@ where
               VPos::Bottom,
               job.colors.fg,
             );
+          }
+        }
+        let errs = job.error_bars.sizes(job.scale.error_amount, &s.values);
+        for (i, e) in errs.iter().enumerate() {
+          if let (Some(e), Some(x), Some(v)) = (e, xs[i], s.values[i]) {
+            error_bar(&mut overlay.strokes, x, v, *e);
           }
         }
         if job.lines {
@@ -2313,17 +2684,34 @@ where
               alpha: 1.0,
             });
           }
-          // Named like Excel's "Linear (Sales)"; optionally with equation and R².
-          let kind = job.trend.name();
-          let mut label = format!("{}{} ({})", kind[..1].to_uppercase(), &kind[1..], s.name);
-          if job.trend_equation {
-            label = format!("{label}: {}, R² = {:.4}", fit.equation(), fit.r2);
+          entries.push((trend_label(job, &s.name, Some(&fit)), Sample::Dashed, tc));
+        }
+        // Moving average: in data order, dashed through the averages.
+        if job.trend == Trend::MovingAverage {
+          let avg = moving_average(&pts, job.period as usize);
+          let px: Vec<(f64, f64)> = avg
+            .iter()
+            .filter_map(|&(x, y)| Some(to_px(lx(x)?, lv(y)?)))
+            .collect();
+          if px.len() > 1 {
+            let (on, off) = dash_lengths(data_w);
+            for pts in dashes(&px, on, off) {
+              overlay.strokes.push(Stroke {
+                pts,
+                width: data_w,
+                color: tc,
+                clip,
+                alpha: 1.0,
+              });
+            }
+            entries.push((trend_label(job, &s.name, None), Sample::Dashed, tc));
           }
-          entries.push((label, Sample::Dashed, tc));
         }
       }
       ChartKind::Column | ChartKind::Bar => {
         let w = 0.8 / k;
+        let col_errs = job.error_bars.sizes(job.scale.error_amount, &s.values);
+        let mut col_err_bars: Vec<(f64, f64, f64)> = Vec::new();
         let mut rects = Vec::new();
         for (i, seg) in segs[si].iter().enumerate() {
           let Some((b, t)) = *seg else { continue };
@@ -2345,6 +2733,12 @@ where
             occupied.push(norm((c0 + c1) / 2.0, v));
           }
           rects.push(Rectangle::new([coord(c0, b), coord(c1, t)], c.filled()));
+          if !stacked
+            && let Some(Some(e)) = col_errs.get(i)
+            && let Some(real) = s.values.get(i).copied().flatten()
+          {
+            col_err_bars.push(((c0 + c1) / 2.0, real, *e));
+          }
           if job.data_labels
             && let Some(text) = value_text(i)
           {
@@ -2377,6 +2771,9 @@ where
           }
         }
         chart.draw_series(rects)?;
+        for (c, v, e) in col_err_bars {
+          error_bar(&mut overlay.strokes, c, v, e);
+        }
         entries.push((name, Sample::Block, tc));
       }
       ChartKind::Histogram => {
@@ -2468,6 +2865,15 @@ where
           .max(3.0);
           let p = to_px(*x, *v);
           occupied.push(norm(*x, *v));
+          if let Some(Some(e)) = job
+            .error_bars
+            .sizes(job.scale.error_amount, &s.values)
+            .get(i)
+            && let Some(real) = s.values[i]
+            && let Some(xt) = xs[i]
+          {
+            error_bar(&mut overlay.strokes, xt, real, *e);
+          }
           overlay.strokes.push(Stroke {
             pts: vec![p],
             width: diam,
@@ -2616,18 +3022,46 @@ where
     }
   }
   frame(&*chart, axis)?;
-  // Equations are shown in the legend, so they bring it along.
-  let equations = kind == ChartKind::Scatter && job.trend != Trend::None && job.trend_equation;
-  // A box plot names its series on the axis already.
-  if (job.legend || equations) && kind != ChartKind::BoxPlot {
+  if show_legend {
     overlay.legend = Some(LegendSpec {
       entries,
-      corner: legend_corner(occupied.into_iter()),
+      place: match job.legend_pos {
+        LegendPos::Auto => LegendPlace::Corner(legend_corner(occupied.into_iter())),
+        LegendPos::UpperRight => LegendPlace::Corner(SeriesLabelPosition::UpperRight),
+        LegendPos::UpperLeft => LegendPlace::Corner(SeriesLabelPosition::UpperLeft),
+        LegendPos::LowerRight => LegendPlace::Corner(SeriesLabelPosition::LowerRight),
+        LegendPos::LowerLeft => LegendPlace::Corner(SeriesLabelPosition::LowerLeft),
+        LegendPos::Right => LegendPlace::Right,
+        LegendPos::Bottom => LegendPlace::Bottom,
+      },
       area,
       line_width: data_w,
     });
   }
   Ok(overlay)
+}
+
+/// Legend name of a trendline, like Excel's: `Linear (Sales)` (with equation and R² when
+/// asked for), `2 per. Mov. Avg. (Sales)`.
+fn trend_label(job: &RenderJob, name: &str, fit: Option<&Fit>) -> String {
+  if job.trend == Trend::MovingAverage {
+    return format!("{} per. Mov. Avg. ({name})", job.period.max(2));
+  }
+  let kind = job.trend.name();
+  let label = format!("{}{} ({name})", kind[..1].to_uppercase(), &kind[1..]);
+  match fit {
+    Some(f) if job.trend_equation => format!("{label}: {}, R² = {:.4}", f.equation(), f.r2),
+    _ => label,
+  }
+}
+
+/// Color of series `si` (`orig`: its index in the data, which the color choices follow):
+/// the chosen one, or the next of matplotlib's cycle.
+fn series_color(job: &RenderJob, orig: usize, si: usize) -> Rgb {
+  match job.series_colors.get(orig).copied().flatten() {
+    Some(c) => TAB10[c as usize % TAB10.len()],
+    None => TAB10[si % TAB10.len()],
+  }
 }
 
 /// Kind of a waterfall bar (also the index of its color and legend entry).
@@ -2971,7 +3405,7 @@ where
   let marker_d = (data_w * 3.2).max(5.0);
   let mut entries = Vec::new();
   for (si, s) in d.series.iter().enumerate() {
-    let tc = TAB10[si % TAB10.len()];
+    let tc = series_color(job, si, si);
     // An empty cell counts as the axis minimum (the center).
     let pts: Vec<(f64, f64)> = (0..n)
       .map(|i| point(i, radius(s.values.get(i).copied().flatten().unwrap_or(lo))))
@@ -2994,7 +3428,12 @@ where
   if job.legend {
     ov.legend = Some(LegendSpec {
       entries,
-      corner: SeriesLabelPosition::UpperRight,
+      place: LegendPlace::Corner(match job.legend_pos {
+        LegendPos::UpperLeft => SeriesLabelPosition::UpperLeft,
+        LegendPos::LowerRight => SeriesLabelPosition::LowerRight,
+        LegendPos::LowerLeft => SeriesLabelPosition::LowerLeft,
+        _ => SeriesLabelPosition::UpperRight,
+      }),
       area: (0, top as i32, w as i32, h as i32),
       line_width: data_w,
     });
@@ -3469,6 +3908,52 @@ mod tests {
   }
 
   #[test]
+  fn moving_averages_and_error_bars() {
+    let pts: Vec<(f64, f64)> = (1..=5).map(|x| (x as f64, (x * x) as f64)).collect();
+    assert_eq!(
+      moving_average(&pts, 2),
+      [(2.0, 2.5), (3.0, 6.5), (4.0, 12.5), (5.0, 20.5)]
+    );
+    assert_eq!(moving_average(&pts, 5), [(5.0, 11.0)]);
+    assert!(moving_average(&pts[..1], 2).is_empty());
+    let v = [Some(2.0), None, Some(4.0), Some(6.0)];
+    assert_eq!(
+      ErrorBars::Fixed.sizes(None, &v),
+      [Some(1.0), None, Some(1.0), Some(1.0)]
+    );
+    assert_eq!(ErrorBars::Percent.sizes(Some(50.0), &v)[2], Some(2.0));
+    // Sample standard deviation of 2, 4, 6 is 2; standard error 2 / sqrt(3).
+    assert_eq!(ErrorBars::StdDev.sizes(Some(2.0), &v)[0], Some(4.0));
+    let se = ErrorBars::StdErr.sizes(None, &v)[3].unwrap();
+    assert!((se - 2.0 / 3f64.sqrt()).abs() < 1e-12);
+    assert_eq!(ErrorBars::None.sizes(None, &v), [None, None, None, None]);
+  }
+
+  #[test]
+  fn data_range_text_with_sheets() {
+    let mut c = Chart::new(a("A1"), a("C10"), |_| CellKind::Number);
+    assert_eq!(c.data_range_text(), "A1:C10");
+    c.data_sheet = Some("My Data".into());
+    assert_eq!(c.data_range_text(), "'My Data'!A1:C10");
+    assert_eq!(
+      parse_data_range("'My Data'!A1:C10"),
+      Some((Some("My Data".into()), a("A1"), a("C10")))
+    );
+    assert_eq!(
+      parse_data_range("data!c3:a1"),
+      Some((Some("data".into()), a("A1"), a("C3")))
+    );
+    c.data_sheet = Some(String::new());
+    assert_eq!(c.data_range_text(), "#REF!A1:C10");
+    assert_eq!(
+      parse_data_range("#REF!A1:C10"),
+      Some((Some(String::new()), a("A1"), a("C10")))
+    );
+    assert_eq!(parse_data_range("B2"), Some((None, a("B2"), a("B2"))));
+    assert!(parse_data_range("A1:").is_none());
+  }
+
+  #[test]
   fn box_plot_statistics() {
     // numpy.percentile([1..9, 30]) -> q1 3.25, median 5.5, q3 7.75; 30 is an outlier.
     let v: Vec<f64> = (1..=9).map(f64::from).chain([30.0]).collect();
@@ -3784,6 +4269,29 @@ mod tests {
     let mut two = sample();
     two.categories.truncate(2);
     render("radar-empty", &nc, two);
+    // Error bars, steps, moving average, legend outside, series colors.
+    let mut oc = Chart::new(a("A1"), a("C13"), table);
+    oc.title = "Options".into();
+    oc.kind = ChartKind::Column;
+    oc.error_bars = ErrorBars::Percent;
+    oc.scale.error_amount = Some(15.0);
+    oc.legend_pos = LegendPos::Right;
+    oc.series_colors = vec![Some(2), Some(3)];
+    render("column-errors-right", &oc, sample());
+    oc.kind = ChartKind::Line;
+    oc.error_bars = ErrorBars::None;
+    oc.steps = true;
+    oc.markers = true;
+    oc.legend_pos = LegendPos::Bottom;
+    oc.series_colors.clear();
+    render("line-steps-bottom", &oc, sample());
+    oc.kind = ChartKind::Scatter;
+    oc.steps = false;
+    oc.trend = Trend::MovingAverage;
+    oc.period = 3;
+    oc.legend_pos = LegendPos::LowerRight;
+    oc.error_bars = ErrorBars::StdErr;
+    render("scatter-movavg", &oc, sample());
     // Gridlines: value axis (horizontal bars: vertical lines), both axes.
     c.combo.clear();
     c.y2_title.clear();

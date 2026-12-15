@@ -188,6 +188,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "dirs",
+ "image",
  "plotters",
  "png",
  "ratatui",

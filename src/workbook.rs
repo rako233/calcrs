@@ -165,7 +165,12 @@ impl SheetData {
 /// like a range format, its anchor moves like a cell (to the deletion point when deleted).
 /// `None` when all of its data is deleted.
 pub fn shift_chart(c: &Chart, shift: Shift) -> Option<Chart> {
-  let (lo, hi) = shift.rect(c.lo, c.hi)?;
+  // Data on another sheet stays where it is (that sheet's changes move it).
+  let (lo, hi) = if c.data_sheet.is_some() {
+    (c.lo, c.hi)
+  } else {
+    shift.rect(c.lo, c.hi)?
+  };
   let at = shift.axis.get(c.anchor);
   let pos = shift.pos(at).unwrap_or(shift.at.min(at));
   Some(Chart {

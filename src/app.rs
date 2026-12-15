@@ -1654,6 +1654,27 @@ impl App {
     }
 
     if content {
+      // Charts whose data range lies inside the block follow it, like references.
+      let (from_hi, from_id) = (mv.from_hi, self.book.sheets[src].id);
+      let dst_id = self.book.sheets[dst].id;
+      self.rewrite_charts(&mut ops, |sheet, c| {
+        let data_on_src = match c.data_sheet.as_deref() {
+          None => sheet.id == from_id,
+          Some(n) => n.eq_ignore_ascii_case(&from_name),
+        };
+        let inside = c.lo.col >= from_lo.col
+          && c.lo.row >= from_lo.row
+          && c.hi.col <= from_hi.col
+          && c.hi.row <= from_hi.row;
+        (data_on_src && inside).then(|| {
+          Some(Chart {
+            lo: mv.moved(c.lo),
+            hi: mv.moved(c.hi),
+            data_sheet: (sheet.id != dst_id).then(|| to_name.clone()),
+            ..c.clone()
+          })
+        })
+      });
       // Formulas outside the block and outside the area pasted over (and in rules not in
       // the block, see `move_block_formats`).
       ops.extend(self.rewrite_formulas(|sheet, addr, f| {
@@ -2596,9 +2617,25 @@ impl App {
 
   // ---- charts
 
-  /// What a cell holds, for guessing a chart's layout (dates and times count as labels).
+  /// What a cell of the active sheet holds, for guessing a chart's layout.
   fn cell_kind(&self, addr: CellAddr) -> CellKind {
-    let sheet = self.active_sheet;
+    self.cell_kind_in(self.active_sheet, addr)
+  }
+
+  /// The sheet a chart of the active sheet reads its data from (`None`: deleted or unknown).
+  fn data_sheet_index(&self, c: &Chart) -> Option<usize> {
+    match c.data_sheet.as_deref() {
+      None => Some(self.active_sheet),
+      Some(name) => self
+        .book
+        .sheets
+        .iter()
+        .position(|s| !name.is_empty() && s.name.eq_ignore_ascii_case(name)),
+    }
+  }
+
+  /// What a cell holds, for guessing a chart's layout (dates and times count as labels).
+  fn cell_kind_in(&self, sheet: usize, addr: CellAddr) -> CellKind {
     match self.book.value(sheet, addr) {
       Value::Empty => CellKind::Empty,
       Value::Number(_) => {
@@ -2680,6 +2717,39 @@ impl App {
         }],
         loc,
       );
+    }
+  }
+
+  /// Change charts on all sheets: `f` gives `None` to keep a chart, `Some(new)` to replace
+  /// (`Some(None)` removes it). Adds a `SetCharts` op per changed sheet.
+  fn rewrite_charts(
+    &mut self,
+    ops: &mut Vec<Op>,
+    f: impl Fn(&Sheet, &Chart) -> Option<Option<Chart>>,
+  ) {
+    for i in 0..self.book.sheets.len() {
+      let sheet = &self.book.sheets[i];
+      let mut changed = false;
+      let new: Vec<Chart> = sheet
+        .charts
+        .iter()
+        .filter_map(|c| match f(sheet, c) {
+          None => Some(c.clone()),
+          Some(n) => {
+            changed = true;
+            n
+          }
+        })
+        .collect();
+      if changed {
+        let id = sheet.id;
+        let old = std::mem::replace(&mut self.book.sheets[i].charts, new.clone());
+        ops.push(Op::SetCharts {
+          sheet: id,
+          old,
+          new,
+        });
+      }
     }
   }
 
@@ -2871,11 +2941,17 @@ impl App {
       return;
     };
     let mut c = d.chart.clone();
-    if let Some((lo, hi)) = d.data_range() {
+    if let Some((sheet, lo, hi)) = d.data_range() {
       c.lo = lo;
       c.hi = hi;
+      c.data_sheet = sheet;
     }
-    let sheet = self.active_sheet;
+    let Some(sheet) = self.data_sheet_index(&c) else {
+      if let Some(d) = self.chart_dialog.as_mut() {
+        d.set_series(Vec::new());
+      }
+      return;
+    };
     let names = c.series_names(|a| {
       let v = self.book.value(sheet, a);
       display_value(v, &self.book.display_format(sheet, a), &self.numbers)
@@ -2898,12 +2974,14 @@ impl App {
         // A changed data range: guess its layout again.
         if left_data
           && d.range != d.guessed_for
-          && let Some((lo, hi)) = d.data_range()
+          && let Some((data_sheet, lo, hi)) = d.data_range()
         {
           let mut c = d.chart.clone();
           c.lo = lo;
           c.hi = hi;
-          c.guess(|addr| self.cell_kind(addr));
+          c.data_sheet = data_sheet;
+          let sheet = self.data_sheet_index(&c).unwrap_or(self.active_sheet);
+          c.guess(|addr| self.cell_kind_in(sheet, addr));
           // Only the layout is guessed; everything else stays as chosen.
           let d = self.chart_dialog.as_mut().expect("open");
           d.guessed_for = d.range.clone();
@@ -2912,6 +2990,7 @@ impl App {
           d.chart.by_rows = c.by_rows;
           d.chart.header = c.header;
           d.chart.labels = c.labels;
+          d.chart.data_sheet = c.data_sheet;
         }
       }
       Action::DialogLeft => d.change(-1),
@@ -2925,6 +3004,23 @@ impl App {
             return;
           }
         };
+        // The data sheet: the own one is not named; another must exist.
+        if let Some(name) = c.data_sheet.clone() {
+          match self
+            .book
+            .sheets
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(&name))
+          {
+            Some(i) if i == self.active_sheet => c.data_sheet = None,
+            Some(i) => c.data_sheet = Some(self.book.sheets[i].name.clone()),
+            None if name.is_empty() => {}
+            None => {
+              self.message = Some(format!("No sheet named '{name}'"));
+              return;
+            }
+          }
+        }
         let index = d.index;
         self.chart_dialog = None;
         let mut charts = self.book.sheets[self.active_sheet].charts.clone();
@@ -2976,7 +3072,20 @@ impl App {
   /// What to render for a chart of the active sheet at a cell size in pixels: its data and
   /// the number formats of its cells (each series: its first number; the x labels).
   fn chart_job(&self, c: &Chart, (cw, ch): (u16, u16)) -> chart::RenderJob {
-    let sheet = self.active_sheet;
+    // Data of a deleted sheet: nothing to show.
+    let Some(sheet) = self.data_sheet_index(c) else {
+      let empty = chart::ChartData {
+        categories: Vec::new(),
+        xs: Vec::new(),
+        series: Vec::new(),
+      };
+      return c.job(
+        empty,
+        (c.width as u32 * cw as u32, c.height as u32 * ch as u32),
+        (ch as u32 * 3 / 4).max(8),
+        self.styles.chart_colors,
+      );
+    };
     let data = c.data(
       |a| match self.book.value(sheet, a) {
         Value::Number(n) => Some(*n),
@@ -3069,6 +3178,22 @@ impl App {
         adjust_references(src, refers, shift)
       }
     }));
+    // Charts on other sheets with data on this one: their range moves (removed when all of
+    // it is deleted).
+    self.rewrite_charts(&mut ops, |_, c| {
+      let on_it = c
+        .data_sheet
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case(&name));
+      on_it.then(|| {
+        let (lo, hi) = shift.rect(c.lo, c.hi)?;
+        Some(Chart {
+          lo,
+          hi,
+          ..c.clone()
+        })
+      })
+    });
     self.history.record(ops, loc);
     // Cell positions changed: a pending cut would paste the wrong cells.
     if self.clipboard.as_ref().is_some_and(|c| c.cut.is_some()) {
@@ -3195,6 +3320,19 @@ impl App {
       new: name.to_string(),
     }];
     ops.extend(self.rewrite_formulas(|_, _, src| rename_sheet_references(src, &old, name)));
+    // Charts with data on this sheet follow the new name.
+    self.rewrite_charts(&mut ops, |_, c| {
+      let on_it = c
+        .data_sheet
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case(&old));
+      on_it.then(|| {
+        Some(Chart {
+          data_sheet: Some(name.to_string()),
+          ..c.clone()
+        })
+      })
+    });
     self.history.record(ops, loc);
   }
 
@@ -3208,6 +3346,20 @@ impl App {
     let index = self.active_sheet;
     let name = self.book.sheets[index].name.clone();
     let mut ops = self.rewrite_formulas(|_, _, src| remove_sheet_references(src, &name));
+    // Charts with data on it lose their data (like `#REF!`; a new sheet of the same name
+    // does not revive them).
+    self.rewrite_charts(&mut ops, |_, c| {
+      let on_it = c
+        .data_sheet
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case(&name));
+      on_it.then(|| {
+        Some(Chart {
+          data_sheet: Some(String::new()),
+          ..c.clone()
+        })
+      })
+    });
     let data = self.book.sheet_data(index);
     self.book.remove_sheet(loc.sheet);
     ops.push(Op::RemoveSheet {
@@ -3881,6 +4033,81 @@ mod tests {
     command(&mut app, &format!("export_chart {}", other.display()));
     assert_eq!(app.message.as_deref(), Some("No chart on this sheet"));
     std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn chart_data_on_another_sheet_follows_it() {
+    let mut app = app();
+    fill(&mut app, "A", &["Month", "Jan", "Feb"]);
+    fill(&mut app, "B", &["Sales", "5", "7"]);
+    press(&mut app, "shift+f11");
+    // On Sheet2, a chart of Sheet1's data typed into the dialog.
+    app.cursor = addr("A1");
+    app.book.set_cell(1, addr("A1"), "x");
+    press(&mut app, "ctrl+space p n");
+    let d = app.chart_dialog.as_mut().unwrap();
+    d.range = "Sheet1!A1:B3".into();
+    d.field = ChartDialog::DATA;
+    press(&mut app, "down");
+    assert!(
+      app.chart_dialog.as_ref().unwrap().chart.header,
+      "guessed from Sheet1"
+    );
+    assert_eq!(app.chart_dialog.as_ref().unwrap().series_names, ["Sales"]);
+    press(&mut app, "enter esc");
+    let c = &app.book.sheets[1].charts[0];
+    assert_eq!(c.data_sheet.as_deref(), Some("Sheet1"));
+    let job = app.chart_job(c, (9, 18));
+    assert_eq!(job.data.series[0].values, [Some(5.0), Some(7.0)]);
+    // A missing sheet is refused.
+    press(&mut app, "ctrl+space p e");
+    app.chart_dialog.as_mut().unwrap().range = "Nope!A1:B3".into();
+    press(&mut app, "enter");
+    assert_eq!(app.message.as_deref(), Some("No sheet named 'Nope'"));
+    press(&mut app, "esc esc");
+    // Renaming the data sheet renames the reference.
+    press(&mut app, "ctrl+pageup");
+    press(&mut app, "ctrl+space s r");
+    for _ in 0..6 {
+      press(&mut app, "backspace");
+    }
+    type_str(&mut app, "Data");
+    assert_eq!(
+      app.book.sheets[1].charts[0].data_sheet.as_deref(),
+      Some("Data")
+    );
+    // Rows inserted on it move the range.
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space + r");
+    let c = &app.book.sheets[1].charts[0];
+    assert_eq!((c.lo, c.hi), (addr("A2"), addr("B4")));
+    press(&mut app, "ctrl+z");
+    // Cut and paste of the whole data block moves the range (here to Sheet2).
+    app.anchor = Some(addr("B3"));
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+x ctrl+pagedown");
+    app.cursor = addr("D5");
+    press(&mut app, "ctrl+v");
+    let c = &app.book.sheets[1].charts[0];
+    assert_eq!(
+      (c.lo, c.hi, c.data_sheet.clone()),
+      (addr("D5"), addr("E7"), None)
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(
+      app.book.sheets[1].charts[0].data_sheet.as_deref(),
+      Some("Data")
+    );
+    // Deleting the data sheet leaves the chart without data (#REF!), undo restores it.
+    press(&mut app, "ctrl+pageup ctrl+space s d");
+    let c = &app.book.sheets[0].charts[0];
+    assert_eq!(c.data_range_text(), "#REF!A1:B3");
+    assert!(app.chart_job(c, (9, 18)).data.series.is_empty());
+    press(&mut app, "ctrl+z");
+    assert_eq!(
+      app.book.sheets[1].charts[0].data_sheet.as_deref(),
+      Some("Data")
+    );
   }
 
   #[test]

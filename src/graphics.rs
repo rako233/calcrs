@@ -6,31 +6,50 @@
 //! chart can be clipped at any edge or split by frozen panes without sending it again, and
 //! the placeholders go through ratatui's buffer and tmux like text. Terminal detection (Kitty
 //! support, tmux passthrough) uses `ratatui-image`'s picker.
+//!
+//! Terminals with Sixel or the iTerm2 protocol instead (`Mode::Image`) get the visible part
+//! of each chart as an image through `ratatui-image`'s protocols; those paint over the
+//! screen, so the screen is cleared when a chart moves, and charts are hidden while a menu
+//! or dialog is open.
 
 use std::collections::HashMap;
 use std::num::NonZeroU16;
 
 use ratatui::buffer::{Cell, CellDiffOption};
 use ratatui::style::Color;
-use ratatui_image::picker::{Capability, Picker};
+use ratatui_image::picker::{Capability, Picker, ProtocolType};
 
 use crate::chart::RenderJob;
 
 /// Unused images kept in the terminal (e.g. of another sheet) before they are deleted.
 const KEEP_UNUSED: usize = 16;
 
-#[derive(Debug)]
 struct Image {
   id: u32,
   /// Frame counter value when last used.
   used: u64,
 }
 
+/// How charts reach the terminal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+  /// No graphics: charts show a note.
+  #[default]
+  None,
+  /// Kitty graphics protocol with Unicode placeholders.
+  Kitty,
+  /// Sixel or iTerm2: images painted at their place each time they change.
+  Image,
+}
+
+/// Where an image is shown in `Mode::Image`: image handle, screen rectangle (x, y, w, h)
+/// and the cells of the image shown (first column, first row).
+pub type Placement = (u32, (u16, u16, u16, u16), (u16, u16));
+
 /// Graphics support of the terminal and the images transmitted to it.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Graphics {
-  /// The terminal answered the Kitty graphics query.
-  kitty: bool,
+  mode: Mode,
   /// Running in tmux: sequences are wrapped for passthrough.
   tmux: bool,
   /// Cell size in pixels.
@@ -42,6 +61,13 @@ pub struct Graphics {
   frame: u64,
   /// Escape sequences to write to the terminal (before the frame is drawn).
   out: String,
+  /// `Mode::Image`: the picker (protocol, cell size), rendered pixels per handle (RGB,
+  /// width, height), protocols per placement, and the placements of this and the last frame.
+  picker: Option<Picker>,
+  pixels: HashMap<u32, (Vec<u8>, u32, u32)>,
+  protocols: HashMap<Placement, ratatui_image::protocol::Protocol>,
+  placements: Vec<Placement>,
+  last_placements: Vec<Placement>,
 }
 
 impl Graphics {
@@ -60,17 +86,91 @@ impl Graphics {
     let font = picker.font_size();
     // A high byte that differs between processes; ids then never reach 0.
     let id_base = ((std::process::id() % 200 + 20) as u32) << 24;
+    let sized = font.width > 0 && font.height > 0;
+    let kitty = caps.contains(&Capability::Kitty) && sized;
+    let image = !kitty
+      && sized
+      && matches!(
+        picker.protocol_type(),
+        ProtocolType::Sixel | ProtocolType::Iterm2
+      );
     Self {
-      kitty: caps.contains(&Capability::Kitty) && font.width > 0 && font.height > 0,
+      mode: if kitty {
+        Mode::Kitty
+      } else if image {
+        Mode::Image
+      } else {
+        Mode::None
+      },
       tmux: picker.tmux_detected(),
       cell_px: (font.width, font.height),
       id_base,
+      picker: image.then_some(picker),
       ..Self::default()
     }
   }
 
   pub fn enabled(&self) -> bool {
-    self.kitty
+    self.mode != Mode::None
+  }
+
+  pub fn mode(&self) -> Mode {
+    self.mode
+  }
+
+  /// `Mode::Image`: the protocol showing cells from `first` (column, row) of image `handle`
+  /// in a screen rectangle (created and kept for later frames), recording the placement.
+  pub fn protocol(
+    &mut self,
+    handle: u32,
+    rect: (u16, u16, u16, u16),
+    first: (u16, u16),
+  ) -> Option<&ratatui_image::protocol::Protocol> {
+    let key: Placement = (handle, rect, first);
+    self.placements.push(key);
+    if !self.protocols.contains_key(&key) {
+      let picker = self.picker.as_ref()?;
+      let (rgb, w, h) = self.pixels.get(&handle)?;
+      let (cw, ch) = (self.cell_px.0 as u32, self.cell_px.1 as u32);
+      let (x0, y0) = (first.0 as u32 * cw, first.1 as u32 * ch);
+      if x0 >= *w || y0 >= *h {
+        return None;
+      }
+      let (pw, ph) = (
+        (rect.2 as u32 * cw).min(w - x0),
+        (rect.3 as u32 * ch).min(h - y0),
+      );
+      if pw == 0 || ph == 0 {
+        return None;
+      }
+      let mut crop = Vec::with_capacity((pw * ph * 3) as usize);
+      for y in y0..y0 + ph {
+        let row = ((y * w + x0) * 3) as usize;
+        crop.extend_from_slice(&rgb[row..row + (pw * 3) as usize]);
+      }
+      let img = image::RgbImage::from_raw(pw, ph, crop)?;
+      let size = ratatui::layout::Size::new(rect.2, rect.3);
+      let proto = picker
+        .new_protocol(
+          image::DynamicImage::ImageRgb8(img),
+          size,
+          ratatui_image::Resize::Fit(None),
+        )
+        .ok()?;
+      self.protocols.insert(key, proto);
+    }
+    self.protocols.get(&key)
+  }
+
+  /// `Mode::Image`: whether the images changed place since the last frame (the screen must
+  /// be cleared then; painted images do not go away by themselves). Call after drawing.
+  pub fn placements_changed(&mut self) -> bool {
+    let now = std::mem::take(&mut self.placements);
+    let changed = self.mode == Mode::Image && now != self.last_placements;
+    // Protocols of places no longer shown are dropped.
+    self.protocols.retain(|k, _| now.contains(k));
+    self.last_placements = now;
+    changed
   }
 
   pub fn cell_px(&self) -> (u16, u16) {
@@ -85,7 +185,7 @@ impl Graphics {
   /// The image id for a rendered chart covering `cols` x `rows` cells; renders and queues
   /// the transmission when it is new. `None` if rendering failed or there is no graphics.
   pub fn image(&mut self, job: &RenderJob, cols: u16, rows: u16) -> Option<u32> {
-    if !self.kitty {
+    if self.mode == Mode::None {
       return None;
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -95,12 +195,18 @@ impl Graphics {
       img.used = self.frame;
       return Some(img.id);
     }
-    let png = job.png().ok()?;
     self.next_id = (self.next_id + 1) & 0x00ff_ffff;
     let id = self.id_base | self.next_id.max(1);
-    self
-      .out
-      .push_str(&transmit(&png, id, cols, rows, self.tmux));
+    if self.mode == Mode::Image {
+      self
+        .pixels
+        .insert(id, (job.rgb().ok()?, job.px_w, job.px_h));
+    } else {
+      let png = job.png().ok()?;
+      self
+        .out
+        .push_str(&transmit(&png, id, cols, rows, self.tmux));
+    }
     self.images.insert(
       key,
       Image {
@@ -125,7 +231,9 @@ impl Graphics {
     unused.sort();
     let n = unused.len() - KEEP_UNUSED;
     for (_, key) in unused.into_iter().take(n) {
-      if let Some(img) = self.images.remove(&key) {
+      if let Some(img) = self.images.remove(&key)
+        && self.pixels.remove(&img.id).is_none()
+      {
         self.out.push_str(&delete(img.id, self.tmux));
       }
     }
@@ -134,7 +242,9 @@ impl Graphics {
   /// Delete all images of this process (at exit).
   pub fn clear(&mut self) {
     for (_, img) in self.images.drain() {
-      self.out.push_str(&delete(img.id, self.tmux));
+      if self.mode == Mode::Kitty {
+        self.out.push_str(&delete(img.id, self.tmux));
+      }
     }
   }
 
@@ -537,7 +647,7 @@ mod tests {
   #[test]
   fn unused_images_are_deleted_beyond_the_limit() {
     let mut g = Graphics {
-      kitty: true,
+      mode: Mode::Kitty,
       cell_px: (10, 20),
       ..Graphics::default()
     };
@@ -558,6 +668,11 @@ mod tests {
       log_scale: false,
       x_log: false,
       lines: false,
+      steps: false,
+      error_bars: Default::default(),
+      period: 2,
+      legend_pos: Default::default(),
+      series_colors: Vec::new(),
       scale: Default::default(),
       formats: Default::default(),
       data: crate::chart::ChartData {

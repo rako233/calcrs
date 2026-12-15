@@ -239,6 +239,24 @@ struct ChartFile {
   /// Histograms: bin width (omitted = automatic).
   #[serde(default, skip_serializing_if = "Option::is_none")]
   bin_width: Option<f64>,
+  /// Line charts: steps instead of slopes.
+  #[serde(default, skip_serializing_if = "is_false")]
+  steps: bool,
+  /// `fixed`, `percent`, `stddev` or `stderr`, and the amount (omitted = default).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  error_bars: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  error_amount: Option<f64>,
+  /// Moving average trendline: points per average (omitted = 2).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  period: Option<u16>,
+  /// `upper_right`, `upper_left`, `lower_right`, `lower_left`, `right`, `bottom` (omitted =
+  /// automatic).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  legend_position: Option<String>,
+  /// Series colors in order: a color name or `auto`.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  colors: Vec<String>,
   /// Manual axis bounds (omitted = automatic); `x_*` for scatter charts.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   value_min: Option<f64>,
@@ -271,7 +289,7 @@ impl ChartFile {
   fn from(c: &Chart) -> Self {
     Self {
       kind: c.kind.name().to_string(),
-      data: format!("{}:{}", c.lo, c.hi),
+      data: c.data_range_text(),
       anchor: c.anchor.to_string(),
       size: format!("{}x{}", c.width, c.height),
       series_in: c.by_rows.then(|| "rows".to_string()),
@@ -300,6 +318,27 @@ impl ChartFile {
       x_log: c.x_log,
       lines: c.lines,
       bin_width: c.scale.bin_width,
+      steps: c.steps,
+      error_bars: (c.error_bars != chart::ErrorBars::None).then(|| c.error_bars.name().to_string()),
+      error_amount: c.scale.error_amount,
+      period: (c.period != 2).then_some(c.period),
+      legend_position: (c.legend_pos != chart::LegendPos::Auto)
+        .then(|| c.legend_pos.name().to_string()),
+      colors: {
+        // Trailing automatic colors are left out.
+        let n = c
+          .series_colors
+          .iter()
+          .rposition(Option::is_some)
+          .map_or(0, |i| i + 1);
+        c.series_colors[..n]
+          .iter()
+          .map(|o| {
+            o.map_or("auto", |i| chart::COLOR_NAMES[i as usize % 10])
+              .to_string()
+          })
+          .collect()
+      },
       value_min: c.scale.value_min,
       value_max: c.scale.value_max,
       value2_min: c.scale.value2_min,
@@ -313,8 +352,8 @@ impl ChartFile {
     let what = || format!("chart {} in sheet '{sheet}'", self.data);
     let kind = ChartKind::parse(&self.kind)
       .with_context(|| format!("{}: unknown type '{}'", what(), self.kind))?;
-    let (lo, hi) =
-      parse_range(&self.data).with_context(|| format!("{}: invalid data range", what()))?;
+    let (data_sheet, lo, hi) = chart::parse_data_range(&self.data)
+      .with_context(|| format!("{}: invalid data range", what()))?;
     let anchor = CellAddr::parse(&self.anchor.trim().to_ascii_uppercase())
       .with_context(|| format!("{}: invalid anchor '{}'", what(), self.anchor))?;
     let size = |t: &str, lo: u16| {
@@ -351,6 +390,7 @@ impl ChartFile {
       x_min: self.x_min,
       x_max: self.x_max,
       bin_width: self.bin_width,
+      error_amount: self.error_amount,
     };
     scale
       .check_with(self.log_scale, self.x_log)
@@ -404,10 +444,46 @@ impl ChartFile {
       Some(g) => chart::Grid::parse(g)
         .with_context(|| format!("{}: grid must be none, value or both, not '{g}'", what()))?,
     };
+    let error_bars = match &self.error_bars {
+      None => chart::ErrorBars::None,
+      Some(e) => chart::ErrorBars::parse(e).with_context(|| {
+        format!(
+          "{}: error_bars must be fixed, percent, stddev or stderr, not '{e}'",
+          what()
+        )
+      })?,
+    };
+    let legend_pos = match &self.legend_position {
+      None => chart::LegendPos::Auto,
+      Some(p) => chart::LegendPos::parse(p)
+        .with_context(|| format!("{}: unknown legend_position '{p}'", what()))?,
+    };
+    let series_colors = self
+      .colors
+      .iter()
+      .map(|c| match c.trim() {
+        "auto" => Ok(None),
+        name => chart::COLOR_NAMES
+          .iter()
+          .position(|n| n.eq_ignore_ascii_case(name))
+          .map(|i| Some(i as u8))
+          .with_context(|| format!("{}: unknown color '{name}'", what())),
+      })
+      .collect::<anyhow::Result<Vec<_>>>()?;
+    let period = self.period.unwrap_or(2);
+    if period < 2 {
+      bail!("{}: period must be 2 or more", what());
+    }
     Ok(Chart {
       kind,
       scale,
       combo,
+      data_sheet,
+      steps: self.steps,
+      error_bars,
+      period,
+      legend_pos,
+      series_colors,
       grid,
       trend,
       trend_equation: self.trend_equation,
@@ -1211,6 +1287,46 @@ mod tests {
     c.x_log = false;
     c.lines = false;
     c.scale.bin_width = None;
+    // Steps, error bars, period, legend position, colors, data on another sheet.
+    let mut wb = Workbook::new();
+    c.steps = true;
+    c.error_bars = chart::ErrorBars::Percent;
+    c.scale.error_amount = Some(10.0);
+    c.period = 4;
+    c.legend_pos = chart::LegendPos::Bottom;
+    c.series_colors = vec![None, Some(3), None];
+    c.data_sheet = Some("My Data".into());
+    wb.sheets[0].charts = vec![c.clone()];
+    let more = to_yaml(&wb).unwrap();
+    assert!(more.contains("    data: '''My Data''!A1:C10'\n"), "{more}");
+    assert!(
+      more.contains(
+        "    steps: true\n    error_bars: percent\n    error_amount: 10.0\n    period: 4\n    legend_position: bottom\n    colors:\n    - auto\n    - red\n"
+      ),
+      "{more}"
+    );
+    let back = &from_yaml(&more).unwrap().sheets[0].charts[0];
+    assert_eq!(back.series_colors, [None, Some(3)], "trailing auto dropped");
+    assert_eq!(back.data_sheet.as_deref(), Some("My Data"));
+    assert_eq!(
+      (back.period, back.legend_pos),
+      (4, chart::LegendPos::Bottom)
+    );
+    for (from, to) in [
+      ("error_bars: percent", "error_bars: wide"),
+      ("legend_position: bottom", "legend_position: middle"),
+      ("- red", "- mauve"),
+      ("period: 4", "period: 1"),
+    ] {
+      assert!(from_yaml(&more.replace(from, to)).is_err(), "{to}");
+    }
+    c.steps = false;
+    c.error_bars = chart::ErrorBars::None;
+    c.scale.error_amount = None;
+    c.period = 2;
+    c.legend_pos = chart::LegendPos::Auto;
+    c.series_colors.clear();
+    c.data_sheet = None;
     // Gridlines.
     let mut wb = Workbook::new();
     c.grid = chart::Grid::Both;

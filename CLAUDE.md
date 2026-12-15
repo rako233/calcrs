@@ -41,7 +41,8 @@ From top to bottom:
   `dirs` (XDG config directory), `chrono` (calendar math and local time, default features off),
   `plotters` (chart drawing; default features off: `bitmap_backend`, `ab_glyph`,
   `line_series`, `point_series`, so no system font lookup), `png` (chart images),
-  `ab_glyph` (own text rasterizing in chart images, same version as plotters'),
+  `ab_glyph` (own text rasterizing in chart images, same version as plotters'), `image`
+  (Sixel/iTerm2 chart images through ratatui-image, no default features),
   `ratatui-image` (only its `Picker` for terminal detection: Kitty support, cell size in
   pixels, tmux; default features off plus `crossterm`). Added 2026-12-15.
 - Formatting: `rustfmt.toml` with 2-space indent and max width 100 (matches the modeline).
@@ -896,7 +897,7 @@ with the Kitty graphics protocol in a matplotlib-like style.
   holds text; an empty top-left corner with a header means labels too.
 - **Data**: numbers only; other cells are gaps (lines break there). Category labels use the
   displayed cell text. Without labels the categories are 1, 2, ...; series without header
-  are `Series 1`, ... A chart reads only its own sheet.
+  are `Series 1`, ... The data may be on another sheet (see "Remaining options").
 - **Rendering** (`RenderJob`): plotters into an RGB buffer, PNG encoded. Pixel size = chart
   cells x terminal cell size (from the picker); text is about 3/4 of the cell height. Style
   like matplotlib: `tab10` series colors, all four spines, no grid, outward ticks, 5%
@@ -974,6 +975,43 @@ with the Kitty graphics protocol in a matplotlib-like style.
     titles, gridlines or data labels; radar keeps value bounds, markers, legend; box has no
     legend; waterfall no log scale; bubble shares the scatter x fields. A hint line explains
     the special data layouts (pie, doughnut, bubble, box, waterfall, radar).
+- **Remaining options** (decided 2026-12-15):
+  - Error bars (`Chart.error_bars`: none, fixed, percent, stddev, stderr; amount
+    `Scale.error_amount`, defaults 1 / 5% / 1 sd): `ErrorBars::sizes` per value (sample sd
+    of the series); drawn as ± lines with caps in the text color at 85% along the value
+    axis (line, column/bar unstacked at the bar center, scatter, bubble, combo); their ends
+    are part of the automatic scale; on log axes an end <= 0 goes to the axis bottom.
+  - Moving average trendline (`Trend::MovingAverage`, `Chart.period` >= 2, default 2):
+    `moving_average` in data order from the first full period, dashed; legend
+    `N per. Mov. Avg. (name)` (`trend_label`); no equation.
+  - Step lines (`Chart.steps`, line and combo lines): steps-post (a value holds until the
+    next point's x); markers only at the data points.
+  - Legend position (`Chart.legend_pos`: auto, the four corners, right, bottom;
+    `LegendPlace`): right/bottom are outside the plot, which is made smaller by the
+    legend's size (`legend_size`, measured before building: series names, trendline
+    labels; bottom lays the entries side by side). Radar: corners only. Dialog: one field
+    cycling `no`, `auto`, the positions.
+  - Series colors (`Chart.series_colors`: per data series an index into `COLOR_NAMES`, the
+    10 tab10 colors, `None` = cycle; `series_color`). Dialog: a row per series with the
+    combo style (combo) and the color (not pie, doughnut, waterfall); fields
+    `SERIES0 + 2·i (+1)`. File `colors: [auto, red]` (trailing autos dropped).
+  - Data on another sheet (`Chart.data_sheet`: `None` = own, a name, empty = deleted;
+    text `Data!A1:C13`, `'My Data'!…`, `#REF!A1:C13`; `data_range_text`,
+    `parse_data_range` via the formula parser). The app resolves it
+    (`data_sheet_index`) for drawing, export, layout guess and series names; OK refuses a
+    missing sheet and drops the own sheet's name. Renaming the data sheet renames it,
+    deleting it empties it (no revival by a new sheet of that name), inserting/deleting
+    rows/columns there moves the range (removed when all deleted); `shift_chart` leaves
+    other-sheet ranges alone; cut/paste of a block containing the whole range moves it
+    (to the target sheet's name, `None` if that is the chart's sheet). All via
+    `App::rewrite_charts` (`SetCharts` per sheet, part of the same undo step).
+  - Sixel/iTerm2 (`graphics::Mode::Image`, chosen when the picker finds no Kitty support
+    but Sixel or iTerm2): images are rendered to RGB (`pixels`), the visible part of each
+    chart (cells of the most common screen offset, so a chart split by frozen panes shows
+    its larger part) is cropped and given to `ratatui-image`'s `Image` widget (protocols
+    cached per placement). Painted images stay on screen, so the main loop clears and
+    redraws when placements change (`placements_changed`); charts are hidden while a menu
+    or dialog is open; no cursor hole. Not tested on a real Sixel terminal yet.
 - **Number formats** (decided 2026-12-15): `RenderJob.formats` (`chart::NumFormats`): per
   series the display format of its first number cell, the format of the first number of
   the label cells (scatter x), and the `NumberSettings`; set by `App::chart_job`, part of
@@ -1086,12 +1124,14 @@ with the Kitty graphics protocol in a matplotlib-like style.
   charts take the selection, or the current region around the cursor (an empty cell gives
   a hint); `enter` places a new chart two columns right of its data and selects it (chart
   mode). Each OK is one undo step. `<leader> p d` deletes the chart at the cursor.
-- Not moved by sorting, cut/paste or sheet renames (no sheet references in charts).
+- Sorting needs nothing (the range stays, the chart shows the new order). Cut/paste,
+  renames, row/column changes of a data sheet: see "Remaining options".
 - File: per sheet `charts:`, e.g.
   `- { type: line, data: A1:C13, anchor: E2, size: 60x18, header: true, labels: true,
   title: Sales }`; `series_in: rows`, `legend: false`, `x_title`, `y_title`, `y2_title`,
   `grid: value|both`, `stacking: stacked|percent`, `markers: true`, `trendline`,
-  `data_labels`, `log_scale`, `x_log`, `lines`, `bin_width`, `trend_equation`, `series: [{ type: column|line, axis:
+  `data_labels`, `log_scale`, `x_log`, `lines`, `bin_width`, `steps`, `error_bars`,
+  `error_amount`, `period`, `legend_position`, `colors`, `data: Sheet!A1:C13`, `trend_equation`, `series: [{ type: column|line, axis:
   left|right }, ...]` (combo) and the bounds `value_min`, `value_max`, `value2_min`,
   `value2_max`, `x_min`, `x_max` only when set. Bad series types/axes are load errors. Unknown types, bad
   ranges/anchors and sizes out of range are load errors.

@@ -11,7 +11,7 @@ use ratatui::{
 use crate::{
   address::{CellAddr, col_to_letters},
   app::{App, Mode, PromptKind, TableLayout, command_matches},
-  chart::{ChartKind, Grid, Stacking},
+  chart::{COLOR_NAMES, ChartKind, ErrorBars, Grid, Stacking},
   conditional::RuleKind,
   dialog::{CUSTOM, ChartDialog, Field, Level},
   file::style_name,
@@ -41,7 +41,14 @@ pub fn draw(f: &mut Frame, app: &mut App) {
   draw_menu(f, app, menu);
   draw_edit_line(f, app, edit);
   let layout = draw_table(f, app, table);
-  draw_charts(f, app, &layout);
+  // Painted images (Sixel, iTerm2) would cover menus and dialogs: hidden while one is open.
+  let popup_open = !matches!(
+    app.mode,
+    Mode::Navigate | Mode::Edit | Mode::Prompt(_) | Mode::Chart { .. }
+  );
+  if !(popup_open && app.graphics.mode() == graphics::Mode::Image) {
+    draw_charts(f, app, &layout);
+  }
   // Kept for mouse hit testing.
   app.table_layout = layout;
   draw_tabs(f, app, tabs);
@@ -500,6 +507,18 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
     }
     Line::from(spans)
   };
+  // A number field; empty shows its default (dimmed) unless focused.
+  let number_line = |name: &str, field: usize, text: &str, default: &str| {
+    let focused = focus(field);
+    Line::from(vec![
+      label(name, focused),
+      if text.is_empty() && !focused {
+        Span::styled(format!(" {default}"), st.menu_disabled)
+      } else {
+        input(text, focused)
+      },
+    ])
+  };
   let kinds: Vec<&str> = ChartKind::ALL.iter().map(|k| k.name()).collect();
   let kind = ChartKind::ALL
     .iter()
@@ -598,8 +617,15 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
       choice(
         "Legend",
         ChartDialog::LEGEND,
-        &["yes", "no"],
-        (!c.legend) as usize,
+        &[&format!(
+          "‹ {} ›",
+          if c.legend {
+            c.legend_pos.name().replace('_', " ")
+          } else {
+            "no".to_string()
+          }
+        )],
+        0,
       ),
     ),
     (
@@ -642,6 +668,15 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
       ),
     ),
     (
+      ChartDialog::STEPS,
+      choice(
+        "Step lines",
+        ChartDialog::STEPS,
+        &["no", "yes"],
+        c.steps as usize,
+      ),
+    ),
+    (
       ChartDialog::LINES,
       choice(
         "Lines",
@@ -669,6 +704,32 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
       ),
     ),
     (
+      ChartDialog::PERIOD,
+      number_line("Period", ChartDialog::PERIOD, &d.period_text, "2"),
+    ),
+    (
+      ChartDialog::ERRORS,
+      choice(
+        "Error bars",
+        ChartDialog::ERRORS,
+        &[&format!("‹ {} ›", c.error_bars.name())],
+        0,
+      ),
+    ),
+    (
+      ChartDialog::ERROR_AMOUNT,
+      number_line(
+        if c.error_bars == ErrorBars::Percent {
+          "Error amount %"
+        } else {
+          "Error amount"
+        },
+        ChartDialog::ERROR_AMOUNT,
+        &d.error_text,
+        &c.error_bars.default_amount().to_string(),
+      ),
+    ),
+    (
       ChartDialog::LOG,
       choice(
         if combo { "Log scale (y)" } else { "Log scale" },
@@ -686,17 +747,10 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
         c.x_log as usize,
       ),
     ),
-    (ChartDialog::BIN_WIDTH, {
-      let focused = focus(ChartDialog::BIN_WIDTH);
-      Line::from(vec![
-        label("Bin width", focused),
-        if d.bin_text.is_empty() && !focused {
-          Span::styled(" auto", st.menu_disabled)
-        } else {
-          input(&d.bin_text, focused)
-        },
-      ])
-    }),
+    (
+      ChartDialog::BIN_WIDTH,
+      number_line("Bin width", ChartDialog::BIN_WIDTH, &d.bin_text, "auto"),
+    ),
     (
       ChartDialog::VALUE_MIN,
       bounds_line(value_axis, ChartDialog::VALUE_MIN),
@@ -710,26 +764,47 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
       bounds_line("X axis", ChartDialog::X_MIN),
     ),
   ];
-  if combo {
-    for (i, name) in d.series_names.iter().enumerate() {
-      let field = ChartDialog::SERIES0 + i;
+  // One row per series: combo style and color (as the type allows).
+  for (i, name) in d.series_names.iter().enumerate() {
+    let style_f = ChartDialog::SERIES0 + 2 * i;
+    let color_f = style_f + 1;
+    let (show_style, show_color) = (d.shows(style_f), d.shows(color_f));
+    if !show_style && !show_color {
+      continue;
+    }
+    let short: String = name.chars().take(14).collect();
+    let mut spans = vec![label(&short, focus(style_f) || focus(color_f))];
+    if show_style {
       let st_i = c.combo.get(i).copied().unwrap_or_default();
-      let short: String = name.chars().take(14).collect();
-      rows.push((
-        field,
-        Line::from(
-          [label(&short, focus(field))]
-            .into_iter()
-            .chain(choice_spans(
-              &[format!("‹ {} ›", st_i.label())],
-              0,
-              focus(field),
-              st,
-            ))
-            .collect::<Vec<_>>(),
-        ),
+      spans.extend(choice_spans(
+        &[format!("‹ {} ›", st_i.label())],
+        0,
+        focus(style_f),
+        st,
       ));
     }
+    if show_color {
+      let col = c.series_colors.get(i).copied().flatten();
+      let text = col.map_or("auto", |k| COLOR_NAMES[k as usize % COLOR_NAMES.len()]);
+      spans.extend(choice_spans(
+        &[format!("‹ {text} ›")],
+        0,
+        focus(color_f),
+        st,
+      ));
+      if let Some(k) = col {
+        let (r, g, b) = crate::chart::color_rgb(k);
+        spans.push(Span::styled(
+          " ■",
+          Style::new().fg(ratatui::style::Color::Rgb(r, g, b)),
+        ));
+      }
+    }
+    // The row belongs to whichever of its fields is shown first.
+    rows.push((
+      if show_style { style_f } else { color_f },
+      Line::from(spans),
+    ));
   }
   let mut lines = Vec::new();
   let mut focused_line = 0;
@@ -737,12 +812,13 @@ fn draw_chart_dialog(f: &mut Frame, app: &App) {
     if !d.shows(field) {
       continue;
     }
-    // A bounds line holds two fields.
-    let is_bounds = matches!(
+    // A bounds line holds two fields, a series row its style and color.
+    let pair = matches!(
       field,
       ChartDialog::VALUE_MIN | ChartDialog::VALUE2_MIN | ChartDialog::X_MIN
-    );
-    if d.field == field || (is_bounds && d.field == field + 1) {
+    ) || (field >= ChartDialog::SERIES0
+      && (field - ChartDialog::SERIES0).is_multiple_of(2));
+    if d.field == field || (pair && d.field == field + 1) {
       focused_line = lines.len();
     }
     lines.push(line);
@@ -1398,7 +1474,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
 /// part of the chart image (so charts clip at the edges and split at frozen panes). Without
 /// graphics a box says so. The cursor cell stays visible through a chart, except in chart
 /// mode, where the selected chart gets a highlighted frame.
-fn draw_charts(f: &mut Frame, app: &App, layout: &TableLayout) {
+fn draw_charts(f: &mut Frame, app: &mut App, layout: &TableLayout) {
   let sheet = app.active_sheet;
   let charts = &app.book.sheets[sheet].charts;
   if charts.is_empty() {
@@ -1416,8 +1492,14 @@ fn draw_charts(f: &mut Frame, app: &App, layout: &TableLayout) {
     .map(|&(col, _, _)| app.book.col_x(sheet, col))
     .collect();
   const NO_GRAPHICS: &str = "Not working in this terminal";
+  let image_mode = app.graphics.mode() == graphics::Mode::Image;
+  // Image mode: per chart the covered cells (screen x, y, image column, row), placed after.
+  // (screen x, screen y, image column, image row)
+  type Covered = Vec<(u16, u16, u16, u16)>;
+  let mut pictures: Vec<(u32, Covered)> = Vec::new();
   let buf = f.buffer_mut();
   for (i, c) in charts.iter().enumerate() {
+    let mut cells: Vec<(u16, u16, u16, u16)> = Vec::new();
     let image = app.chart_images.get(i).copied().flatten();
     let is_selected = selected == Some(i);
     let x0 = app.book.col_x(sheet, c.anchor.col) as i64;
@@ -1455,6 +1537,10 @@ fn draw_charts(f: &mut Frame, app: &App, layout: &TableLayout) {
               _ => "│",
             };
             cell.set_symbol(ch).set_style(st.cell_selected);
+            continue;
+          }
+          if image_mode {
+            cells.push((x + dx, y, ic as u16, r as u16));
             continue;
           }
           if selected.is_none() && addr == app.cursor {
@@ -1498,6 +1584,50 @@ fn draw_charts(f: &mut Frame, app: &App, layout: &TableLayout) {
           }
         }
       }
+    }
+    if image_mode
+      && let Some(id) = image
+      && !cells.is_empty()
+    {
+      pictures.push((id, cells));
+    }
+  }
+  // Image mode: the visible part of each chart as one image. Of a chart split by frozen
+  // panes the larger part is shown (the cells whose screen offset to the image is the most
+  // common one).
+  for (id, cells) in pictures {
+    let mut counts: std::collections::HashMap<(i32, i32), usize> = Default::default();
+    for &(x, y, ic, r) in &cells {
+      *counts
+        .entry((x as i32 - ic as i32, y as i32 - r as i32))
+        .or_default() += 1;
+    }
+    let Some((&off, _)) = counts.iter().max_by_key(|(_, n)| **n) else {
+      continue;
+    };
+    let part: Vec<_> = cells
+      .iter()
+      .filter(|&&(x, y, ic, r)| (x as i32 - ic as i32, y as i32 - r as i32) == off)
+      .collect();
+    let (x0, y0) = (
+      part.iter().map(|c| c.0).min(),
+      part.iter().map(|c| c.1).min(),
+    );
+    let (x1, y1) = (
+      part.iter().map(|c| c.0).max(),
+      part.iter().map(|c| c.1).max(),
+    );
+    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (x0, y0, x1, y1) else {
+      continue;
+    };
+    let first = (
+      part.iter().map(|c| c.2).min().unwrap_or(0),
+      part.iter().map(|c| c.3).min().unwrap_or(0),
+    );
+    let rect = (x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+    if let Some(p) = app.graphics.protocol(id, rect, first) {
+      let area = Rect::new(rect.0, rect.1, rect.2, rect.3);
+      f.render_widget(ratatui_image::Image::new(p), area);
     }
   }
 }
