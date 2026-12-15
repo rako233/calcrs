@@ -31,6 +31,9 @@ const ROW_HDR_WIDTH: u16 = 5;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
   app.refresh_heights();
+  if app.mode == Mode::Navigate {
+    app.snap_cursor();
+  }
   let [menu, edit, table, tabs, status] = Layout::vertical([
     Constraint::Length(1),
     Constraint::Length(1),
@@ -76,6 +79,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Validation => draw_validation_dialog(f, app),
     Mode::Print => draw_print_dialog(f, app),
     Mode::Pivot => draw_pivot_dialog(f, app),
+    Mode::Dedup => draw_dedup_dialog(f, app),
+    Mode::Split => draw_split_dialog(f, app),
     Mode::Pick { item } => draw_pick(f, app, item),
     _ => {}
   }
@@ -712,6 +717,132 @@ fn draw_validation_dialog(f: &mut Frame, app: &App) {
     st.menu_disabled,
   )));
   let inner = popup(f, "Data validation", 72, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_dedup_dialog(f: &mut Frame, app: &App) {
+  let Some(d) = &app.dedup_dialog else { return };
+  let st = &app.styles;
+  let style = |line: usize| {
+    if d.cursor == line {
+      st.menu_selected
+    } else {
+      st.menu
+    }
+  };
+  let check = |on: bool| if on { "[x]" } else { "[ ]" };
+  const LIST: usize = 14;
+  let first = d.cursor.saturating_sub(2).saturating_sub(LIST - 1);
+  let mut lines = vec![
+    Line::from(Span::styled(
+      format!(" {} The first row is a header", check(d.header)),
+      style(0),
+    )),
+    Line::from(""),
+    Line::from(Span::styled(" Compare these columns:", st.menu_disabled)),
+    Line::from(Span::styled(
+      format!(" {} (select all)", check(d.cols.iter().all(|c| c.1))),
+      style(1),
+    )),
+  ];
+  for i in (0..d.cols.len()).skip(first).take(LIST) {
+    let name: String = d.name(i).chars().take(50).collect();
+    lines.push(Line::from(Span::styled(
+      format!("   {} {name}", check(d.cols[i].1)),
+      style(i + 2),
+    )));
+  }
+  if d.cols.len() > first + LIST {
+    lines.push(Line::from(Span::styled("   …", st.menu_disabled)));
+  }
+  lines.push(Line::from(""));
+  lines.push(Line::from(Span::styled(
+    " Rows equal in these columns to an earlier row are removed.",
+    st.menu_disabled,
+  )));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  lines.push(Line::from(Span::styled(
+    format!(
+      " Space toggle  {} remove  {} cancel",
+      key(Action::DialogOk),
+      key(Action::DialogCancel)
+    ),
+    st.menu_disabled,
+  )));
+  let title = format!("Remove duplicates in {}:{}", d.lo, d.hi);
+  let inner = popup(f, &title, 66, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_split_dialog(f: &mut Frame, app: &App) {
+  use crate::dialog::SplitDialog as S;
+  let Some(d) = &app.split_dialog else { return };
+  let st = &app.styles;
+  let style = |field: usize| {
+    if d.field == field {
+      st.menu_selected
+    } else {
+      st.menu
+    }
+  };
+  let label = |text: &str, field: usize| Span::styled(format!(" {text:<15}"), style(field));
+  let mut row = vec![label("Delimiter", S::SPLIT)];
+  row.extend(choice_spans(
+    &[format!("‹ {} ›", d.split.name())],
+    0,
+    d.field == S::SPLIT,
+    st,
+  ));
+  let mut lines = vec![Line::from(row)];
+  if d.shows(S::OTHER) {
+    let cursor = if d.field == S::OTHER { "█" } else { "" };
+    lines.push(Line::from(vec![
+      label("Character", S::OTHER),
+      Span::styled(format!(" {}{cursor}", d.other), style(S::OTHER)),
+    ]));
+  }
+  let mut row = vec![label("Several as one", S::MERGE)];
+  row.extend(choice_spans(
+    &["yes".to_string(), "no".to_string()],
+    usize::from(!d.merge),
+    d.field == S::MERGE,
+    st,
+  ));
+  lines.push(Line::from(row));
+  let cursor = if d.field == S::DEST { "█" } else { "" };
+  lines.push(Line::from(vec![
+    label("Destination", S::DEST),
+    Span::styled(format!(" {}{cursor}", d.dest), style(S::DEST)),
+  ]));
+  lines.push(Line::from(""));
+  lines.push(Line::from(Span::styled(" Preview:", st.menu_disabled)));
+  // The first rows as they would be split.
+  let sheet = app.active_sheet;
+  for r in d.lo.row..=d.hi.row.min(d.lo.row + 3) {
+    let text = app.book.value(sheet, CellAddr::new(d.lo.col, r)).display();
+    let shown = match d.delimiter(&text) {
+      Some(delim) => d.pieces(&text, delim).join(" │ "),
+      None => "(type the delimiter)".into(),
+    };
+    let shown: String = shown.chars().take(66).collect();
+    lines.push(Line::from(Span::styled(format!("  {shown}"), st.menu)));
+  }
+  lines.push(Line::from(""));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  lines.push(Line::from(Span::styled(
+    format!(
+      " {} split  {} cancel  {}/{} change  {}/{} field",
+      key(Action::DialogOk),
+      key(Action::DialogCancel),
+      key(Action::DialogLeft),
+      key(Action::DialogRight),
+      key(Action::DialogPrev),
+      key(Action::DialogNext),
+    ),
+    st.menu_disabled,
+  )));
+  let title = format!("Text to columns: {}:{}", d.lo, d.hi);
+  let inner = popup(f, &title, 72, lines.len() as u16 + 2, st.menu);
   f.render_widget(Paragraph::new(lines).style(st.menu), inner);
 }
 
@@ -2321,10 +2452,27 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
     // not neighbours, so text does not spill across the freeze line).
     let mut chars = Vec::new();
     for (i, part) in parts.iter().enumerate() {
-      let mut cells: Vec<RowCell> = part
-        .iter()
-        .map(|&(col, w)| row_cell(app, row, col, w))
-        .collect();
+      // A merged area is one cell as wide as its visible columns (with its top-left's
+      // content on its first row).
+      let mut cells: Vec<RowCell> = Vec::new();
+      let mut k = 0;
+      while k < part.len() {
+        let (col, w) = part[k];
+        match app.book.merge_at(sheet, CellAddr::new(col, row)) {
+          Some((lo, hi)) => {
+            let mut total = 0;
+            while k < part.len() && part[k].0 <= hi.col {
+              total += part[k].1;
+              k += 1;
+            }
+            cells.push(merged_cell(app, row, lo, total));
+          }
+          None => {
+            cells.push(row_cell(app, row, col, w));
+            k += 1;
+          }
+        }
+      }
       // Text from cells scrolled out of view spills in too (not into the frozen part).
       let (mut hidden_left, mut hidden_right) = (Vec::new(), Vec::new());
       if i == 1 && !part.is_empty() {
@@ -2597,6 +2745,17 @@ fn hidden_spill_sources(
 }
 
 /// A table cell with its text, styles and spill information.
+/// The cell of a merged area on one row: the top-left cell drawn across `w` columns (on
+/// the area's further rows blank in its style).
+fn merged_cell(app: &App, row: u32, lo: CellAddr, w: u16) -> RowCell {
+  let mut c = row_cell(app, lo.row, lo.col, w);
+  if row != lo.row {
+    c.chars = vec![(' ', c.style); w as usize];
+    c.more.clear();
+  }
+  c
+}
+
 fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
   let st = &app.styles;
   let sheet = app.active_sheet;
@@ -2678,8 +2837,9 @@ fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
     style,
     base,
     highlighted: style != base,
-    empty: app.book.raw(sheet, addr).is_empty(),
-    spill,
+    // Merged cells neither spill nor take spilled text.
+    empty: app.book.raw(sheet, addr).is_empty() && app.book.merge_at(sheet, addr).is_none(),
+    spill: spill.filter(|_| app.book.merge_at(sheet, addr).is_none()),
     more,
   }
 }
@@ -3056,6 +3216,38 @@ mod tests {
     (0..h)
       .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
       .collect()
+  }
+
+  #[test]
+  fn merged_cells_are_one_cell() {
+    let mut app = App::new(crate::config::Settings::default());
+    app
+      .book
+      .set_cell(0, CellAddr::new(0, 0), "a centered title");
+    app.book.set_cell(0, CellAddr::new(3, 0), "D1");
+    app.book.set_cell(0, CellAddr::new(0, 1), "below");
+    app.book.sheets[0]
+      .merges
+      .push((CellAddr::new(0, 0), CellAddr::new(2, 1)));
+    app.book.set_format(
+      0,
+      CellAddr::new(0, 0),
+      crate::format::Format {
+        align: Some(Align::Center),
+        ..crate::format::Format::default()
+      },
+    );
+    app.cursor = CellAddr::new(3, 2);
+    let lines = screen(&mut app, 50, 8);
+    // A1:C2 is one cell 30 wide: the title centered in it, D1 right after; row 2 blank.
+    assert!(
+      lines[3].starts_with("   1       a centered title        D1"),
+      "{lines:#?}"
+    );
+    assert!(
+      lines[4].starts_with("   2                               "),
+      "{lines:#?}"
+    );
   }
 
   #[test]

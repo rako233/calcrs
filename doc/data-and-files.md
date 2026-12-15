@@ -21,6 +21,32 @@ each a column and ascending/descending. Later keys decide between rows that are 
 earlier ones; `none` switches a key off (`Delete` removes it). `Left`/`Right`/`Space` change,
 `Tab`/arrows move, `Enter` sorts.
 
+## Remove duplicates
+
+Data › Remove duplicates… (`<leader> d u`) works on the selection, or on the table around
+the cursor (its first row counts as a header when it looks like one). The dialog has the
+header switch and a check box per column: rows whose values in the checked columns equal
+an earlier row are removed (text without case), and the rows below move up within the
+range; the freed rows at its bottom are cleared. `Space` toggles, `Enter` removes. The
+status line says how many rows were removed; it is one undo step. Ranges with merged
+cells are refused.
+
+## Text to columns
+
+Data › Text to columns… (`<leader> d t`) splits the cells of one column (the selection, or
+the cursor's column of the table around it) into several columns:
+
+| Field | Meaning |
+|---|---|
+| Delimiter | auto (the most frequent of `,` `;` tab), comma, semicolon, tab, space, or another character |
+| Several as one | several delimiters in a row count as one (always for spaces) |
+| Destination | top-left cell of the result (default: the column itself) |
+
+Text in quotes may contain the delimiter (`"Oslo, Norway"`). Each piece is read like typed
+input, so numbers, dates and percentages become values. A preview shows the first rows.
+If cells to the right would be overwritten, the first `Enter` says how many and a second
+one replaces them. One undo step.
+
 ## AutoFilter
 
 An AutoFilter hides the rows of a table that do not match, like Excel's filter buttons.
@@ -276,6 +302,7 @@ sheets:
     print: { paper: letter, orientation: landscape, fit_width: true, repeat_rows: '1',
              headings: true, gridlines: false, area: A1:F40 }
     row_heights: { 4: 3 }                # set by hand, in lines (row 4)
+    merges: [A1:D1, F2:F5]              # merged cells
     pivots:
       - { source: Data!A1:C100, rows: A, columns: B, values: [{ field: C, function: sum }],
           anchor: A1, output: A1:D6 }

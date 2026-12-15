@@ -28,7 +28,8 @@ selection, they work on the whole selection; clicked elsewhere, the cursor moves
 cell first (like Excel). Without the mouse: `Shift+F10` or `<leader> .` opens it at the
 cursor.
 
-Cut, Copy, Paste, Paste format only · Bold, Italic, Underline, Wrap text · Border outline,
+Cut, Copy, Paste, Paste format only · Bold, Italic, Underline, Wrap text, Merge and
+center, Unmerge cells · Border outline,
 Borders all, Border bottom, No borders · Format…, Clear formatting, Add conditional rule… ·
 Insert rows, Insert columns, Delete rows, Delete columns · Edit note…
 

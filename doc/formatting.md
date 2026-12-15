@@ -135,6 +135,24 @@ number format code. It replaces Number, Decimals and Thousands.
   the workbook, the automatic ones are not (they are recomputed).
 - Wrapped text and row heights are printed too.
 
+## Merged cells
+
+| Key | Action |
+|---|---|
+| `<leader> l m` (Format › Merge cells) | merge the selection into one cell |
+| `<leader> l c` (Format › Merge and center) | the same, with the text centered |
+| `<leader> l u` (Format › Unmerge cells) | split merged cells in the selection again |
+
+- Only the top-left value stays (like Excel; the status line says how many others were
+  removed). The merged cell shows it across the whole area, with the top-left cell's
+  format; text does not spill out of it or into it.
+- The cursor stands on the top-left cell: moving onto the area selects it, moving on
+  leaves it on the other side; clicking any part of it selects it.
+- Merged areas move and grow with inserted and deleted rows and columns, are saved with
+  the workbook and print as one cell. Merging across an existing merged area is refused
+  (unmerge it first), so is sorting or removing duplicates in a range with merged cells.
+  Copy and paste do not carry merges.
+
 ## Borders
 
 Borders are a format attribute like the others (cell, range, sheet level, or from a

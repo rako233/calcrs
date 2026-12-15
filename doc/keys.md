@@ -55,6 +55,7 @@ key bindings and on the command line.
 | `<leader> h h` | conditional formats | `conditional_formats` |
 | `<leader> c l` / `c h` / `c f` | column wider / narrower / fit | `widen_column` / `narrow_column` / `fit_column` |
 | `<leader> c w` | wrap text on/off | `toggle_wrap` |
+| `<leader> l m` / `l c` / `l u` | merge / merge and center / unmerge | `merge_cells` / `merge_center` / `unmerge_cells` |
 | `<leader> c t` / `c s` / `c a` | row taller / shorter / automatic height | `row_taller` / `row_shorter` / `row_auto` |
 | `<leader> z r` / `z c` | hide rows / columns | `hide_rows` / `hide_columns` |
 | `<leader> z u` / `z a` | unhide in the selection / all | `unhide` / `unhide_all` |
@@ -65,6 +66,8 @@ key bindings and on the command line.
 |---|---|---|
 | `<leader> d a` / `d d` | sort ascending / descending | `sort_ascending` / `sort_descending` |
 | `<leader> d s` | Sort dialog | `sort_dialog` |
+| `<leader> d u` | remove duplicates | `remove_duplicates` |
+| `<leader> d t` | text to columns | `text_to_columns` |
 | `<leader> j n` / `j e` | new pivot table / edit the one at the cursor | `new_pivot` / `edit_pivot` |
 | `<leader> j r` / `j d` | refresh all pivot tables / delete the one at the cursor | `refresh_pivots` / `delete_pivot` |
 | `<leader> a a` | AutoFilter on / off | `autofilter` |
@@ -139,7 +142,7 @@ A selected chart (see [Charts](charts.md)).
 
 **Context menu** (right click on a cell, `Shift+F10` or `<leader> .`, action
 `context_menu`): Cut, Copy, Paste, Paste format only, Bold, Italic, Underline, Wrap text,
-Border outline, Borders all, Border bottom, No borders, Format…, Clear formatting, Add
+Merge and center, Unmerge cells, Border outline, Borders all, Border bottom, No borders, Format…, Clear formatting, Add
 conditional rule…, Insert rows, Insert columns, Delete rows, Delete columns, Edit note…
 (`Left`/`Right` close it).
 
@@ -153,9 +156,10 @@ previous, Go to…, Go to first cell, Edit note…, Delete note
 Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column
 **Format**: Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
 rule…, Conditional formats…, Column wider, Column narrower, Fit column width, Wrap text,
-Row taller, Row shorter, Auto row height, Border outline, Borders all, Border bottom, No
+Merge cells, Merge and center, Unmerge cells, Row taller, Row shorter, Auto row height, Border outline, Borders all, Border bottom, No
 borders, Hide rows, Hide columns, Unhide, Unhide all
-**Data**: Sort ascending, Sort descending, Sort…, AutoFilter on/off, Filter column…, Clear
+**Data**: Sort ascending, Sort descending, Sort…, Remove duplicates…, Text to columns…,
+AutoFilter on/off, Filter column…, Clear
 filters, Pivot table…, Edit pivot table…, Refresh pivot tables, Delete pivot table,
 Validation…, Pick from list…, New chart…, Select chart, Edit chart…, Delete chart,
 Copy chart, Paste chart, Duplicate chart, Export chart as PNG…, Define name…, Names…

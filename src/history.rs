@@ -46,6 +46,12 @@ pub enum Op {
     old: (BTreeSet<u32>, BTreeSet<u32>),
     new: (BTreeSet<u32>, BTreeSet<u32>),
   },
+  /// The merged areas of a sheet (old/new list).
+  SetMerges {
+    sheet: SheetId,
+    old: Vec<(CellAddr, CellAddr)>,
+    new: Vec<(CellAddr, CellAddr)>,
+  },
   /// The pivot tables of a sheet (old/new list).
   SetPivots {
     sheet: SheetId,
@@ -159,6 +165,7 @@ impl Op {
       Op::SetValidation { sheet, new, .. } => set_validation(wb, *sheet, new),
       Op::SetPrint { sheet, new, .. } => set_print(wb, *sheet, *new),
       Op::SetPivots { sheet, new, .. } => set_pivots(wb, *sheet, new),
+      Op::SetMerges { sheet, new, .. } => set_merges(wb, *sheet, new),
       Op::SetRowHeight {
         sheet, row, new, ..
       } => set_row_height(wb, *sheet, *row, *new),
@@ -199,6 +206,7 @@ impl Op {
       Op::SetValidation { sheet, old, .. } => set_validation(wb, *sheet, old),
       Op::SetPrint { sheet, old, .. } => set_print(wb, *sheet, *old),
       Op::SetPivots { sheet, old, .. } => set_pivots(wb, *sheet, old),
+      Op::SetMerges { sheet, old, .. } => set_merges(wb, *sheet, old),
       Op::SetRowHeight {
         sheet, row, old, ..
       } => set_row_height(wb, *sheet, *row, *old),
@@ -259,6 +267,12 @@ fn set_hidden(wb: &mut Workbook, id: SheetId, (rows, cols): &(BTreeSet<u32>, BTr
 fn set_filter(wb: &mut Workbook, id: SheetId, f: &Option<crate::filter::AutoFilter>) {
   if let Some(i) = wb.index_of(id) {
     wb.sheets[i].filter = f.clone();
+  }
+}
+
+fn set_merges(wb: &mut Workbook, id: SheetId, m: &[(CellAddr, CellAddr)]) {
+  if let Some(i) = wb.index_of(id) {
+    wb.sheets[i].merges = m.to_vec();
   }
 }
 
