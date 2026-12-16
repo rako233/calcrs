@@ -344,6 +344,8 @@ pub type SheetTab = (usize, u16, u16);
 pub struct Point {
   start: usize,
   len: usize,
+  /// The sheet of the pointed cells.
+  sheet: usize,
   lo: CellAddr,
   hi: CellAddr,
   text: Vec<char>,
@@ -516,6 +518,9 @@ pub struct App {
   pub suggestion: Option<String>,
   /// The reference last put into the formula by clicking (see `Point`).
   point: Option<Point>,
+  /// While a formula is edited and another sheet is shown (a tab was clicked to point at
+  /// its cells): the sheet of the edited cell, which commit and cancel return to.
+  edit_home: Option<usize>,
   /// Escape sequences for the terminal (OSC 52), written by the main loop.
   pub outbox: Vec<String>,
   /// State of the Format dialog while it is open.
@@ -660,6 +665,7 @@ impl App {
       autocomplete: settings.autocomplete,
       suggestion: None,
       point: None,
+      edit_home: None,
       outbox: Vec::new(),
       path: None,
       message,
@@ -994,6 +1000,7 @@ impl App {
       Mode::Edit => match a {
         Action::Cancel => {
           self.suggestion = None;
+          self.return_home();
           self.mode = Mode::Navigate;
         }
         Action::CommitDown | Action::CommitRight if self.suggestion.is_some() => {
@@ -2077,6 +2084,8 @@ impl App {
   }
 
   fn commit_edit(&mut self) -> bool {
+    // The edited cell may be on another sheet than the one shown (pointing).
+    self.return_home();
     let text = self.edit.as_string();
     let loc = self.location();
     let mut ops = Vec::new();
@@ -2180,7 +2189,9 @@ impl App {
       .then_some(self.point.as_ref())
       .flatten()
       .is_some_and(|p| {
-        (p.lo.col..=p.hi.col).contains(&addr.col) && (p.lo.row..=p.hi.row).contains(&addr.row)
+        p.sheet == self.active_sheet
+          && (p.lo.col..=p.hi.col).contains(&addr.col)
+          && (p.lo.row..=p.hi.row).contains(&addr.row)
       })
   }
 
@@ -2222,10 +2233,18 @@ impl App {
         hi = CellAddr::new(hi.col.max(mhi.col), hi.row.max(mhi.row));
       }
     }
+    // On another sheet than the edited cell's, with the sheet's name.
+    let prefix = match self.edit_home {
+      Some(home) if home != sheet => format!(
+        "{}!",
+        crate::formula::quote_sheet_name(&self.book.sheets[sheet].name)
+      ),
+      _ => String::new(),
+    };
     let text: Vec<char> = if lo == hi {
-      lo.to_string()
+      format!("{prefix}{lo}")
     } else {
-      format!("{lo}:{hi}")
+      format!("{prefix}{lo}:{hi}")
     }
     .chars()
     .collect();
@@ -2243,6 +2262,7 @@ impl App {
     self.point = Some(Point {
       start,
       len,
+      sheet,
       lo,
       hi,
       text: self.edit.text.clone(),
@@ -2253,6 +2273,37 @@ impl App {
   /// clicked cell there and dragging makes it a range (a further click replaces it);
   /// otherwise a click confirms the entry and moves to the clicked cell.
   fn edit_mouse(&mut self, kind: MouseEventKind, x: u16, y: u16) {
+    // A sheet tab: while writing a formula it shows that sheet for pointing at its cells
+    // (references get its name); otherwise the entry is confirmed and the sheet switched.
+    let tabs_y = self.sheet_tabs.borrow().0;
+    if y == tabs_y && tabs_y > 0 {
+      if kind != MouseEventKind::Down(MouseButton::Left) {
+        return;
+      }
+      let hit = self
+        .sheet_tabs
+        .borrow()
+        .1
+        .iter()
+        .find(|(_, x0, x1)| (*x0..*x1).contains(&x))
+        .map(|t| t.0);
+      let Some(i) = hit else { return };
+      let n = self.book.sheets.len();
+      let target = match i {
+        usize::MAX => self.active_sheet.saturating_sub(1),
+        i if i == usize::MAX - 1 => (self.active_sheet + 1).min(n - 1),
+        i => i,
+      };
+      if self.edit.text.first() == Some(&'=') {
+        if target != self.active_sheet {
+          self.edit_home.get_or_insert(self.active_sheet);
+          self.view_sheet(target);
+        }
+      } else if self.commit_edit() && target != self.active_sheet {
+        self.switch_sheet(target);
+      }
+      return;
+    }
     match kind {
       MouseEventKind::Down(MouseButton::Left) => {
         let Some((addr, _)) = self.hit(x, y) else {
@@ -2281,6 +2332,42 @@ impl App {
       }
       _ => {}
     }
+  }
+
+  /// Show another sheet while a formula is edited (to point at its cells); the edit and
+  /// the pointed reference stay. Back on the edited cell's sheet, nothing is pending.
+  fn view_sheet(&mut self, index: usize) {
+    let (text, cursor, point) = (self.edit.text.clone(), self.edit.cursor, self.point.clone());
+    self.switch_sheet(index);
+    self.mode = Mode::Edit;
+    self.edit.text = text;
+    self.edit.cursor = cursor;
+    self.point = point;
+    if self.edit_home == Some(index) {
+      self.edit_home = None;
+    }
+  }
+
+  /// Back to the sheet of the edited cell (after pointing at another sheet's cells).
+  fn return_home(&mut self) {
+    if let Some(home) = self.edit_home.take()
+      && home != self.active_sheet
+    {
+      let mode = self.mode;
+      self.switch_sheet(home);
+      self.mode = mode;
+    }
+  }
+
+  /// The sheet of the edited cell when another sheet is shown for pointing.
+  pub fn edit_home(&self) -> Option<usize> {
+    self.edit_home.filter(|_| self.mode == Mode::Edit)
+  }
+
+  /// The edited cell while another sheet is shown (kept in its sheet's saved view).
+  pub fn edit_home_cell(&self) -> Option<CellAddr> {
+    let home = self.edit_home()?;
+    self.views.get(&self.book.sheets[home].id).map(|v| v.0)
   }
 
   pub fn is_selected(&self, addr: CellAddr) -> bool {
@@ -8077,6 +8164,97 @@ mod tests {
     let (x, y) = at(&app, "D4");
     app.handle_mouse(K::Down(B::Left), x, y);
     assert_eq!(app.edit.as_string(), "=D4:E5");
+  }
+
+  #[test]
+  fn pointing_at_cells_of_another_sheet() {
+    use ratatui::crossterm::event::{MouseButton as B, MouseEventKind as K};
+    let mut app = app();
+    press(&mut app, "shift+f11");
+    for (r, v) in ["10", "20", "30"].iter().enumerate() {
+      app.book.set_cell(1, CellAddr::new(1, r as u32), v);
+    }
+    press(&mut app, "ctrl+pageup");
+    crate::ui::tests_screen(&mut app, 80, 20);
+    let tab = |app: &App, i: usize| {
+      let (y, tabs) = app.sheet_tabs.borrow().clone();
+      let &(_, x0, _) = tabs.iter().find(|t| t.0 == i).unwrap();
+      (x0 + 1, y)
+    };
+    let cell = |app: &App, a: &str| {
+      let a = addr(a);
+      let l = &app.table_layout;
+      let &(_, x, _) = l.cols.iter().find(|c| c.0 == a.col).unwrap();
+      let &(_, y) = l.rows.iter().find(|r| r.0 == a.row).unwrap();
+      (x + 1, y)
+    };
+    let click = |app: &mut App, (x, y): (u16, u16)| {
+      app.handle_mouse(K::Down(B::Left), x, y);
+      app.handle_mouse(K::Up(B::Left), x, y);
+      crate::ui::tests_screen(app, 80, 20);
+    };
+    app.cursor = addr("A1");
+    chars(&mut app, "=SUM(");
+    let at = tab(&app, 1);
+    click(&mut app, at);
+    assert_eq!(
+      (app.active_sheet, app.mode),
+      (1, Mode::Edit),
+      "Sheet2 shown, still editing"
+    );
+    assert_eq!(app.edit.as_string(), "=SUM(");
+    let lines = crate::ui::tests_screen(&mut app, 80, 20);
+    assert!(
+      lines[1].starts_with(" Sheet1!A1"),
+      "the edited cell: {:?}",
+      lines[1]
+    );
+    let (x, y) = cell(&app, "B1");
+    app.handle_mouse(K::Down(B::Left), x, y);
+    let (x, y) = cell(&app, "B3");
+    app.handle_mouse(K::Drag(B::Left), x, y);
+    app.handle_mouse(K::Up(B::Left), x, y);
+    assert_eq!(app.edit.as_string(), "=SUM(Sheet2!B1:B3");
+    assert!(app.is_pointed(addr("B2")));
+    chars(&mut app, ")");
+    press(&mut app, "enter");
+    assert_eq!(app.active_sheet, 0, "back on the edited cell's sheet");
+    assert_eq!(app.book.raw(0, addr("A1")), "=SUM(Sheet2!B1:B3)");
+    assert_eq!(app.book.value(0, addr("A1")).display(), "60");
+    assert_eq!(app.cursor, addr("A2"));
+    // Sheet names that need quotes; going back to the own tab drops the prefix.
+    app.book.sheets[1].name = "My Data".into();
+    crate::ui::tests_screen(&mut app, 80, 20);
+    chars(&mut app, "=");
+    let at = tab(&app, 1);
+    click(&mut app, at);
+    let at = cell(&app, "B2");
+    click(&mut app, at);
+    chars(&mut app, "+");
+    let at = tab(&app, 0);
+    click(&mut app, at);
+    assert_eq!(app.active_sheet, 0);
+    let at = cell(&app, "A1");
+    click(&mut app, at);
+    assert_eq!(app.edit.as_string(), "='My Data'!B2+A1");
+    press(&mut app, "enter");
+    assert_eq!(app.book.raw(0, addr("A2")), "='My Data'!B2+A1");
+    // Esc on the other sheet returns without a change.
+    chars(&mut app, "=");
+    let at = tab(&app, 1);
+    click(&mut app, at);
+    press(&mut app, "esc");
+    assert_eq!(
+      (app.active_sheet, app.cursor, app.mode),
+      (0, addr("A3"), Mode::Navigate)
+    );
+    assert_eq!(app.book.raw(0, addr("A3")), "");
+    // Plain text: the tab click confirms it and switches.
+    chars(&mut app, "note");
+    let at = tab(&app, 1);
+    click(&mut app, at);
+    assert_eq!((app.book.raw(0, addr("A3")), app.active_sheet), ("note", 1));
+    assert_eq!(app.mode, Mode::Navigate);
   }
 
   #[test]
