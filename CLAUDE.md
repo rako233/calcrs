@@ -45,7 +45,11 @@ From top to bottom:
   in chart images, same version as plotters'), `image`
   (Sixel/iTerm2 chart images through ratatui-image, no default features),
   `ratatui-image` (only its `Picker` for terminal detection: Kitty support, cell size in
-  pixels, tmux; default features off plus `crossterm`). Added 2026-12-15. `miniz_oxide`
+  pixels, tmux; default features off plus `crossterm`; pinned exactly, `=13.0.0-rc.1`
+  (decided 2026-12-16): `cargo install` ignores `Cargo.lock` without `--locked`, and a
+  pre-release requirement also accepts later release candidates, whose API changed (rc.2
+  dropped `Picker::capabilities`); move to the final 13.0 when it is out).
+  Install instructions use `cargo install --path . --locked`. Added 2026-12-15. `miniz_oxide`
   (0.8, already in the tree: Flate streams of PDFs). Added 2026-12-15. `regex` (1, the
   `REGEX*` functions). Added 2026-12-16.
 - **No office spreadsheet files** (decided 2026-12-15): reading and writing `.xlsx`/`.xls`/`.ods`
