@@ -112,7 +112,8 @@ From top to bottom:
   `CALCRS_EXAMPLE_PNGS=<dir>` writes the rendered charts as PNG files. Keep them valid
   when the file format changes.
   `functions-<theme>.sheet.yaml` (decided 2026-12-16): math, statistics, distributions,
-  logic, text, conditional, lookup, information, dates, finance, arrays; an Overview sheet,
+  logic, text, conditional, lookup, information, dates, finance, arrays, trigonometry; an
+  Overview sheet,
   then one sheet per function (aliases share one; A1 lists the names joined by ` / `), A2
   the argument list from `SIGNATURES`, A3 a description, from row 5 the examples (A the
   formula as text with `'`, B the note, C the live formula, spilling right/down), data from
@@ -359,6 +360,29 @@ Sixth function set (decided 2026-12-16):
   nested `SUBTOTAL`/`AGGREGATE` cells (0..3), hidden rows (odd: by hand, filtered,
   collapsed), errors (2, 3, 6, 7); arrays (not references) are taken whole.
   `Lookup::is_subtotal` also counts `AGGREGATE(` formulas, so `SUBTOTAL` skips them too.
+
+Seventh function set (decided 2026-12-16; `formula/mathfns.rs`): trigonometry and all of
+Python's `math` module, checked against Python's values (test `math_functions_match_python`):
+
+- Trigonometry: `SIN`, `COS`, `TAN`, `ASIN`, `ACOS` (`#NUM!` outside -1..1), `ATAN`,
+  `ATAN2(x, y)` (spreadsheet order, x first; both 0 `#DIV/0!`), `SEC`, `CSC`, `COT` (0:
+  `#DIV/0!`), `ACOT` (0..pi), `DEGREES`, `RADIANS`; hyperbolic `SINH`, `COSH`, `TANH`, `ASINH`,
+  `ACOSH` (x >= 1), `ATANH` (|x| < 1), `SECH`, `CSCH`, `COTH`, `ACOTH` (|x| > 1).
+- Python's math with spreadsheet names where they exist: `FACT`, `FACTDOUBLE`, `COMBIN`
+  (k > n `#NUM!`), `COMBINA`, `PERMUT`, `PERMUTATIONA`, `GCD`, `LCM` (non-negative integers),
+  `TRUNC`, `QUOTIENT`, `MROUND` (same signs), `EVEN`, `ODD`, `SQRTPI`, `ERF(lower, [upper])`,
+  `ERFC` (`ERF.PRECISE`, `ERFC.PRECISE`; via the incomplete gamma function of `stats.rs`);
+  under Python's names: `CBRT`, `EXP2`, `EXPM1`, `LOG1P`, `LOG2`, `ISQRT` (exact), `FMA`,
+  `LDEXP`, `HYPOT` (variadic), `DIST(p, q)` (ranges), `FSUM` (Shewchuk's exact partials),
+  `FMOD` (sign of x, 0 `#DIV/0!`), `REMAINDER` (IEEE, ties to even), `COPYSIGN`,
+  `NEXTAFTER(x, y, [steps])`, `ULP`, `ISCLOSE(a, b, [rel_tol 1e-9], [abs_tol 0])`, `E()`,
+  `TAU()`; `MODF`/`FREXP` are array functions (two cells in a row). Python-name aliases of
+  existing functions: `FABS`, `POW`, `CEIL`, `PROD`, `SUMPROD`, `LGAMMA`, `COMB`, `PERM(n,
+  [k])` (without k: n!), `FACTORIAL`. Left out: `inf`, `nan`, `isinf`, `isnan`, `isfinite`
+  (cells never hold infinity/NaN, they are `#NUM!`). Python `log(x)` is `LN`; `LOG` keeps the
+  spreadsheet default base 10. The one-number functions are lifted (element-wise).
+- Examples: `examples/functions-trigonometry.sheet.yaml` and more sheets in
+  `functions-math.sheet.yaml` (aliases share their function's sheet).
 
 Functions are registered in a table (name -> arity + implementation), so new functions can be
 added without touching the parser. Each also has an argument list in `SIGNATURES` (checked

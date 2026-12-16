@@ -149,6 +149,8 @@ pub const REF_FUNCTIONS: &[&str] = &["OFFSET", "INDIRECT", "CHOOSE"];
 
 /// Functions that give arrays (computed by `Ctx::call_array`).
 pub const ARRAY_FUNCTIONS: &[&str] = &[
+  "MODF",
+  "FREXP",
   "XLOOKUP",
   "TEXTSPLIT",
   "TEXTBEFORE",

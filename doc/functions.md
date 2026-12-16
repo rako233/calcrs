@@ -30,6 +30,63 @@ unknown name `#NAME?`.
 | `EXP(number)`, `LN(number)` | e to the power / natural logarithm |
 | `LOG(number, [base])`, `LOG10(number)` | logarithm (default base 10) |
 | `SUMSQ(number1, ...)` | sum of the squares |
+| `E()`, `TAU()` | e = 2.71828…, τ = 2π |
+| `CBRT(number)` | cube root (also of negative numbers) |
+| `EXP2(number)` | 2 to the power |
+| `EXPM1(number)`, `LOG1P(number)` | eˣ − 1 and ln(1 + x), exact also for tiny x |
+| `LOG2(number)` | logarithm to base 2 |
+| `SQRTPI(number)` | √(x · π) |
+| `ISQRT(number)` | integer square root, rounded down |
+| `HYPOT(number1, ...)` | length of a vector: √(x₁² + x₂² + …) |
+| `DIST(p, q)` | distance between two points given as ranges of coordinates |
+| `FSUM(number1, ...)` | exactly rounded sum (`FSUM(1E+16, 1, -1E+16)` is 1, `SUM` gives 0) |
+| `FMA(x, y, z)` | x · y + z rounded once |
+| `FACT(number)`, `FACTDOUBLE(number)` | n! and n!! = n (n−2) (n−4) … |
+| `COMBIN(n, k)`, `COMBINA(n, k)` | combinations without / with repetition |
+| `PERMUT(n, k)`, `PERMUTATIONA(n, k)` | permutations without / with repetition |
+| `GCD(number1, ...)`, `LCM(number1, ...)` | greatest common divisor / least common multiple |
+| `TRUNC(number, [digits])` | cut off towards zero |
+| `QUOTIENT(numerator, denominator)` | integer part of a division |
+| `MROUND(number, multiple)` | rounded to the nearest multiple |
+| `EVEN(number)`, `ODD(number)` | rounded away from zero to an even / odd integer |
+| `FMOD(x, y)` | remainder with the sign of x (`MOD` takes the divisor's sign) |
+| `REMAINDER(x, y)` | IEEE remainder: x minus the nearest multiple of y |
+| `COPYSIGN(x, y)` | x with the sign of y |
+| `LDEXP(x, i)` | x · 2ⁱ |
+| `FREXP(x)`, `MODF(x)` | mantissa and exponent / fractional and integer part, two cells side by side |
+| `NEXTAFTER(x, y, [steps])`, `ULP(x)` | the next floating point number towards y / the gap to the next one |
+| `ISCLOSE(a, b, [rel_tol], [abs_tol])` | equal within a tolerance (default 1e-9 relative) |
+| `ERF(lower, [upper])`, `ERFC(x)`, `ERF.PRECISE(x)`, `ERFC.PRECISE(x)` | error function, complementary error function |
+
+### Trigonometry
+
+Angles are in radians; `DEGREES` and `RADIANS` convert.
+
+| Function | Result |
+|---|---|
+| `SIN(x)`, `COS(x)`, `TAN(x)` | sine, cosine, tangent |
+| `ASIN(x)`, `ACOS(x)`, `ATAN(x)` | arc sine, arc cosine, arc tangent (`#NUM!` outside −1…1 for `ASIN`/`ACOS`) |
+| `ATAN2(x, y)` | the angle of the point (x, y), −π…π — **x first** (Python's `atan2` takes y first) |
+| `SEC(x)`, `CSC(x)`, `COT(x)`, `ACOT(x)` | secant, cosecant, cotangent, arc cotangent |
+| `SINH(x)`, `COSH(x)`, `TANH(x)`, `ASINH(x)`, `ACOSH(x)`, `ATANH(x)` | hyperbolic functions and their inverses |
+| `SECH(x)`, `CSCH(x)`, `COTH(x)`, `ACOTH(x)` | hyperbolic secant, cosecant, cotangent, inverse cotangent |
+| `DEGREES(angle)`, `RADIANS(angle)` | radians to degrees and back |
+
+### Python's `math` module
+
+Every function of Python's `math` module is there, mostly under the same name in capitals.
+Some have a common spreadsheet name; the Python name works too where noted:
+
+| Python | calcrs |
+|---|---|
+| `fabs`, `pow`, `ceil`, `prod`, `sumprod`, `lgamma`, `comb`, `perm`, `factorial` | the same names (`FABS`, `POW`, …) as aliases of `ABS`, `POWER`, `CEILING`, `PRODUCT`, `SUMPRODUCT`, `GAMMALN`, `COMBIN`, `PERMUT`, `FACT` |
+| `log(x)` | `LN(x)` (`LOG(x)` is base 10 here, `LOG(x, base)` any base) |
+| `atan2(y, x)` | `ATAN2(x, y)` — the arguments are swapped |
+| `floor`, `trunc`, `sqrt`, `exp`, `log2`, `log10`, `gamma`, `erf`, ... | `FLOOR`, `TRUNC`, `SQRT`, `EXP`, `LOG2`, `LOG10`, `GAMMA`, `ERF`, ... |
+| `pi`, `e`, `tau` | `PI()`, `E()`, `TAU()` |
+| `inf`, `nan`, `isinf`, `isnan`, `isfinite` | not needed: a cell never holds infinity or NaN — an overflow or an undefined result is the error `#NUM!` |
+
+Functions of one number work element by element on arrays: `=SIN(A1:A10)` spills ten sines.
 
 ## Statistics
 

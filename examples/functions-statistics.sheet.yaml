@@ -81,7 +81,7 @@ sheets:
       A35: { value: 'GAMMA' }
       B35: { value: '''GAMMA: The gamma function: GAMMA(n) = (n - 1)!' }
       A36: { value: 'GAMMALN' }
-      B36: { value: '''GAMMALN / GAMMALN.PRECISE: The natural logarithm of the gamma function.' }
+      B36: { value: '''GAMMALN / GAMMALN.PRECISE / LGAMMA: The natural logarithm of the gamma function (LGAMMA: Python''s name).' }
   - name: 'MEDIAN'
     column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
     cells:
@@ -1039,9 +1039,9 @@ sheets:
   - name: 'GAMMALN'
     column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
     cells:
-      A1: { value: '''GAMMALN / GAMMALN.PRECISE', style: title }
+      A1: { value: '''GAMMALN / GAMMALN.PRECISE / LGAMMA', style: title }
       A2: { value: '''GAMMALN(x)', style: code }
-      A3: { value: '''The natural logarithm of the gamma function.' }
+      A3: { value: '''The natural logarithm of the gamma function (LGAMMA: Python''s name).' }
       A5: { value: 'Formula', style: header }
       B5: { value: 'What it does', style: header }
       C5: { value: 'Result', style: header }
@@ -1051,3 +1051,6 @@ sheets:
       A7: { value: '''=GAMMALN.PRECISE(10)' }
       B7: { value: '''the same', style: note }
       C7: { value: '=GAMMALN.PRECISE(10)' }
+      A8: { value: '''=LGAMMA(10)' }
+      B8: { value: '''the same, Python''s name', style: note }
+      C8: { value: '=LGAMMA(10)' }

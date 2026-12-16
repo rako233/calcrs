@@ -123,6 +123,7 @@ mod tests {
           "SUBSTITUTE",
           "SUMIF",
           "SUMIFS",
+          "SUMPROD",
           "SUMSQ",
           "SUBTOTAL"
         ]
@@ -137,7 +138,7 @@ mod tests {
     );
     assert_eq!(
       comp("=SUM"),
-      Some((1, vec!["SUM", "SUMPRODUCT", "SUMIF", "SUMIFS", "SUMSQ"]))
+      Some((1, vec!["SUM", "SUMPRODUCT", "SUMIF", "SUMIFS", "SUMPROD", "SUMSQ"]))
     );
     assert_eq!(comp("=sumifs"), Some((1, vec!["SUMIFS"])));
     assert_eq!(comp("su"), None, "not a formula");
