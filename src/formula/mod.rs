@@ -3,11 +3,13 @@
 
 mod arrays;
 mod eval;
+mod finance;
 mod functions;
 pub mod help;
 mod lexer;
 mod parser;
 mod refs;
+mod stats;
 
 pub use eval::{Ctx, Grid, Lookup};
 pub use functions::{VOLATILE, criterion_matches};

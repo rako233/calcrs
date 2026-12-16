@@ -2326,6 +2326,151 @@ mod tests {
   }
 
   #[test]
+  fn statistics_and_finance_functions() {
+    let mut wb = Workbook::new();
+    // A: 3 4 5 2 3 4 5 6 4 7 (SKEW/KURT); B: 13 12 11 8 4 3 2 1 1 1 (PERCENTRANK);
+    // C: 1 2 3 6 6 6 7 8 9 (EXC); D/E: paired T.TEST data; F/G: XIRR.
+    let cols: [(&str, &[&str]); 7] = [
+      ("A", &["3", "4", "5", "2", "3", "4", "5", "6", "4", "7"]),
+      ("B", &["13", "12", "11", "8", "4", "3", "2", "1", "1", "1"]),
+      ("C", &["1", "2", "3", "6", "6", "6", "7", "8", "9"]),
+      ("D", &["3", "4", "5", "8", "9", "1", "2", "4", "5"]),
+      ("E", &["6", "19", "3", "2", "14", "4", "5", "17", "1"]),
+      ("F", &["-10000", "2750", "4250", "3250", "2750"]),
+      (
+        "G",
+        &[
+          "2008-01-01",
+          "2008-03-01",
+          "2008-10-30",
+          "2009-02-15",
+          "2009-04-01",
+        ],
+      ),
+    ];
+    for (col, vals) in cols {
+      for (i, v) in vals.iter().enumerate() {
+        let a = CellAddr::parse(&format!("{col}{}", i + 1)).unwrap();
+        wb.set_cell(0, a, v);
+      }
+    }
+    let at = CellAddr::new(9, 0);
+    let mut check = |f: &str, want: &str| {
+      wb.set_cell(0, at, f);
+      let got = wb.value(0, at).clone();
+      match (got.as_number(), want.parse::<f64>()) {
+        (Ok(g), Ok(w)) if !matches!(got, Value::Error(_)) => {
+          let rel = (g - w).abs() / w.abs().max(1e-300);
+          assert!(rel < 5e-6 || (g - w).abs() < 1e-12, "{f} = {g}, want {w}");
+        }
+        _ => assert_eq!(got.display(), want, "{f}"),
+      }
+    };
+    // Percentiles, ranks, mode.
+    check("=PERCENTILE.INC({1,2,3,4},0.3)", "1.9");
+    check("=PERCENTILE.EXC(C1:C9,0.25)", "2.5");
+    check("=PERCENTILE.EXC(C1:C9,0)", "#NUM!");
+    check("=PERCENTILE.EXC(C1:C9,0.01)", "#NUM!");
+    check("=QUARTILE.INC({1,2,4,7,8,9,10,12},1)", "3.5");
+    check("=QUARTILE.EXC({6,7,15,36,39,40,41,42,43,47,49},1)", "15");
+    check("=QUARTILE.EXC({6,7,15,36,39,40,41,42,43,47,49},3)", "43");
+    check("=QUARTILE(A1:A10,5)", "#NUM!");
+    check("=PERCENTRANK.INC(B1:B10,2)", "0.333");
+    check("=PERCENTRANK.INC(B1:B10,4)", "0.555");
+    check("=PERCENTRANK.INC(B1:B10,8)", "0.666");
+    check("=PERCENTRANK.INC(B1:B10,5)", "0.583");
+    check("=PERCENTRANK(B1:B10,14)", "#N/A");
+    check("=PERCENTRANK.EXC(C1:C9,7)", "0.7");
+    check("=PERCENTRANK.EXC(C1:C9,5.43)", "0.381");
+    check("=PERCENTRANK.EXC(C1:C9,5.43,1)", "0.3");
+    check("=MODE.SNGL(5.6,4,4,3,2,4)", "4");
+    check("=MODE(1,2,3)", "#N/A");
+    // Means and moments.
+    check("=GEOMEAN(4,5,8,7,11,4,3)", "5.476986969");
+    check("=HARMEAN(4,5,8,7,11,4,3)", "5.028375962");
+    check("=GEOMEAN(1,-1)", "#NUM!");
+    check("=AVEDEV(4,5,6,7,5,4,3)", "1.020408163");
+    check("=DEVSQ(4,5,8,7,11,4,3)", "48");
+    check("=SKEW(A1:A10)", "0.359543071");
+    check("=SKEW.P(A1:A10)", "0.303193339");
+    check("=KURT(A1:A10)", "-0.151799637");
+    check("=COVARIANCE.P({3,2,4,5,6},{9,7,12,15,17})", "5.2");
+    check("=COVARIANCE.S({2,4,8},{5,11,12})", "9.666666667");
+    check("=STANDARDIZE(42,40,1.5)", "1.333333333");
+    check("=GAMMALN(4)", "1.791759469");
+    check("=GAMMA(2.5)", "1.329340388");
+    check("=GAMMA(-0.75)", "-4.834146544");
+    check("=GAMMA(0)", "#NUM!");
+    // Distributions.
+    check("=NORM.DIST(42,40,1.5,TRUE)", "0.908788780");
+    check("=NORM.DIST(42,40,1.5,FALSE)", "0.109340050");
+    check("=NORM.S.DIST(1.333333,TRUE)", "0.908788726");
+    check("=NORMSDIST(1.333333)", "0.908788726");
+    check("=NORM.INV(0.908789,40,1.5)", "42.00000201");
+    check("=NORM.S.INV(0.908789)", "1.333334673");
+    check("=NORM.INV(1,0,1)", "#NUM!");
+    check("=CONFIDENCE.NORM(0.05,2.5,50)", "0.692951912");
+    check("=CONFIDENCE.T(0.05,1,50)", "0.284196855");
+    check("=T.DIST(60,1,TRUE)", "0.99469533");
+    check("=T.DIST(8,3,FALSE)", "0.00073691");
+    check("=T.DIST.2T(1.959999998,60)", "0.054644930");
+    check("=T.DIST.RT(1.959999998,60)", "0.027322465");
+    check("=TDIST(1.959999998,60,2)", "0.054644930");
+    check("=T.INV(0.75,2)", "0.816496581");
+    check("=T.INV.2T(0.546449,60)", "0.606533076");
+    check("=T.TEST(D1:D9,E1:E9,2,1)", "0.196015785");
+    check("=CHISQ.DIST(0.5,1,TRUE)", "0.520499878");
+    check("=CHISQ.DIST(2,3,FALSE)", "0.207553749");
+    check("=CHISQ.DIST.RT(18.307,10)", "0.050000589");
+    check("=CHISQ.INV(0.93,1)", "3.283020287");
+    check("=CHISQ.INV(0.6,2)", "1.832581464");
+    check("=CHISQ.INV.RT(0.050001,10)", "18.30697346");
+    check("=BINOM.DIST(6,10,0.5,FALSE)", "0.205078125");
+    check("=BINOM.DIST(6,10,0.5,TRUE)", "0.828125");
+    check("=BINOM.INV(6,0.5,0.75)", "4");
+    check("=BINOM.DIST(11,10,0.5,FALSE)", "#NUM!");
+    check("=POISSON.DIST(2,5,TRUE)", "0.124652019");
+    check("=POISSON.DIST(2,5,FALSE)", "0.084224337");
+    check("=EXPON.DIST(0.2,10,TRUE)", "0.864664717");
+    check("=EXPON.DIST(0.2,10,FALSE)", "1.353352832");
+    // Finance.
+    check("=IPMT(0.1/12,1,3*12,8000)", "-66.66666667");
+    check("=IPMT(0.1,3,3,8000)", "-292.4471299");
+    check("=PPMT(0.1/12,1,24,2000)", "-75.62318601");
+    check("=PPMT(0.08,10,10,200000)", "-27598.05346");
+    check("=IPMT(0.1,4,3,8000)", "#NUM!");
+    check("=CUMIPMT(0.09/12,360,125000,13,24,0)", "-11135.23213");
+    check("=CUMIPMT(0.09/12,360,125000,1,1,0)", "-937.5");
+    check("=CUMPRINC(0.09/12,360,125000,13,24,0)", "-934.1071234");
+    check("=CUMPRINC(0.09/12,360,125000,1,1,0)", "-68.27827118");
+    check("=SLN(30000,7500,10)", "2250");
+    check("=SYD(30000,7500,10,1)", "4090.909091");
+    check("=SYD(30000,7500,10,10)", "409.0909091");
+    check("=DB(1000000,100000,6,1,7)", "186083.3333");
+    check("=DB(1000000,100000,6,2,7)", "259639.4167");
+    check("=DB(1000000,100000,6,7,7)", "15845.0984");
+    check("=DDB(2400,300,10*365,1)", "1.315068493");
+    check("=DDB(2400,300,10*12,1,2)", "40");
+    check("=DDB(2400,300,10,1,2)", "480");
+    check("=DDB(2400,300,10,2,1.5)", "306");
+    check("=DDB(2400,300,10,10)", "22.1225472");
+    check("=XIRR(F1:F5,G1:G5)", "0.373362535");
+    check(
+      "=MIRR({-120000,39000,30000,21000,37000,46000},0.1,0.12)",
+      "0.126094",
+    );
+    check(
+      "=MIRR({-120000,39000,30000,21000},0.1,0.12)",
+      "-0.048044655",
+    );
+    check("=EFFECT(0.0525,4)", "0.053542667");
+    check("=NOMINAL(0.053543,4)", "0.052500319");
+    check("=RRI(96,10000,11000)", "0.000993307");
+    check("=PDURATION(0.025,2000,2200)", "3.859866163");
+    check("=FVSCHEDULE(1,{0.09,0.11,0.1})", "1.33089");
+  }
+
+  #[test]
   fn subtotal_skips_hidden_rows_and_subtotals() {
     let mut wb = Workbook::new();
     for (i, v) in ["1", "2", "4", "8"].iter().enumerate() {

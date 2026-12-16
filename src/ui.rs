@@ -27,7 +27,7 @@ use crate::{
   value::Value,
 };
 
-const ROW_HDR_WIDTH: u16 = 5;
+pub const ROW_HDR_WIDTH: u16 = 5;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
   app.refresh_heights();
@@ -45,7 +45,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
   draw_menu(f, app, menu);
   draw_edit_line(f, app, edit);
-  let layout = draw_table(f, app, table);
+  let layout = draw_panes(f, app, table);
   draw_borders(f, app, &layout);
   draw_filter_marks(f, app, &layout);
   draw_note_marks(f, app, &layout);
@@ -2565,7 +2565,92 @@ fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
   }
 }
 
-fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
+/// The table, or its split panes: each pane is a table of its own (column header and row
+/// numbers); the active one follows the cursor and is drawn first, so panes sharing its
+/// rows or columns follow it. The layouts are joined: panes side by side show the same
+/// rows and panes above each other the same columns, so every (column, row) pair of the
+/// joined layout is a cell on screen (mouse, borders and charts work unchanged).
+fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
+  app.table_area = area;
+  let Some(mut s) = app.split else {
+    app.pane_rects.clear();
+    return draw_table(f, app, area, true);
+  };
+  let top = s
+    .top
+    .map(|t| t.clamp(2, area.height.saturating_sub(2).max(2)));
+  let left = s.left.map(|w| {
+    w.clamp(
+      ROW_HDR_WIDTH + 1,
+      area
+        .width
+        .saturating_sub(ROW_HDR_WIDTH + 1)
+        .max(ROW_HDR_WIDTH + 1),
+    )
+  });
+  let rect = |(r, c): (usize, usize)| {
+    let (y, h) = match (top, r) {
+      (None, _) => (area.y, area.height),
+      (Some(t), 0) => (area.y, t),
+      (Some(t), _) => (area.y + t, area.height - t),
+    };
+    let (x, w) = match (left, c) {
+      (None, _) => (area.x, area.width),
+      (Some(l), 0) => (area.x, l),
+      (Some(l), _) => (area.x + l, area.width - l),
+    };
+    Rect::new(x, y, w, h)
+  };
+  let (ar, ac) = s.active;
+  s.rows[ar] = app.scroll.row;
+  s.cols[ac] = app.scroll.col;
+  let mut order = s.panes();
+  order.sort_by_key(|p| *p != s.active);
+  let mut joined = TableLayout {
+    cols: Vec::new(),
+    rows: Vec::new(),
+  };
+  let page = app.page_rows;
+  let mut active_page = page;
+  app.pane_rects.clear();
+  for pane in order {
+    let r = rect(pane);
+    let follow = pane == s.active;
+    app.scroll = CellAddr::new(s.cols[pane.1], s.rows[pane.0]);
+    let layout = draw_table(f, app, r, follow);
+    if follow {
+      s.rows[pane.0] = app.scroll.row;
+      s.cols[pane.1] = app.scroll.col;
+      active_page = app.page_rows;
+    }
+    app.pane_rects.push((pane, r));
+    for c in layout.cols {
+      if !joined.cols.iter().any(|(_, x, _)| *x == c.1) {
+        joined.cols.push(c);
+      }
+    }
+    for row in layout.rows {
+      if !joined.rows.iter().any(|(_, y)| *y == row.1) {
+        joined.rows.push(row);
+      }
+    }
+  }
+  joined.cols.sort_by_key(|c| c.1);
+  joined.rows.sort_by_key(|r| r.1);
+  app.page_rows = active_page;
+  app.scroll = CellAddr::new(s.cols[ac], s.rows[ar]);
+  app.split = Some(s);
+  // The active pane's corner is marked in the header style.
+  if s.panes().len() > 1 {
+    let r = rect(s.active);
+    if let Some(cell) = f.buffer_mut().cell_mut((r.x, r.y)) {
+      cell.set_symbol("▪").set_style(app.styles.header_active);
+    }
+  }
+  joined
+}
+
+fn draw_table(f: &mut Frame, app: &mut App, area: Rect, follow: bool) -> TableLayout {
   let avail = area.width.saturating_sub(ROW_HDR_WIDTH);
   let visible_rows = area.height.saturating_sub(1).max(1) as u32;
   let sheet = app.active_sheet;
@@ -2608,11 +2693,12 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
   let scroll_rows = visible_rows - frozen_lines;
 
   // Keep the cursor visible in the scrolling part: scroll to it, or right until it fits.
+  // (Not in split panes other than the active one.)
   let c = app.cursor;
   let s = &mut app.scroll;
   s.col = s.col.max(freeze.col);
   s.row = s.row.max(freeze.row);
-  if c.col >= freeze.col {
+  if follow && c.col >= freeze.col {
     if c.col < app.scroll.col {
       app.scroll.col = c.col;
     }
@@ -2625,7 +2711,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
       app.scroll.col += 1;
     }
   }
-  if c.row >= freeze.row {
+  if follow && c.row >= freeze.row {
     if c.row < app.scroll.row {
       app.scroll.row = c.row;
     } else if scroll_rows > 0 {
@@ -2860,7 +2946,7 @@ fn draw_charts(f: &mut Frame, app: &mut App, layout: &TableLayout) {
     let ring = i64::from(is_selected);
     let mut line_in_row = 0;
     for (li, &(row, y)) in layout.rows.iter().enumerate() {
-      line_in_row = if li > 0 && layout.rows[li - 1].0 == row {
+      line_in_row = if li > 0 && layout.rows[li - 1].0 == row && layout.rows[li - 1].1 + 1 == y {
         line_in_row + 1
       } else {
         0
@@ -3283,9 +3369,22 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
   let tail = match (app.pending_help(), &app.message) {
     (Some(help), _) => help,
     (None, Some(msg)) => msg.clone(),
+    (None, None) if app.painting() => {
+      let key = |a| app.keymap.key_for(KeyMode::Navigate, a).unwrap_or_default();
+      format!(
+        "select the target: {} paints, {} cancels",
+        key(Action::EditCell),
+        key(Action::ClearSelection)
+      )
+    }
     (None, None) => key_hints(app),
   };
-  let text = format!(" {} │ {file}{modified} │ {tail}", app.mode.label());
+  let label = if app.painting() {
+    "PAINTER"
+  } else {
+    app.mode.label()
+  };
+  let text = format!(" {label} │ {file}{modified} │ {tail}");
   f.render_widget(Paragraph::new(text).style(style), area);
 }
 

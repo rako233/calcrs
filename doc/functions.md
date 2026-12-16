@@ -42,8 +42,49 @@ unknown name `#NAME?`.
 | `SLOPE(known_ys, known_xs)`, `INTERCEPT(...)`, `RSQ(...)` | slope, intercept and R² of the least squares line |
 | `FORECAST(x, known_ys, known_xs)`, `FORECAST.LINEAR(...)` | the line's value at `x` |
 | `COUNTBLANK(range)` | empty cells (and empty texts `""`) |
+| `PERCENTILE(array, k)`, `PERCENTILE.INC(...)` | the k-th percentile (0 ≤ k ≤ 1), interpolated |
+| `PERCENTILE.EXC(array, k)` | the same without the ends (`#NUM!` when k is too close to 0 or 1 for the data) |
+| `QUARTILE(array, quart)`, `QUARTILE.INC(...)` | quartile 0 (minimum) … 4 (maximum) |
+| `QUARTILE.EXC(array, quart)` | quartile 1 … 3 like `PERCENTILE.EXC` |
+| `PERCENTRANK(array, x, [significance])`, `PERCENTRANK.INC(...)`, `PERCENTRANK.EXC(...)` | the rank of `x` as a fraction (interpolated between data values), cut to `significance` digits (default 3); `#N/A` outside the data |
+| `MODE(number1, ...)`, `MODE.SNGL(...)` | the most frequent number (the first one on ties); `#N/A` when none repeats |
+| `GEOMEAN(number1, ...)`, `HARMEAN(...)` | geometric / harmonic mean (all numbers > 0) |
+| `AVEDEV(number1, ...)` | mean absolute deviation from the mean |
+| `DEVSQ(number1, ...)` | sum of squared deviations from the mean |
+| `SKEW(number1, ...)`, `SKEW.P(...)` | skewness of a sample / population |
+| `KURT(number1, ...)` | kurtosis (excess) of a sample |
+| `COVARIANCE.P(array1, array2)`, `COVAR(...)`, `COVARIANCE.S(...)` | covariance of a population / sample |
+| `STANDARDIZE(x, mean, standard_dev)` | `(x - mean) / standard_dev` |
+| `GAMMA(x)`, `GAMMALN(x)`, `GAMMALN.PRECISE(x)` | the gamma function / its logarithm |
 
 The paired functions need ranges of the same size (`#N/A` otherwise).
+
+### Distributions
+
+`cumulative` TRUE gives the distribution function (probability up to x), FALSE the density
+(or the probability of exactly x for the discrete ones). The old names without dots
+(`NORMDIST`, `NORMSINV`, `TDIST`, `TINV`, `CHIDIST`, `CHIINV`, `BINOMDIST`, `CRITBINOM`,
+`POISSON`, `EXPONDIST`, `CONFIDENCE`, `TTEST`) work too.
+
+| Function | Result |
+|---|---|
+| `NORM.DIST(x, mean, standard_dev, cumulative)` | normal distribution |
+| `NORM.S.DIST(z, cumulative)` | standard normal distribution (`NORMSDIST(z)` cumulative) |
+| `NORM.INV(probability, mean, standard_dev)`, `NORM.S.INV(probability)` | the x of a cumulative probability |
+| `T.DIST(x, deg_freedom, cumulative)` | Student's t distribution (left tail) |
+| `T.DIST.2T(x, deg_freedom)`, `T.DIST.RT(x, deg_freedom)` | two-tailed / right-tailed probability |
+| `T.INV(probability, deg_freedom)`, `T.INV.2T(probability, deg_freedom)` | the t of a left-tailed / two-tailed probability |
+| `T.TEST(array1, array2, tails, type)` | probability of Student's t-test; type 1 paired, 2 equal variances, 3 unequal variances; tails 1 or 2 |
+| `CHISQ.DIST(x, deg_freedom, cumulative)`, `CHISQ.DIST.RT(x, deg_freedom)` | chi-squared distribution / right tail |
+| `CHISQ.INV(probability, deg_freedom)`, `CHISQ.INV.RT(probability, deg_freedom)` | the x of a left / right tail probability |
+| `BINOM.DIST(successes, trials, probability, cumulative)` | binomial distribution |
+| `BINOM.INV(trials, probability, alpha)` | the smallest number of successes whose cumulative probability is at least alpha |
+| `POISSON.DIST(x, mean, cumulative)` | Poisson distribution |
+| `EXPON.DIST(x, lambda, cumulative)` | exponential distribution |
+| `CONFIDENCE.NORM(alpha, standard_dev, size)`, `CONFIDENCE.T(...)` | half width of a confidence interval for the mean (normal / t distribution) |
+
+Degrees of freedom and counts are cut to whole numbers. Invalid parameters (a standard
+deviation ≤ 0, a probability outside 0…1, ...) give `#NUM!`.
 
 ## Logic
 
@@ -213,6 +254,19 @@ These functions give arrays, which spill into the cells below and right of the f
 | `NPER(rate, payment, present_value, [future_value], [type])` | number of periods |
 | `IRR(values, [guess])` | internal rate of return of payments in equal periods (the first at time 0) |
 | `XNPV(rate, values, dates)` | net present value of payments on given dates |
+| `XIRR(values, dates, [guess])` | internal rate of return of payments on given dates (days / 365) |
+| `MIRR(values, finance_rate, reinvest_rate)` | modified internal rate of return: payments financed at one rate, returns reinvested at the other |
+| `IPMT(rate, period, periods, present_value, [future_value], [type])` | the interest part of the payment in `period` |
+| `PPMT(rate, period, periods, present_value, [future_value], [type])` | the principal part of that payment (`IPMT + PPMT = PMT`) |
+| `CUMIPMT(rate, periods, present_value, start, end, type)`, `CUMPRINC(...)` | interest / principal paid from period `start` to `end` |
+| `SLN(cost, salvage, life)` | straight-line depreciation per period |
+| `SYD(cost, salvage, life, period)` | sum-of-years' digits depreciation |
+| `DB(cost, salvage, life, period, [months])` | fixed-declining balance depreciation (the first year has `months` months, default 12) |
+| `DDB(cost, salvage, life, period, [factor])` | double-declining balance depreciation (or another `factor`), never below the salvage value |
+| `EFFECT(nominal_rate, periods_per_year)`, `NOMINAL(effective_rate, periods_per_year)` | effective ↔ nominal annual interest rate |
+| `RRI(periods, present_value, future_value)` | the interest rate for growth from one value to another |
+| `PDURATION(rate, present_value, future_value)` | the periods needed for that growth |
+| `FVSCHEDULE(principal, rates)` | the principal grown by a series of rates |
 
 Like Excel, money paid out is negative: `=PMT(5%/12, 360, 200000)` is −1073.64. `type` 1
 means payments at the start of each period.
