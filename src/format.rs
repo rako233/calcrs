@@ -610,6 +610,67 @@ impl NumberSettings {
 /// with decimals and grouping, scientific, date in the configured style, time) or with
 /// decimals, grouping and the configured separators; everything else as is. A date out of
 /// range shows `#####`.
+/// A number shown in General format (also a percentage without set decimals) that does not
+/// fit, like Excel: fewer decimals (rounded, trailing zeros dropped) until it fits, then
+/// scientific notation; `None` when nothing fits (the caller shows `#`s) or when the
+/// format fixes the decimals (`decimals`, a code, currency, dates). `fits` measures.
+pub fn fit_number(
+  v: &Value,
+  f: &Format,
+  numbers: &NumberSettings,
+  fits: impl Fn(&str) -> bool,
+) -> Option<String> {
+  let Value::Number(n) = v else { return None };
+  let kind = f.number.unwrap_or(NumberKind::General);
+  if f.code.is_some()
+    || f.decimals.is_some()
+    || !matches!(kind, NumberKind::General | NumberKind::Percent)
+  {
+    return None;
+  }
+  // Trailing zeros of the decimals go, like the General display.
+  let trim = |s: String| -> String {
+    let (body, suffix) = match s.strip_suffix('%') {
+      Some(b) => (b.to_string(), "%"),
+      None => (s.clone(), ""),
+    };
+    if !body.contains(numbers.decimal) || body.contains(['E', 'e']) {
+      return s;
+    }
+    let body = body.trim_end_matches('0').trim_end_matches(numbers.decimal);
+    format!("{body}{suffix}")
+  };
+  for d in (0..=9u8).rev() {
+    let s = trim(display_value(
+      v,
+      &Format {
+        decimals: Some(d),
+        ..*f
+      },
+      numbers,
+    ));
+    // A number that is not zero is never shown as 0.
+    let all_zero = !s.chars().any(|c| c.is_ascii_digit() && c != '0');
+    if fits(&s) && !(all_zero && *n != 0.0) {
+      return Some(s);
+    }
+  }
+  if n.abs() >= 1.0 || kind == NumberKind::General {
+    for d in (0..=5u8).rev() {
+      let sci = Format {
+        number: Some(NumberKind::Scientific),
+        decimals: Some(d),
+        ..*f
+      };
+      let s = display_value(v, &sci, numbers);
+      if fits(&s) {
+        return Some(s);
+      }
+    }
+  }
+  None
+}
+
 pub fn display_value(v: &Value, f: &Format, numbers: &NumberSettings) -> String {
   if let Some(code) = f.code
     && let Some((s, _)) = crate::numfmt::render(&code.text(), v, numbers)
@@ -719,6 +780,55 @@ fn group(digits: &str, sep: char) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn general_numbers_fit_by_losing_decimals() {
+    let ns = NumberSettings::default();
+    let fit = |n: f64, f: &Format, w: usize| {
+      fit_number(&Value::Number(n), f, &ns, |t| t.chars().count() <= w)
+    };
+    let general = Format::default();
+    assert_eq!(
+      fit(32775.8693612916, &general, 10).as_deref(),
+      Some("32775.8694")
+    );
+    assert_eq!(fit(32775.8693612916, &general, 5).as_deref(), Some("32776"));
+    assert_eq!(fit(32775.8693612916, &general, 4), None, "nothing fits: #s");
+    assert_eq!(
+      fit(-1073.6432460243, &general, 8).as_deref(),
+      Some("-1073.64")
+    );
+    assert_eq!(
+      fit(0.30000000004, &general, 6).as_deref(),
+      Some("0.3"),
+      "trailing zeros go"
+    );
+    assert_eq!(
+      fit(1234567890123.0, &general, 9).as_deref(),
+      Some("1.235E+12")
+    );
+    assert_eq!(
+      fit(-0.0001234, &general, 6).as_deref(),
+      Some("-1E-04"),
+      "never -0"
+    );
+    let percent = Format {
+      number: Some(NumberKind::Percent),
+      ..Default::default()
+    };
+    assert_eq!(fit(0.0077014725, &percent, 6).as_deref(), Some("0.77%"));
+    // Formats with fixed decimals are not changed.
+    let two = Format {
+      decimals: Some(2),
+      ..Default::default()
+    };
+    assert_eq!(fit(32775.87, &two, 4), None);
+    let money = Format {
+      number: Some(NumberKind::Currency),
+      ..Default::default()
+    };
+    assert_eq!(fit(32775.87, &money, 4), None);
+  }
 
   fn eu() -> NumberSettings {
     NumberSettings::new(",", ".").unwrap()

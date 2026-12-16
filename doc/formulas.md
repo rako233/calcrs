@@ -226,6 +226,10 @@ A formula shows its result in a fitting number format unless the cell has its ow
 - `=B2` takes the format of B2 (date, percent, currency, ...)
 - date + number → date, date − date → number of days, date + time → date and time
 - `x%` → percent; `TODAY()`, `DATE(...)` → date; `NOW()` → date and time
+- amounts of money from finance functions (`PMT`, `IPMT`, `PPMT`, `PV`, `FV`, `NPV`,
+  `XNPV`, `CUMIPMT`, `CUMPRINC`, `SLN`, `SYD`, `DB`, `DDB`, `FVSCHEDULE`) → currency (2
+  decimals); interest rates (`RATE`, `IRR`, `XIRR`, `MIRR`, `EFFECT`, `NOMINAL`, `RRI`) →
+  percent with 2 decimals
 - `SUM`, `MIN`, `MAX`, `AVERAGE`, `ROUND` → the format of their first argument
 - `SORT`, `FILTER`, `UNIQUE`, `TAKE`, ... → the format of their first argument (all cells
   of the spilled result)

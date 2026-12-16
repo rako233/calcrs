@@ -12,7 +12,30 @@ mod refs;
 mod stats;
 
 pub use eval::{Ctx, Grid, Lookup};
+#[cfg(test)]
+pub use functions::names as function_names;
 pub use functions::{VOLATILE, criterion_matches};
+
+/// Finance functions whose result is an amount of money (shown as currency, like Excel).
+pub const MONEY_FUNCTIONS: &[&str] = &[
+  "PMT",
+  "IPMT",
+  "PPMT",
+  "PV",
+  "FV",
+  "NPV",
+  "XNPV",
+  "CUMIPMT",
+  "CUMPRINC",
+  "SLN",
+  "SYD",
+  "DB",
+  "DDB",
+  "FVSCHEDULE",
+];
+
+/// Finance functions whose result is an interest rate (shown as a percentage, 2 decimals).
+pub const RATE_FUNCTIONS: &[&str] = &["RATE", "IRR", "XIRR", "MIRR", "EFFECT", "NOMINAL", "RRI"];
 pub use parser::{BinOp, Expr, ParseError, parse};
 pub use refs::{
   Axis, BlockMove, Shift, adjust_references, move_references, quote_sheet_name,

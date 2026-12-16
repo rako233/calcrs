@@ -28,8 +28,9 @@ they are readable and work well with git, and sheets can be printed to PDF.
    bindings
 10. [Key reference](keys.md): all default keys, menus and the command line
 
-Example workbooks are in [`examples/`](../examples/README.md), e.g. every chart type in
-`examples/charts.sheet.yaml`.
+Example workbooks are in [`examples/`](../examples/README.md): every chart type in
+`examples/charts.sheet.yaml`, and every function with examples (one sheet per function,
+one file per theme) in `examples/functions-*.sheet.yaml`.
 
 ## Quick start
 
