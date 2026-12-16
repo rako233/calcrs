@@ -12,10 +12,11 @@ use crate::format::{
   Color, Format, NumberKind, NumberSettings, RangeFormat, display_value, wrap_lines,
 };
 use crate::formula::{
-  self, Axis, Ctx, Expr, Lookup, ParseError, Shift, VOLATILE, adjust_references,
+  self, Axis, Ctx, Expr, Grid, Lookup, ParseError, Shift, VOLATILE, adjust_references,
 };
 use crate::pdf::PrintSettings;
 use crate::pivot::Pivot;
+use crate::table::Table;
 use crate::validation::{Validation, ValidationKind};
 use crate::value::{self, ErrorKind, Value};
 
@@ -89,8 +90,18 @@ pub struct Sheet {
   pub pivots: Vec<Pivot>,
   /// Merged cell areas (top-left, bottom-right; at least two cells, not overlapping).
   pub merges: Vec<(CellAddr, CellAddr)>,
+  /// Tables (named, with header row; names unique in the workbook).
+  pub tables: Vec<Table>,
+  /// Outline groups of rows and of columns (nested or apart, never partly overlapping).
+  pub row_groups: Vec<Group>,
+  pub col_groups: Vec<Group>,
   /// Fitted heights of rows with wrapped text (derived, see `Workbook::refit`).
   pub auto_heights: BTreeMap<u32, u16>,
+  /// Values spilled by array formulas into other cells: cell -> (anchor, value). Derived
+  /// (recomputed), not saved.
+  pub spills: HashMap<CellAddr, (CellAddr, Value)>,
+  /// Array formulas by anchor: (rows, columns, blocked) of their result.
+  pub spill_areas: HashMap<CellAddr, (u32, u32, bool)>,
 }
 
 /// How deep number kinds are inferred through chains of formulas.
@@ -130,6 +141,11 @@ pub struct SheetData {
   pub pivots: Vec<Pivot>,
   /// Merged cell areas (top-left, bottom-right; at least two cells, not overlapping).
   pub merges: Vec<(CellAddr, CellAddr)>,
+  /// Tables (named, with header row; names unique in the workbook).
+  pub tables: Vec<Table>,
+  /// Outline groups of rows and of columns (nested or apart, never partly overlapping).
+  pub row_groups: Vec<Group>,
+  pub col_groups: Vec<Group>,
 }
 
 impl SheetData {
@@ -228,6 +244,29 @@ impl SheetData {
         };
         Some(AutoFilter { lo, hi, columns })
       }),
+      // Groups move with their rows/columns (gone when deleted completely).
+      row_groups: match shift.axis {
+        Axis::Row => shift_groups(&self.row_groups, shift),
+        Axis::Col => self.row_groups.clone(),
+      },
+      col_groups: match shift.axis {
+        Axis::Col => shift_groups(&self.col_groups, shift),
+        Axis::Row => self.col_groups.clone(),
+      },
+      // Tables move and grow/shrink like ranges (gone when deleted or only the header is
+      // left).
+      tables: self
+        .tables
+        .iter()
+        .filter_map(|t| {
+          let (lo, hi) = shift.rect(t.lo, t.hi)?;
+          (hi.row > lo.row).then(|| Table {
+            lo,
+            hi,
+            ..t.clone()
+          })
+        })
+        .collect(),
       // Merged areas move and grow/shrink like ranges; gone when deleted or one cell.
       merges: self
         .merges
@@ -358,11 +397,76 @@ pub struct Workbook {
   pub sheets: Vec<Sheet>,
   /// Named ranges, in definition order (names unique case-insensitively).
   pub names: Vec<NamedRange>,
+  /// Iterative calculation of circular references.
+  pub calc: CalcSettings,
+  /// Folder of the workbook file: linked workbooks (`[other.sheet.yaml]Sheet1!A1`) are
+  /// found relative to it.
+  pub base_dir: Option<std::path::PathBuf>,
+  /// Linked workbooks, loaded when first needed: (file as written, the workbook or `None`
+  /// when it cannot be loaded).
+  externals: RefCell<Vec<(String, Option<Rc<Workbook>>)>>,
   next_id: SheetId,
   deps: Deps,
   /// Statistics of rule ranges (top N, average, duplicates, scales), computed when first
   /// needed and dropped on every value change.
   stats: RefCell<HashMap<(SheetId, CellAddr, CellAddr), Rc<RangeStats>>>,
+}
+
+/// An outline group: rows (or columns) `lo..=hi`, collapsed = hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Group {
+  pub lo: u32,
+  pub hi: u32,
+  pub collapsed: bool,
+}
+
+impl Group {
+  pub fn contains(&self, i: u32) -> bool {
+    (self.lo..=self.hi).contains(&i)
+  }
+}
+
+/// Groups after inserting/deleting rows or columns along them.
+fn shift_groups(groups: &[Group], shift: Shift) -> Vec<Group> {
+  groups
+    .iter()
+    .filter_map(|g| {
+      let (lo, hi) = shift.rect(CellAddr::new(g.lo, g.lo), CellAddr::new(g.hi, g.hi))?;
+      Some(Group {
+        lo: if shift.axis == Axis::Row {
+          lo.row
+        } else {
+          lo.col
+        },
+        hi: if shift.axis == Axis::Row {
+          hi.row
+        } else {
+          hi.col
+        },
+        ..*g
+      })
+    })
+    .collect()
+}
+
+/// Iterative calculation (like Excel's option): circular references are calculated in
+/// turns until the values change less than `max_change` or `max_iterations` is reached;
+/// without it they are `#CIRC!`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CalcSettings {
+  pub iterative: bool,
+  pub max_iterations: u32,
+  pub max_change: f64,
+}
+
+impl Default for CalcSettings {
+  fn default() -> Self {
+    Self {
+      iterative: false,
+      max_iterations: 100,
+      max_change: 0.001,
+    }
+  }
 }
 
 /// Values of a conditional rule's range, for the rules that compare a cell with the others.
@@ -416,6 +520,9 @@ impl Workbook {
     let mut wb = Self {
       sheets: Vec::new(),
       names: Vec::new(),
+      calc: CalcSettings::default(),
+      base_dir: None,
+      externals: RefCell::new(Vec::new()),
       next_id: 0,
       deps: Deps::default(),
       stats: RefCell::default(),
@@ -429,6 +536,9 @@ impl Workbook {
     let mut wb = Self {
       sheets: Vec::new(),
       names: Vec::new(),
+      calc: CalcSettings::default(),
+      base_dir: None,
+      externals: RefCell::new(Vec::new()),
       next_id: 0,
       deps: Deps::default(),
       stats: RefCell::default(),
@@ -467,7 +577,12 @@ impl Workbook {
         row_heights: data.row_heights,
         pivots: data.pivots,
         merges: data.merges,
+        tables: data.tables,
+        row_groups: data.row_groups,
+        col_groups: data.col_groups,
         auto_heights: BTreeMap::new(),
+        spills: HashMap::new(),
+        spill_areas: HashMap::new(),
       });
     }
     wb.rebuild();
@@ -507,7 +622,12 @@ impl Workbook {
         row_heights: BTreeMap::new(),
         pivots: Vec::new(),
         merges: Vec::new(),
+        tables: Vec::new(),
+        row_groups: Vec::new(),
+        col_groups: Vec::new(),
         auto_heights: BTreeMap::new(),
+        spills: HashMap::new(),
+        spill_areas: HashMap::new(),
       },
     );
     // References to this name may have been dangling until now.
@@ -550,6 +670,9 @@ impl Workbook {
       row_heights: s.row_heights.clone(),
       pivots: s.pivots.clone(),
       merges: s.merges.clone(),
+      tables: s.tables.clone(),
+      row_groups: s.row_groups.clone(),
+      col_groups: s.col_groups.clone(),
     }
   }
 
@@ -584,7 +707,12 @@ impl Workbook {
         row_heights: data.row_heights.clone(),
         pivots: data.pivots.clone(),
         merges: data.merges.clone(),
+        tables: data.tables.clone(),
+        row_groups: data.row_groups.clone(),
+        col_groups: data.col_groups.clone(),
         auto_heights: BTreeMap::new(),
+        spills: HashMap::new(),
+        spill_areas: HashMap::new(),
       },
     );
     self.rebuild();
@@ -706,7 +834,17 @@ impl Workbook {
       .hidden_cols
       .range(..col)
       .map(|c| self.col_width(sheet, *c) as i64)
-      .sum();
+      .sum::<i64>()
+      + s
+        .col_groups
+        .iter()
+        .filter(|g| g.collapsed)
+        .flat_map(|g| g.lo..=g.hi.min(col.saturating_sub(1)))
+        .filter(|c| *c < col && !s.hidden_cols.contains(c))
+        .collect::<BTreeSet<u32>>()
+        .iter()
+        .map(|c| self.col_width(sheet, *c) as i64)
+        .sum::<i64>();
     (col as i64 * DEFAULT_COL_WIDTH as i64 + extra - hidden) as u64
   }
 
@@ -714,17 +852,78 @@ impl Workbook {
   pub fn row_hidden(&self, sheet: usize, row: u32) -> bool {
     let s = &self.sheets[sheet];
     s.hidden_rows.contains(&row)
+      || s.row_groups.iter().any(|g| g.collapsed && g.contains(row))
       || s
         .filter
         .as_ref()
         .is_some_and(|f| !self.row_passes(sheet, f, row))
   }
 
+  /// Replace a sheet's tables and recalculate (table references are resolved again).
+  pub fn set_tables(&mut self, sheet: usize, tables: Vec<Table>) -> Vec<Table> {
+    let old = std::mem::replace(&mut self.sheets[sheet].tables, tables);
+    self.rebuild();
+    old
+  }
+
+  /// The table a cell belongs to (index on its sheet).
+  pub fn table_at(&self, sheet: usize, a: CellAddr) -> Option<usize> {
+    self.sheets[sheet].tables.iter().position(|t| t.contains(a))
+  }
+
+  /// A table anywhere in the workbook by name: (sheet index, table).
+  pub fn table_named(&self, name: &str) -> Option<(usize, &Table)> {
+    self.sheets.iter().enumerate().find_map(|(i, s)| {
+      s.tables
+        .iter()
+        .find(|t| t.name.eq_ignore_ascii_case(name))
+        .map(|t| (i, t))
+    })
+  }
+
+  /// A table's column names (header texts).
+  pub fn table_headers(&self, sheet: usize, t: &Table) -> Vec<String> {
+    (t.lo.col..=t.hi.col)
+      .map(|c| self.value(sheet, CellAddr::new(c, t.lo.row)).display())
+      .collect()
+  }
+
+  /// The look a table gives a cell: header bold with a line below, totals bold with a line
+  /// above (below the cell's own formats).
+  fn table_format(&self, sheet: usize, a: CellAddr) -> Format {
+    let Some(i) = self.table_at(sheet, a) else {
+      return Format::default();
+    };
+    let t = &self.sheets[sheet].tables[i];
+    let edge = |b: u8| Format {
+      bold: Some(true),
+      border: Some(b),
+      ..Format::default()
+    };
+    if a.row == t.lo.row {
+      edge(crate::format::border::BOTTOM)
+    } else if t.totals && a.row == t.hi.row {
+      edge(crate::format::border::TOP)
+    } else {
+      Format::default()
+    }
+  }
+
+  /// Whether a cell is on a banded (every second) data row of a table.
+  pub fn table_band(&self, sheet: usize, a: CellAddr) -> bool {
+    self.table_at(sheet, a).is_some_and(|i| {
+      let t = &self.sheets[sheet].tables[i];
+      let (d0, d1) = t.data_rows();
+      t.banded && (d0..=d1).contains(&a.row) && (a.row - d0) % 2 == 1
+    })
+  }
+
   /// Whether any level of a sheet sets a border (the table skips the border pass if not).
   pub fn has_borders(&self, sheet: usize) -> bool {
     let s = &self.sheets[sheet];
     let on = |f: &Format| f.border.unwrap_or(0) != 0;
-    on(&s.format)
+    !s.tables.is_empty()
+      || on(&s.format)
       || s.ranges.iter().any(|r| on(&r.format))
       || s.formats.values().any(on)
       || s.conditional.iter().any(|c| on(&c.format))
@@ -756,6 +955,7 @@ impl Workbook {
           sheet: self.sheets[sheet].id,
           cell: a,
           offset: ((a.col - rule.lo.col) as i64, (a.row - rule.lo.row) as i64),
+          vars: None,
         }
         .eval(&e)
       }
@@ -783,6 +983,7 @@ impl Workbook {
       sheet: self.sheets[sheet].id,
       cell: rule.lo,
       offset: (0, 0),
+      vars: None,
     };
     match ctx.grid(&e) {
       Ok(g) => g
@@ -868,7 +1069,22 @@ impl Workbook {
   }
 
   pub fn col_hidden(&self, sheet: usize, col: u32) -> bool {
-    self.sheets[sheet].hidden_cols.contains(&col)
+    let s = &self.sheets[sheet];
+    s.hidden_cols.contains(&col) || s.col_groups.iter().any(|g| g.collapsed && g.contains(col))
+  }
+
+  /// How many groups contain a row / column (its outline level).
+  pub fn group_depth(&self, sheet: usize, i: u32, rows: bool) -> usize {
+    let s = &self.sheets[sheet];
+    let groups = if rows { &s.row_groups } else { &s.col_groups };
+    groups.iter().filter(|g| g.contains(i)).count()
+  }
+
+  /// Whether a collapsed group ends right before this row / column (its `+` marker).
+  pub fn after_collapsed(&self, sheet: usize, i: u32, rows: bool) -> bool {
+    let s = &self.sheets[sheet];
+    let groups = if rows { &s.row_groups } else { &s.col_groups };
+    groups.iter().any(|g| g.collapsed && g.hi + 1 == i)
   }
 
   /// The column whose span contains screen x `x` (counted from column A).
@@ -938,6 +1154,9 @@ impl Workbook {
     s.row_heights = data.row_heights.clone();
     s.pivots = data.pivots.clone();
     s.merges = data.merges.clone();
+    s.tables = data.tables.clone();
+    s.row_groups = data.row_groups.clone();
+    s.col_groups = data.col_groups.clone();
     self.rebuild();
   }
 
@@ -1010,7 +1229,9 @@ impl Workbook {
   /// Format a cell is shown with: the formats of the conditional rules that hold for it
   /// (first rule wins per attribute) over the effective format. Not used for copying.
   pub fn display_format(&self, sheet: usize, addr: CellAddr) -> Format {
-    let mut base = self.effective_format(sheet, addr);
+    let mut base = self
+      .effective_format(sheet, addr)
+      .or(&self.table_format(sheet, addr));
     // A format code's section color (`[Red]`) beats the cell's text color, like Excel;
     // conditional formats beat both.
     if let Some(code) = base.code
@@ -1145,6 +1366,7 @@ impl Workbook {
             sheet: self.sheets[sheet].id,
             cell: addr,
             offset: (dc as i64, dr as i64),
+            vars: None,
           };
           match ctx.eval(e) {
             Value::Error(_) => None,
@@ -1255,7 +1477,13 @@ impl Workbook {
   /// cell); `IF`/`IFERROR` that of their result branches; `x%` is a percentage. `General`
   /// is never inferred. Chains are followed `depth` levels deep (this also stops cycles).
   fn inferred_kind(&self, sheet: usize, addr: CellAddr, depth: u8) -> Option<NumberKind> {
-    let Some(Ok(e)) = &self.sheets[sheet].cells.get(&addr)?.formula else {
+    // A spilled cell is shown like its array formula's result.
+    let s = &self.sheets[sheet];
+    let at = match s.cells.get(&addr) {
+      Some(_) => addr,
+      None => s.spills.get(&addr)?.0,
+    };
+    let Some(Ok(e)) = &s.cells.get(&at)?.formula else {
       return None;
     };
     self.infer(sheet, e, depth)
@@ -1322,6 +1550,9 @@ impl Workbook {
         "MIN" | "MAX" | "SUM" | "AVERAGE" | "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "MEDIAN"
         | "LARGE" | "SMALL" | "CEILING" | "FLOOR" | "PRODUCT" => args.first().and_then(arg),
         "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => args.first().and_then(arg),
+        // Array functions that rearrange their input keep its kind.
+        "SORT" | "SORTBY" | "UNIQUE" | "FILTER" | "TRANSPOSE" | "TAKE" | "DROP" | "CHOOSEROWS"
+        | "CHOOSECOLS" | "VSTACK" | "HSTACK" | "TOCOL" | "TOROW" => args.first().and_then(arg),
         "IF" => args
           .get(1)
           .and_then(arg)
@@ -1355,10 +1586,35 @@ impl Workbook {
   }
 
   pub fn value(&self, sheet: usize, addr: CellAddr) -> &Value {
+    let s = &self.sheets[sheet];
+    match s.cells.get(&addr) {
+      Some(c) => &c.value,
+      None => s.spills.get(&addr).map_or(&EMPTY, |(_, v)| v),
+    }
+  }
+
+  /// Whether a cell shows a value spilled by an array formula in another cell.
+  pub fn is_spilled(&self, sheet: usize, addr: CellAddr) -> bool {
+    self.sheets[sheet].spills.contains_key(&addr)
+  }
+
+  /// The array formula cell a spilled cell's value comes from.
+  pub fn spill_anchor(&self, sheet: usize, addr: CellAddr) -> Option<CellAddr> {
+    self.sheets[sheet].spills.get(&addr).map(|(a, _)| *a)
+  }
+
+  /// The anchors whose result area (spilled or blocked) covers a cell other than itself.
+  fn spill_owners(&self, sheet: usize, addr: CellAddr) -> Vec<CellAddr> {
     self.sheets[sheet]
-      .cells
-      .get(&addr)
-      .map_or(&EMPTY, |c| &c.value)
+      .spill_areas
+      .iter()
+      .filter(|(a, (rows, cols, _))| {
+        **a != addr
+          && (a.col..a.col + cols).contains(&addr.col)
+          && (a.row..a.row + rows).contains(&addr.row)
+      })
+      .map(|(a, _)| *a)
+      .collect()
   }
 
   /// Sets the raw content of a cell (empty string clears it), recalculates dependents and
@@ -1367,30 +1623,51 @@ impl Workbook {
     self.stats.get_mut().clear();
     let id = self.sheets[sheet].id;
     let key = (id, addr);
+    // Array formulas whose area covers this cell are blocked or freed by it; an array
+    // formula replaced here gives its spilled cells back.
+    let anchors: Vec<Key> = self
+      .spill_owners(sheet, addr)
+      .into_iter()
+      .map(|a| (id, a))
+      .collect();
+    let cleared = self.clear_spill(key);
     let old = if raw.is_empty() {
       self.deps.set(key, Vec::new());
       self.sheets[sheet].cells.remove(&addr)
     } else {
       let cell = Cell::new(raw.to_string());
       let precs = match &cell.formula {
-        Some(Ok(e)) => self.precedents(id, e),
+        Some(Ok(e)) => self.precedents(id, addr.row, e),
         _ => Vec::new(),
       };
       self.deps.set(key, precs);
       self.sheets[sheet].cells.insert(addr, cell)
     };
-    self.recalc_from(key);
+    // A table header names a column: formulas may refer to it by name.
+    if self.sheets[sheet]
+      .tables
+      .iter()
+      .any(|t| t.lo.row == addr.row && t.contains(addr))
+    {
+      self.rebuild();
+    } else {
+      self.recalc_with(key, anchors, cleared);
+    }
     old.map(|c| c.raw).unwrap_or_default()
   }
 
   /// Rebuild the dependency graph and recalculate every formula (after load, sheet add/rename).
   pub fn rebuild(&mut self) {
+    for s in &mut self.sheets {
+      s.spills.clear();
+      s.spill_areas.clear();
+    }
     let mut deps = Deps::default();
     let mut all = HashSet::new();
     for s in &self.sheets {
       for (addr, cell) in &s.cells {
         if let Some(Ok(e)) = &cell.formula {
-          deps.set((s.id, *addr), self.precedents(s.id, e));
+          deps.set((s.id, *addr), self.precedents(s.id, addr.row, e));
         }
         if cell.formula.is_some() {
           all.insert((s.id, *addr));
@@ -1411,7 +1688,7 @@ impl Workbook {
 
   /// Cells and ranges an expression reads. References to unknown sheets are skipped
   /// (they evaluate to `#REF!`).
-  fn precedents(&self, own: SheetId, e: &Expr) -> Vec<Prec> {
+  fn precedents(&self, own: SheetId, row: u32, e: &Expr) -> Vec<Prec> {
     let mut out = Vec::new();
     let resolve = |s: &Option<String>| match s {
       None => Some(own),
@@ -1432,6 +1709,17 @@ impl Workbook {
         }
       }
       Expr::Call(name, _) if VOLATILE.contains(&name.as_str()) => out.push(Prec::Volatile),
+      Expr::Structured { table, spec } => {
+        if let Some(Some((id, lo, hi))) = self.table_ref(table, spec, row) {
+          out.push(Prec::Range(id, lo, hi));
+        }
+      }
+      // `A1#` depends on the array formula in A1 (its spill changes with it).
+      Expr::SpillRef { sheet, cell } => {
+        if let Some(id) = resolve(sheet) {
+          out.push(Prec::Cell((id, cell.addr)));
+        }
+      }
       Expr::Name(n) => {
         if let Some(Some((id, lo, hi))) = Lookup::name(self, n) {
           out.push(Prec::Range(id, lo, hi));
@@ -1449,14 +1737,21 @@ impl Workbook {
     old
   }
 
-  /// Recalculate `changed` (if it is a formula) and everything that depends on it.
-  fn recalc_from(&mut self, changed: Key) {
+  /// Recalculate `changed` (if it is a formula) and everything that depends on it, plus the
+  /// array formulas `anchors` and what depends on the cells in `freed`.
+  fn recalc_with(&mut self, changed: Key, anchors: Vec<Key>, freed: Vec<Key>) {
     let mut dirty = HashSet::new();
     if self.cell(changed).is_some_and(|c| c.formula.is_some()) {
       dirty.insert(changed);
     }
     // Volatile cells (TODAY, NOW) and their dependents are recalculated on every change.
     let mut stack = vec![changed];
+    stack.extend(&freed);
+    for a in anchors {
+      if dirty.insert(a) {
+        stack.push(a);
+      }
+    }
     for &v in &self.deps.volatile {
       dirty.insert(v);
       stack.push(v);
@@ -1472,9 +1767,45 @@ impl Workbook {
   }
 
   /// Evaluate the dirty formula cells in topological order (Kahn). Cells left over are part of,
-  /// or depend on, a cycle and get `#CIRC!`.
+  /// or depend on, a cycle and get `#CIRC!`. When array results changed their spilled
+  /// cells, the formulas reading those cells (and array formulas they may unblock) are
+  /// evaluated in another pass (at most 20).
   fn evaluate(&mut self, dirty: HashSet<Key>) {
+    let mut dirty = dirty;
+    for _ in 0..20 {
+      let changed = self.evaluate_pass(dirty);
+      if changed.is_empty() {
+        return;
+      }
+      dirty = HashSet::new();
+      let mut stack = Vec::new();
+      for k in changed {
+        if let Some(si) = self.index_of(k.0) {
+          for a in self.spill_owners(si, k.1) {
+            if dirty.insert((k.0, a)) {
+              stack.push((k.0, a));
+            }
+          }
+        }
+        stack.push(k);
+      }
+      while let Some(k) = stack.pop() {
+        for d in self.deps.dependents(k) {
+          if dirty.insert(d) {
+            stack.push(d);
+          }
+        }
+      }
+      if dirty.is_empty() {
+        return;
+      }
+    }
+  }
+
+  /// One Kahn pass; returns the spilled cells whose value changed.
+  fn evaluate_pass(&mut self, dirty: HashSet<Key>) -> Vec<Key> {
     self.stats.get_mut().clear();
+    let mut spilled = Vec::new();
     let mut indeg: HashMap<Key, usize> = dirty.iter().map(|k| (*k, 0)).collect();
     let mut edges: HashMap<Key, Vec<Key>> = HashMap::new();
     for p in &dirty {
@@ -1491,8 +1822,8 @@ impl Workbook {
       .map(|(k, _)| *k)
       .collect();
     while let Some(k) = queue.pop_front() {
-      let v = self.eval_cell(k);
-      self.set_value(k, v);
+      let g = self.eval_cell(k);
+      spilled.extend(self.set_result(k, g));
       indeg.remove(&k);
       for q in edges.get(&k).into_iter().flatten() {
         let n = indeg.get_mut(q).expect("dirty");
@@ -1502,39 +1833,246 @@ impl Workbook {
         }
       }
     }
-    for k in indeg.into_keys() {
-      self.set_value(k, Value::Error(ErrorKind::Circ));
-    }
-  }
-
-  fn eval_cell(&self, key: Key) -> Value {
-    match self.cell(key).and_then(|c| c.formula.as_ref()) {
-      Some(Ok(e)) => Ctx {
-        book: self,
-        sheet: key.0,
-        cell: key.1,
-        offset: (0, 0),
+    // Left over: in a cycle, or depending on one.
+    let mut left: Vec<Key> = indeg.into_keys().collect();
+    if !self.calc.iterative {
+      for k in left {
+        spilled.extend(self.set_result(k, Grid::error(ErrorKind::Circ)));
       }
-      .eval(e),
-      Some(Err(_)) => Value::Error(ErrorKind::Parse),
-      None => Value::Empty,
+      return spilled;
+    }
+    // Iterative calculation: evaluate them in turns (each sees the newest values of the
+    // others) until the largest change is below `max_change`.
+    left.sort();
+    // Cells still holding #CIRC! start empty (as 0), like Excel's first iteration.
+    for &k in &left {
+      if let Some(si) = self.index_of(k.0)
+        && let Some(c) = self.sheets[si].cells.get_mut(&k.1)
+        && c.value == Value::Error(ErrorKind::Circ)
+      {
+        c.value = Value::Empty;
+      }
+    }
+    for _ in 0..self.calc.max_iterations.max(1) {
+      let mut largest: f64 = 0.0;
+      for &k in &left {
+        let old = self.cell(k).map(|c| c.value.clone()).unwrap_or_default();
+        let g = self.eval_cell(k);
+        let new = g.first();
+        largest = largest.max(match (&old, &new) {
+          (Value::Number(a), Value::Number(b)) => (a - b).abs(),
+          (a, b) if a == b => 0.0,
+          _ => f64::INFINITY,
+        });
+        spilled.extend(self.set_result(k, g));
+      }
+      if largest < self.calc.max_change {
+        break;
+      }
+    }
+    spilled
+  }
+
+  /// Load linked workbooks again (they may have changed) and recalculate; returns how many
+  /// are linked.
+  pub fn refresh_links(&mut self) -> usize {
+    self.externals.get_mut().clear();
+    self.rebuild();
+    self.externals.borrow().len()
+  }
+
+  /// The linked workbook `file` (index into `externals`), loading it when needed.
+  fn external(&self, file: &str) -> Option<usize> {
+    if let Some(i) = self.externals.borrow().iter().position(|(f, _)| f == file) {
+      return Some(i);
+    }
+    // Relative to the workbook's folder; absolute paths and `~/` work too.
+    let path = match (file.strip_prefix("~/"), dirs::home_dir(), &self.base_dir) {
+      (Some(rest), Some(home), _) => home.join(rest),
+      (_, _, Some(dir)) => dir.join(file),
+      _ => std::path::PathBuf::from(file),
+    };
+    // Workbooks that link each other in a circle: the one already loading counts as missing.
+    thread_local! {
+      static LOADING: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+    let canon = path.canonicalize().unwrap_or(path.clone());
+    let book = if LOADING.with(|l| l.borrow().contains(&canon)) {
+      None
+    } else {
+      LOADING.with(|l| l.borrow_mut().push(canon.clone()));
+      let b = crate::file::load(&path).ok().map(Rc::new);
+      LOADING.with(|l| l.borrow_mut().retain(|p| p != &canon));
+      b
+    };
+    let mut ext = self.externals.borrow_mut();
+    ext.push((file.to_string(), book));
+    Some(ext.len() - 1)
+  }
+
+  /// A linked workbook's sheet: (book, sheet index) of an external sheet id.
+  fn external_sheet(&self, id: SheetId) -> Option<(Rc<Workbook>, usize)> {
+    if id & EXTERNAL == 0 {
+      return None;
+    }
+    let ext = self.externals.borrow();
+    let book = ext.get(((id & !EXTERNAL) >> 12) as usize)?.1.clone()?;
+    Some((book, (id & 0xfff) as usize))
+  }
+
+  /// Change the calculation settings and recalculate everything.
+  pub fn set_calc(&mut self, calc: CalcSettings) -> CalcSettings {
+    let old = std::mem::replace(&mut self.calc, calc);
+    self.rebuild();
+    old
+  }
+
+  /// A formula's result: an array when it may give one (it then spills).
+  fn eval_cell(&self, key: Key) -> Grid {
+    match self.cell(key).and_then(|c| c.formula.as_ref()) {
+      Some(Ok(e)) => {
+        let ctx = Ctx {
+          book: self,
+          sheet: key.0,
+          cell: key.1,
+          offset: (0, 0),
+          vars: None,
+        };
+        if ctx.could_be_array(e) {
+          ctx.eval_array(e)
+        } else {
+          Grid::scalar(ctx.eval(e))
+        }
+      }
+      Some(Err(_)) => Grid::error(ErrorKind::Parse),
+      None => Grid::scalar(Value::Empty),
     }
   }
 
-  fn set_value(&mut self, (id, addr): Key, v: Value) {
-    if let Some(c) = self
-      .sheets
-      .iter_mut()
-      .find(|s| s.id == id)
-      .and_then(|s| s.cells.get_mut(&addr))
-    {
-      c.value = v;
+  /// Remove the spill of an array formula; returns the cells that lost their value.
+  fn clear_spill(&mut self, (id, anchor): Key) -> Vec<Key> {
+    let Some(si) = self.index_of(id) else {
+      return Vec::new();
+    };
+    let s = &mut self.sheets[si];
+    let Some((rows, cols, blocked)) = s.spill_areas.remove(&anchor) else {
+      return Vec::new();
+    };
+    let mut out = Vec::new();
+    if !blocked {
+      for r in 0..rows {
+        for c in 0..cols {
+          let a = CellAddr::new(anchor.col + c, anchor.row + r);
+          if s.spills.get(&a).is_some_and(|o| o.0 == anchor) {
+            s.spills.remove(&a);
+            out.push((id, a));
+          }
+        }
+      }
     }
+    out
+  }
+
+  /// Store a formula's result: a single value in the cell, or an array spilled from it
+  /// into the cells right and below (`#SPILL!` when any of them has content or another
+  /// array's value). Returns the spilled cells whose value changed.
+  fn set_result(&mut self, key: Key, g: Grid) -> Vec<Key> {
+    let (id, anchor) = key;
+    let Some(si) = self.index_of(id) else {
+      return Vec::new();
+    };
+    // The old spilled values, to report only real changes.
+    let old: HashMap<CellAddr, Value> = {
+      let s = &self.sheets[si];
+      match s.spill_areas.get(&anchor) {
+        Some((rows, cols, false)) => (0..*rows)
+          .flat_map(|r| (0..*cols).map(move |c| CellAddr::new(anchor.col + c, anchor.row + r)))
+          .filter_map(|a| {
+            s.spills
+              .get(&a)
+              .filter(|o| o.0 == anchor)
+              .map(|o| (a, o.1.clone()))
+          })
+          .collect(),
+        _ => HashMap::new(),
+      }
+    };
+    self.clear_spill(key);
+    let s = &mut self.sheets[si];
+    let mut new: HashMap<CellAddr, Value> = HashMap::new();
+    let value = if g.is_scalar() || g.values.is_empty() {
+      g.first()
+    } else {
+      let (rows, cols) = (g.rows as u32, g.cols as u32);
+      let fits = u64::from(anchor.col) + u64::from(cols) <= 16_384 * 64
+        && u64::from(anchor.row) + u64::from(rows) <= 1_048_576;
+      let blocked = !fits
+        || (0..rows).any(|r| {
+          (0..cols).any(|c| {
+            let a = CellAddr::new(anchor.col + c, anchor.row + r);
+            a != anchor
+              && (s.cells.contains_key(&a) || s.spills.get(&a).is_some_and(|o| o.0 != anchor))
+          })
+        });
+      if blocked {
+        s.spill_areas.insert(anchor, (rows, cols, true));
+        Value::Error(ErrorKind::Spill)
+      } else {
+        for r in 0..g.rows {
+          for c in 0..g.cols {
+            if r == 0 && c == 0 {
+              continue;
+            }
+            let a = CellAddr::new(anchor.col + c as u32, anchor.row + r as u32);
+            let v = g.get(r, c).clone();
+            s.spills.insert(a, (anchor, v.clone()));
+            new.insert(a, v);
+          }
+        }
+        s.spill_areas.insert(anchor, (rows, cols, false));
+        g.first()
+      }
+    };
+    if let Some(c) = s.cells.get_mut(&anchor) {
+      c.value = value;
+    }
+    let mut changed: Vec<Key> = old
+      .iter()
+      .filter(|(a, v)| new.get(a) != Some(v))
+      .map(|(a, _)| (id, *a))
+      .collect();
+    changed.extend(
+      new
+        .iter()
+        .filter(|(a, v)| old.get(a) != Some(v))
+        .map(|(a, _)| (id, *a)),
+    );
+    changed
   }
 }
 
+/// Sheet ids of linked workbooks' sheets: this bit, the book index from bit 12, the sheet
+/// index below.
+const EXTERNAL: SheetId = 0x8000_0000;
+
 impl Lookup for Workbook {
   fn sheet_by_name(&self, name: &str) -> Option<SheetId> {
+    // `[file]Sheet`: a sheet of a linked workbook.
+    if let Some(rest) = name.strip_prefix('[')
+      && let Some((file, sheet)) = rest.split_once(']')
+    {
+      let book = self.external(file)?;
+      let ext = self.externals.borrow();
+      let wb = ext[book].1.as_ref()?;
+      let si = wb
+        .sheets
+        .iter()
+        .position(|s| s.name.eq_ignore_ascii_case(sheet))?;
+      if book >= 1 << 18 || si >= 1 << 12 {
+        return None;
+      }
+      return Some(EXTERNAL | ((book as u32) << 12) | si as u32);
+    }
     self
       .sheets
       .iter()
@@ -1543,16 +2081,76 @@ impl Lookup for Workbook {
   }
 
   fn value(&self, sheet: SheetId, addr: CellAddr) -> Value {
+    if let Some((book, si)) = self.external_sheet(sheet) {
+      return book.value(si, addr).clone();
+    }
+    let Some(s) = self.sheet_by_id(sheet) else {
+      return Value::Empty;
+    };
+    match s.cells.get(&addr) {
+      Some(c) => c.value.clone(),
+      None => s.spills.get(&addr).map_or(Value::Empty, |(_, v)| v.clone()),
+    }
+  }
+
+  fn spill_area(&self, sheet: SheetId, anchor: CellAddr) -> Option<(u32, u32)> {
+    match self.sheet_by_id(sheet)?.spill_areas.get(&anchor)? {
+      (rows, cols, false) => Some((*rows, *cols)),
+      _ => None,
+    }
+  }
+
+  fn table_ref(
+    &self,
+    table: &str,
+    spec: &str,
+    row: u32,
+  ) -> Option<Option<(SheetId, CellAddr, CellAddr)>> {
+    let (si, t) = self.table_named(table)?;
+    let headers = self.table_headers(si, t);
+    Some(
+      t.resolve(spec, &headers, row)
+        .map(|(lo, hi)| (self.sheets[si].id, lo, hi)),
+    )
+  }
+
+  fn row_hidden(&self, sheet: SheetId, row: u32) -> bool {
     self
-      .cell((sheet, addr))
-      .map_or(Value::Empty, |c| c.value.clone())
+      .index_of(sheet)
+      .is_some_and(|i| Workbook::row_hidden(self, i, row))
+  }
+
+  fn is_subtotal(&self, sheet: SheetId, addr: CellAddr) -> bool {
+    self.index_of(sheet).is_some_and(|i| {
+      let raw = self.raw(i, addr);
+      raw.starts_with('=') && raw.to_ascii_uppercase().contains("SUBTOTAL(")
+    })
+  }
+
+  fn row_filtered(&self, sheet: SheetId, row: u32) -> bool {
+    self.index_of(sheet).is_some_and(|i| {
+      self.sheets[i]
+        .filter
+        .as_ref()
+        .is_some_and(|f| !self.row_passes(i, f, row))
+    })
   }
 
   fn name(&self, name: &str) -> Option<Option<(SheetId, CellAddr, CellAddr)>> {
-    let n = self
+    let Some(n) = self
       .names
       .iter()
-      .find(|n| n.name.eq_ignore_ascii_case(name))?;
+      .find(|n| n.name.eq_ignore_ascii_case(name))
+    else {
+      // A table name alone means its data.
+      let (si, t) = self.table_named(name)?;
+      let (d0, d1) = t.data_rows();
+      return Some(Some((
+        self.sheets[si].id,
+        CellAddr::new(t.lo.col, d0),
+        CellAddr::new(t.hi.col, d1),
+      )));
+    };
     if n.sheet.is_empty() {
       return Some(None);
     }
@@ -1569,6 +2167,11 @@ fn walk(e: &Expr, f: &mut impl FnMut(&Expr)) {
       walk(b, f);
     }
     Expr::Call(_, args) => args.iter().for_each(|a| walk(a, f)),
+    Expr::Array(rows) => rows.iter().flatten().for_each(|a| walk(a, f)),
+    Expr::Invoke(g, args) => {
+      walk(g, f);
+      args.iter().for_each(|a| walk(a, f));
+    }
     _ => {}
   }
 }
@@ -1723,6 +2326,193 @@ mod tests {
   }
 
   #[test]
+  fn subtotal_skips_hidden_rows_and_subtotals() {
+    let mut wb = Workbook::new();
+    for (i, v) in ["1", "2", "4", "8"].iter().enumerate() {
+      wb.set_cell(0, CellAddr::new(0, i as u32), v);
+    }
+    wb.set_cell(0, CellAddr::new(0, 4), "=SUBTOTAL(9,A1:A4)");
+    wb.set_cell(0, CellAddr::new(0, 5), "16");
+    let show = |wb: &mut Workbook, f: &str| {
+      wb.set_cell(0, CellAddr::new(2, 0), f);
+      wb.value(0, CellAddr::new(2, 0)).display()
+    };
+    assert_eq!(
+      show(&mut wb, "=SUBTOTAL(9,A1:A6)"),
+      "31",
+      "A5 is a subtotal: skipped"
+    );
+    assert_eq!(show(&mut wb, "=SUM(A1:A6)"), "46");
+    // Hidden by hand: only 101..111 leave the row out.
+    wb.sheets[0].hidden_rows.insert(1);
+    wb.rebuild();
+    assert_eq!(show(&mut wb, "=SUBTOTAL(9,A1:A4)"), "15");
+    assert_eq!(show(&mut wb, "=SUBTOTAL(109,A1:A4)"), "13");
+    // A collapsed group counts as hidden.
+    wb.sheets[0].hidden_rows.clear();
+    wb.sheets[0].row_groups.push(Group {
+      lo: 2,
+      hi: 3,
+      collapsed: true,
+    });
+    wb.rebuild();
+    assert_eq!(show(&mut wb, "=SUBTOTAL(109,A1:A4)"), "3");
+    assert_eq!(show(&mut wb, "=SUBTOTAL(102,A1:A4)"), "2");
+    assert_eq!(show(&mut wb, "=SUBTOTAL(1,A1:A4)"), "3.75");
+    assert_eq!(show(&mut wb, "=SUBTOTAL(12,A1:A4)"), "#VALUE!");
+    assert_eq!(show(&mut wb, "=SUBTOTAL(9)"), "#VALUE!");
+  }
+
+  #[test]
+  fn dynamic_arrays_spill() {
+    let mut wb = book(&[("A1", "1"), ("A2", "2"), ("A3", "3")]);
+    let v = |wb: &Workbook, a: &str| val(wb, a);
+    let col = |wb: &Workbook, c: &str, n: u32| -> Vec<String> {
+      (1..=n).map(|r| val(wb, &format!("{c}{r}"))).collect()
+    };
+    // A range expression spills down from its cell.
+    wb.set_cell(0, a("C1"), "=A1:A3*10");
+    assert_eq!(col(&wb, "C", 4), ["10", "20", "30", ""]);
+    assert!(wb.is_spilled(0, a("C2")));
+    assert_eq!(wb.raw(0, a("C2")), "", "spilled cells have no content");
+    // Formulas reading spilled cells and the whole area (C1#) follow changes.
+    wb.set_cell(0, a("E1"), "=SUM(C1#)");
+    wb.set_cell(0, a("F1"), "=C3+1");
+    assert_eq!((v(&wb, "E1"), v(&wb, "F1")), ("60".into(), "31".into()));
+    wb.set_cell(0, a("A3"), "5");
+    assert_eq!((v(&wb, "E1"), v(&wb, "F1")), ("80".into(), "51".into()));
+    // Content in the way blocks it (#SPILL!); clearing it lets it spill again.
+    wb.set_cell(0, a("C2"), "x");
+    assert_eq!(col(&wb, "C", 3), ["#SPILL!", "x", ""]);
+    assert_eq!(v(&wb, "F1"), "1", "C3 is empty now");
+    wb.set_cell(0, a("C2"), "");
+    assert_eq!(col(&wb, "C", 3), ["10", "20", "50"]);
+    assert_eq!(v(&wb, "F1"), "51");
+    // Another array in the way.
+    wb.set_cell(0, a("D1"), "=SEQUENCE(1,1)");
+    wb.set_cell(0, a("B2"), "=SEQUENCE(1,3)");
+    assert_eq!(v(&wb, "B2"), "#SPILL!", "C2 holds a spilled value");
+    wb.set_cell(0, a("B2"), "");
+    // Replacing an array formula gives its cells back.
+    wb.set_cell(0, a("C1"), "7");
+    assert_eq!(col(&wb, "C", 3), ["7", "", ""]);
+    assert_eq!(v(&wb, "E1"), "7");
+    // An array constant, rows and columns.
+    wb.set_cell(0, a("H1"), "={1,2;3,4}");
+    assert_eq!(
+      [v(&wb, "H1"), v(&wb, "I1"), v(&wb, "H2"), v(&wb, "I2")],
+      ["1", "2", "3", "4"]
+    );
+    // Rebuilding (load) recomputes spills.
+    wb.rebuild();
+    assert_eq!(v(&wb, "I2"), "4");
+    // Spilled cells are shown like their formula's result (inferred kinds).
+    wb.set_cell(0, a("K1"), "=DATE(2026,1,2)");
+    wb.set_cell(0, a("K2"), "=DATE(2026,1,1)");
+    wb.set_cell(0, a("L1"), "=SORT(K1:K2)");
+    assert_eq!(
+      wb.effective_format(0, a("L2")).number,
+      Some(NumberKind::Date)
+    );
+    assert_eq!(wb.spill_anchor(0, a("L2")), Some(a("L1")));
+  }
+
+  #[test]
+  fn array_functions_let_and_lambda() {
+    let wb = book(&[
+      ("A1", "pear"),
+      ("A2", "apple"),
+      ("A3", "Pear"),
+      ("A4", "fig"),
+      ("B1", "3"),
+      ("B2", "1"),
+      ("B3", "2"),
+      ("B4", "5"),
+    ]);
+    // The cells an array formula in Z1 fills (row-major), as text.
+    let spill = |f: &str| -> Vec<String> {
+      let mut w = Workbook::from_sheets(vec![wb.sheet_data(0)]);
+      w.set_cell(0, a("Z1"), f);
+      let (rows, cols) = w.spill_area(w.sheets[0].id, a("Z1")).unwrap_or((1, 1));
+      let mut out = Vec::new();
+      for r in 0..rows {
+        for c in 0..cols {
+          out.push(w.value(0, CellAddr::new(25 + c, r)).display());
+        }
+      }
+      out
+    };
+    for (f, want) in [
+      (
+        "=SEQUENCE(2,3,10,5)",
+        vec!["10", "15", "20", "25", "30", "35"],
+      ),
+      ("=TRANSPOSE(B1:B3)", vec!["3", "1", "2"]),
+      ("=UNIQUE(A1:A4)", vec!["pear", "apple", "fig"]),
+      ("=UNIQUE(A1:A4,,TRUE)", vec!["apple", "fig"]),
+      ("=SORT(B1:B4)", vec!["1", "2", "3", "5"]),
+      ("=SORT(B1:B4,1,-1)", vec!["5", "3", "2", "1"]),
+      (
+        "=SORT(A1:B4,2)",
+        vec!["apple", "1", "Pear", "2", "pear", "3", "fig", "5"],
+      ),
+      (
+        "=SORTBY(A1:A4,B1:B4,-1)",
+        vec!["fig", "pear", "Pear", "apple"],
+      ),
+      ("=FILTER(A1:A4,B1:B4>2)", vec!["pear", "fig"]),
+      ("=FILTER(A1:A4,B1:B4>9,\"none\")", vec!["none"]),
+      ("=FILTER(A1:A4,B1:B4>9)", vec!["#CALC!"]),
+      ("=VSTACK({1,2},{3})", vec!["1", "2", "3", "#N/A"]),
+      ("=HSTACK(B1:B2,{7;8})", vec!["3", "7", "1", "8"]),
+      ("=TAKE(B1:B4,2)", vec!["3", "1"]),
+      ("=TAKE(B1:B4,-1)", vec!["5"]),
+      ("=DROP(B1:B4,3)", vec!["5"]),
+      ("=CHOOSEROWS(A1:B4,-1,1)", vec!["fig", "5", "pear", "3"]),
+      ("=CHOOSECOLS(A1:B2,2)", vec!["3", "1"]),
+      ("=TOROW({1,2;3,4})", vec!["1", "2", "3", "4"]),
+      // Single-value functions on arrays.
+      ("=ROUND({1.25,2.75},1)", vec!["1.3", "2.8"]),
+      (
+        "=IF(B1:B4>2,\"big\",\"small\")",
+        vec!["big", "small", "small", "big"],
+      ),
+      ("=LEN(A1:A2)", vec!["4", "5"]),
+      ("=UPPER(UNIQUE(A1:A4))", vec!["PEAR", "APPLE", "FIG"]),
+      ("={1;2}*{10,20}", vec!["10", "20", "20", "40"]),
+      // Aggregates take arrays.
+      ("=SUM(B1:B4*2)", vec!["22"]),
+      ("=SUM(FILTER(B1:B4,B1:B4>1))", vec!["10"]),
+      ("=ROWS(UNIQUE(A1:A4))", vec!["3"]),
+      // LET
+      ("=LET(x,2,y,x*3,x+y)", vec!["8"]),
+      ("=LET(r,B1:B4,SUM(r))", vec!["11"]),
+      ("=LET(r,B1:B2,r*2)", vec!["6", "2"]),
+      ("=LET(x,1)", vec!["#VALUE!"]),
+      // LAMBDA
+      ("=LAMBDA(x,x*2)(5)", vec!["10"]),
+      ("=LET(f,LAMBDA(a,b,a+b),f(2,3))", vec!["5"]),
+      ("=LET(k,10,f,LAMBDA(x,x*k),f(2))", vec!["20"]),
+      ("=LAMBDA(x,x)", vec!["#CALC!"]),
+      ("=LAMBDA(x,x)(1,2)", vec!["#VALUE!"]),
+      ("=MAP(B1:B3,LAMBDA(v,v*v))", vec!["9", "1", "4"]),
+      ("=REDUCE(0,B1:B4,LAMBDA(acc,v,acc+v))", vec!["11"]),
+      (
+        "=SCAN(0,B1:B4,LAMBDA(acc,v,acc+v))",
+        vec!["3", "4", "6", "11"],
+      ),
+      ("=BYROW({1,2;3,4},LAMBDA(r,SUM(r)))", vec!["3", "7"]),
+      ("=BYCOL({1,2;3,4},LAMBDA(c,MAX(c)))", vec!["3", "4"]),
+      (
+        "=MAKEARRAY(2,2,LAMBDA(r,c,r*10+c))",
+        vec!["11", "12", "21", "22"],
+      ),
+    ] {
+      assert_eq!(spill(f), want, "{f}");
+    }
+  }
+
+  #[test]
   fn fourth_functions() {
     let wb = book(&[
       ("A1", "apple"),
@@ -1753,7 +2543,8 @@ mod tests {
       ("=SUM(OFFSET(B1,1,0,2,1))", "8"),
       ("=OFFSET(B1,3,0)", "8"),
       ("=OFFSET(B1,-1,0)", "#REF!"),
-      ("=OFFSET(B1,0,0,2,1)", "#VALUE!"),
+      ("=OFFSET(B1,0,0,2,1)", "1"),
+      ("=1+OFFSET(B1,0,0,2,1)", "2"),
       ("=SUM(INDIRECT(\"B1:B4\"))", "17"),
       ("=INDIRECT(\"B\"&2)", "5"),
       ("=INDIRECT(\"nope!\")", "#REF!"),
@@ -1955,7 +2746,10 @@ mod tests {
       ("=foo", "#NAME?"),
       ("=1+", "#PARSE!"),
       ("=Nope!A1", "#REF!"),
-      ("=A1:A3", "#VALUE!"),
+      // A range as the result spills (Z1 shows the first value).
+      ("=A1:A3", "1"),
+      ("=A1:A3+0", "1"),
+      ("=-(A1:A3)", "-1"),
     ] {
       assert_eq!(eval(f), want, "{f}");
     }

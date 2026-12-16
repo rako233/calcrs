@@ -9,9 +9,11 @@ they are readable and work well with git, and sheets can be printed to PDF.
 
 1. [Getting started](getting-started.md): installing, starting, the screen, modes
 2. [Working with cells](editing.md): moving, selecting, editing, copy and paste, fill,
-   find and replace, notes, rows and columns (hiding), sheets, frozen panes, undo
-3. [Formulas](formulas.md): references, named ranges, operators, errors, dates and times,
-   formula help
+   find and replace, autocomplete, notes, rows and columns (hiding, grouping), sheets,
+   frozen panes, undo
+3. [Formulas](formulas.md): references, named ranges, operators, dynamic arrays and
+   spilling, LET and LAMBDA, tables, links to other workbooks, iterative calculation,
+   errors, dates and times, formula help
 4. [Function reference](functions.md): all functions with their arguments
 5. [Formatting](formatting.md): text attributes, colors, number formats, merged cells,
    wrapped text, borders, column widths,
@@ -20,8 +22,8 @@ they are readable and work well with git, and sheets can be printed to PDF.
    scales, data bars, icon sets
 7. [Charts](charts.md): line, column, bar and scatter charts over the sheet (Kitty graphics)
 8. [Data and files](data-and-files.md): sorting, removing duplicates, text to columns,
-   AutoFilter, pivot tables, data validation, saving and opening, printing to PDF,
-   import/export, the file format
+   AutoFilter, pivot tables, tables, goal seek, solver, data validation, saving and
+   opening, printing to PDF, import/export, the file format
 9. [Settings and themes](settings.md): the Settings dialog, `config.yaml`, themes, own key
    bindings
 10. [Key reference](keys.md): all default keys, menus and the command line

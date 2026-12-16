@@ -22,6 +22,9 @@ whatever separators you configured for display.
 | `$A$1`, `A$1`, `$A1` | absolute parts: they stay when the formula is copied |
 | `Data!B2` | a cell on another sheet |
 | `'My Sheet'!A1:B3` | quotes when the sheet name has spaces or special characters |
+| `D2#` | the whole spilled result of the formula in D2 (see [Dynamic arrays](#dynamic-arrays-and-spilling)) |
+| `Sales[Amount]` | a column of a table (see [Tables in formulas](#tables-in-formulas)) |
+| `[budget.sheet.yaml]Costs!B4` | a cell in another workbook file (see [Links to other workbooks](#links-to-other-workbooks)) |
 
 Sheet names are not case-sensitive. When a sheet is renamed, formulas are rewritten; when
 it is deleted, references to it become `#REF!`.
@@ -38,8 +41,8 @@ A name stands for a cell or range: `=SUM(Costs)` instead of `=SUM(Sheet1!$B$2:$B
   a cell (`AB12`) or be `TRUE`/`FALSE`. Names are unique, not case-sensitive, and belong to
   the workbook (not to a sheet).
 - In formulas a name works like its range: in functions that take ranges, or as a single
-  value when it is one cell (a range where one value is expected is `#VALUE!`). An unknown
-  name gives `#NAME?`.
+  value when it is one cell (`=Costs` on its own spills the range). An unknown name gives
+  `#NAME?`.
 - `Ctrl+G` (Go to) accepts names and selects their range.
 - Names follow their range: when rows/columns are inserted or deleted, when the cells are
   cut and pasted elsewhere, and when the sheet is renamed. If the sheet or the whole range
@@ -61,6 +64,114 @@ From lowest to highest precedence:
 
 Parentheses group as usual.
 
+## Dynamic arrays and spilling
+
+A formula can give more than one value. The result then **spills**: it fills the cells
+right and below of the formula's cell, like in Excel 365.
+
+```
+=SEQUENCE(5)               1 to 5 in five cells downwards
+=A2:A10*B2:B10             nine products, one per row
+=SORT(UNIQUE(A2:A100))     the distinct values of A2:A100, sorted
+=FILTER(A2:C100, C2:C100>1000)
+={1,2,3;4,5,6}             an array constant: `,` between columns, `;` between rows
+```
+
+- Only the formula's own cell holds the formula. The other cells show the values; on them
+  the edit line shows the formula dimmed with "(spilled from D2)". Typing into a spilled
+  cell is allowed; the formula then shows `#SPILL!` until the cell is empty again.
+- `#SPILL!` also appears when the result would run into other filled cells or off the
+  sheet. Clear the cells in the way and the result appears.
+- `D2#` stands for the whole spilled result of D2, whatever its size:
+  `=SUM(D2#)`, `=COUNTA(D2#)`, `=SORT(D2#, 1, -1)`.
+- Operators and most functions of one value work element by element on arrays (`=A1:A5*2`,
+  `=UPPER(A1:A5)`, `=IF(B2:B9>0, "yes", "no")`); a single value or a one-row/one-column
+  array is repeated to the other's size. Functions that take ranges (`SUM`, `COUNTIF`, ...)
+  take arrays too.
+- A range on its own spills: `=A1:A3` shows the three values. Where one value is needed (a
+  condition, a name in `IF`) an array of more than one cell is `#VALUE!`.
+- `#CALC!` is the error of an empty array (`FILTER` that keeps nothing, without the
+  `if_empty` argument).
+
+The array functions are listed in the [function reference](functions.md#dynamic-arrays).
+
+## LET and LAMBDA
+
+`LET` names parts of a formula, so they are written (and calculated) once:
+
+```
+=LET(x, A1*1.25, y, B1-x, IF(y>0, y, 0))
+=LET(r, FILTER(A2:C100, C2:C100>0), ROWS(r))
+```
+
+`LAMBDA(parameters..., body)` makes a function. Call it right away, give it a name with
+`LET`, or hand it to the helpers below.
+
+```
+=LAMBDA(x, x*2)(21)                          42
+=LET(tax, LAMBDA(p, p*0.25), tax(B2)+tax(B3))
+=MAP(A2:A10, LAMBDA(v, IF(v>0, v, 0)))       each value, negatives as 0
+=REDUCE(0, A2:A10, LAMBDA(acc, v, acc+v*v))  sum of squares
+=SCAN(0, A2:A10, LAMBDA(acc, v, acc+v))      running total (spills)
+=BYROW(A2:C10, LAMBDA(r, MAX(r)))            the largest value of each row
+=BYCOL(A2:C10, LAMBDA(c, SUM(c)))            the sum of each column
+=MAKEARRAY(3, 4, LAMBDA(r, c, r*c))          a 3 x 4 multiplication table
+```
+
+A lambda sees the `LET` names around it. A lambda called with the wrong number of arguments
+gives `#VALUE!`; a lambda left as the result of a cell is `#CALC!`.
+
+## Tables in formulas
+
+A table (Data › Format as table…, see [Tables](data-and-files.md#tables)) gives names to its
+parts:
+
+| Form | Meaning |
+|---|---|
+| `Sales` | the data rows (without header and totals) |
+| `Sales[Amount]` | the data of the column with the header `Amount` |
+| `Sales[#All]`, `Sales[#Headers]`, `Sales[#Totals]`, `Sales[#Data]` | the whole table, the header row, the totals row, the data rows |
+| `Sales[[#Totals],[Amount]]` | the totals cell of `Amount` |
+| `Sales[[Jan]:[Mar]]` | the columns from `Jan` to `Mar` |
+| `Sales[@Amount]`, `[@Amount]` | the `Amount` cell in the formula's own row (`[@Amount]` inside the table) |
+
+```
+=SUM(Sales[Amount])
+=AVERAGEIFS(Sales[Amount], Sales[Region], "North")
+=[@Price]*[@Quantity]
+```
+
+Table and column names are not case-sensitive. The references grow with the table, and
+follow when the table is renamed. An unknown column gives `#REF!`, an unknown table
+`#NAME?`.
+
+## Links to other workbooks
+
+`[file]Sheet!A1` reads a cell (or range) from another workbook file:
+
+```
+=[budget.sheet.yaml]Costs!B4
+=SUM('[other year.sheet.yaml]Sales'!B2:B13)
+```
+
+- The file name is relative to the folder of the workbook (or absolute, `~/` allowed);
+  quotes are needed when the name has spaces.
+- The other file is read when the workbook is opened and its values are calculated there;
+  it is not opened for editing. Data › Refresh links (`<leader> d x`) reads all linked
+  files again (after you changed them).
+- A missing file, a sheet that does not exist there or a file that cannot be read gives
+  `#REF!`.
+
+## Iterative calculation
+
+Normally a formula that depends on itself shows `#CIRC!`. Data › Calculation options…
+(`<leader> d c`) can switch on **iterative calculation** like Excel's: cells in a cycle
+are calculated over and over (starting from 0) until no value changes by more than the
+*maximum change* (default 0.001), at most *maximum iterations* times (default 100). Use it
+for formulas that converge, like `=1+A1/2` in A1 (gives 2) or interest that depends on a
+balance that depends on the interest. The setting is saved with the workbook; one undo
+step.
+
 ## Values and conversion
 
 A value is a number, text, TRUE/FALSE, empty, or an error.
@@ -78,12 +189,14 @@ Errors are shown in the cell and flow on through formulas that use it.
 | Error | Cause |
 |---|---|
 | `#DIV/0!` | division by zero, average of nothing |
-| `#VALUE!` | wrong type (text in arithmetic), wrong number of arguments, a range where one value is expected |
+| `#VALUE!` | wrong type (text in arithmetic), wrong number of arguments, an array where one value is expected |
 | `#REF!` | reference to a deleted cell or sheet, or moved off the sheet |
 | `#NAME?` | unknown function |
 | `#NUM!` | invalid number: `SQRT(-1)`, overflow, a date out of range |
 | `#N/A` | a lookup found nothing, `NA()` |
-| `#CIRC!` | circular reference (a formula that depends on itself) |
+| `#CIRC!` | circular reference (a formula that depends on itself; see [Iterative calculation](#iterative-calculation)) |
+| `#SPILL!` | an array result cannot spill: cells in the way, or the sheet's edge |
+| `#CALC!` | an empty array, or a `LAMBDA` left as a result |
 | `#PARSE!` | the formula cannot be read (typo) |
 
 `IFERROR(formula, fallback)` replaces an error with a value of your choice.
@@ -114,6 +227,8 @@ A formula shows its result in a fitting number format unless the cell has its ow
 - date + number → date, date − date → number of days, date + time → date and time
 - `x%` → percent; `TODAY()`, `DATE(...)` → date; `NOW()` → date and time
 - `SUM`, `MIN`, `MAX`, `AVERAGE`, `ROUND` → the format of their first argument
+- `SORT`, `FILTER`, `UNIQUE`, `TAKE`, ... → the format of their first argument (all cells
+  of the spilled result)
 - `IF`, `IFERROR` → the format of their result
 - currency × or ÷ a number → currency
 

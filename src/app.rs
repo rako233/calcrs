@@ -12,12 +12,12 @@ use crate::conditional::{CondFormat, RuleKind};
 use crate::config::{self, Settings};
 use crate::date;
 use crate::dialog::{
-  ChartDialog, FormatDialog, Level, NameDialog, Outcome, RuleDialog, SettingsDialog, SortDialog,
-  SortKey, TransferDialog,
+  CalcDialog, DedupDialog, FilterDialog, GoalSeekDialog, PivotDialog, PrintDialog, ReplaceDialog,
+  ReplaceScope, SolveGoal, SolverDialog, SplitDialog, TableDialog, ValidationDialog,
 };
 use crate::dialog::{
-  DedupDialog, FilterDialog, PivotDialog, PrintDialog, ReplaceDialog, ReplaceScope, SplitDialog,
-  ValidationDialog,
+  ChartDialog, FormatDialog, Level, NameDialog, Outcome, RuleDialog, SettingsDialog, SortDialog,
+  SortKey, TransferDialog,
 };
 use crate::file;
 use crate::format::{Format, NumberKind, NumberSettings, RangeFormat, display_value};
@@ -133,6 +133,13 @@ pub enum Mode {
   Pivot,
   /// Remove duplicates (`App::dedup_dialog`).
   Dedup,
+  /// Calculation options (`App::calc_dialog`).
+  Calc,
+  /// Format as table (`App::table_dialog`).
+  TableEdit,
+  /// Goal seek (`App::goal_dialog`) and solver (`App::solver_dialog`).
+  GoalSeek,
+  Solver,
   /// Text to columns (`App::split_dialog`).
   Split,
   /// The context menu (`menu::CONTEXT`) opened at screen position `x`, `y`, `item`
@@ -223,6 +230,10 @@ impl Mode {
       Mode::Print => "PRINT",
       Mode::Pivot => "PIVOT",
       Mode::Dedup => "DUPLICATES",
+      Mode::Calc => "CALCULATION",
+      Mode::TableEdit => "TABLE",
+      Mode::GoalSeek => "GOAL SEEK",
+      Mode::Solver => "SOLVER",
       Mode::Split => "SPLIT",
       Mode::Pick { .. } => "PICK",
     }
@@ -249,6 +260,10 @@ impl Mode {
       | Mode::Print
       | Mode::Pivot
       | Mode::Dedup
+      | Mode::Calc
+      | Mode::TableEdit
+      | Mode::GoalSeek
+      | Mode::Solver
       | Mode::Split
       | Mode::Pick { .. } => KeyMode::Dialog,
       Mode::Chart { .. } => KeyMode::Chart,
@@ -432,6 +447,10 @@ pub struct App {
   pub prompt: EditLine,
   clipboard: Option<Clipboard>,
   system_clipboard: bool,
+  /// Autocomplete in Edit mode (`autocomplete` in config.yaml) and the current suggestion:
+  /// the column value that starts with the typed text (accepting it takes its spelling).
+  autocomplete: bool,
+  pub suggestion: Option<String>,
   /// Escape sequences for the terminal (OSC 52), written by the main loop.
   pub outbox: Vec<String>,
   /// State of the Format dialog while it is open.
@@ -449,6 +468,10 @@ pub struct App {
   /// State of the remove duplicates / text to columns dialogs while open.
   pub dedup_dialog: Option<DedupDialog>,
   pub split_dialog: Option<SplitDialog>,
+  pub calc_dialog: Option<CalcDialog>,
+  pub table_dialog: Option<TableDialog>,
+  pub goal_dialog: Option<GoalSeekDialog>,
+  pub solver_dialog: Option<SolverDialog>,
   /// State of the validation dialog while it is open; values of the list picker.
   pub validation_dialog: Option<ValidationDialog>,
   pub pick_items: Vec<String>,
@@ -529,6 +552,10 @@ impl App {
       pivot_dialog: None,
       dedup_dialog: None,
       split_dialog: None,
+      calc_dialog: None,
+      table_dialog: None,
+      goal_dialog: None,
+      solver_dialog: None,
       heights_key: None,
       pick_items: Vec::new(),
       chart_clip: None,
@@ -543,6 +570,8 @@ impl App {
       config_dir: settings.dir.clone(),
       clipboard: None,
       system_clipboard: settings.system_clipboard,
+      autocomplete: settings.autocomplete,
+      suggestion: None,
       outbox: Vec::new(),
       path: None,
       message,
@@ -572,6 +601,12 @@ impl App {
   /// Replace the workbook and reset everything that belongs to the document.
   fn set_document(&mut self, book: Workbook, path: Option<PathBuf>) {
     self.book = book;
+    if self.book.base_dir.is_none() {
+      self.book.base_dir = path
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
+    }
     self.heights_key = None;
     self.path = path;
     self.history = History::new(self.undo_limit);
@@ -696,8 +731,12 @@ impl App {
         // Typing starts editing and replaces the content (like Excel).
         self.edit.start(&c.to_string());
         self.mode = Mode::Edit;
+        self.suggest();
       }
-      Mode::Edit => self.edit.insert(c),
+      Mode::Edit => {
+        self.edit.insert(c);
+        self.suggest();
+      }
       Mode::Prompt(_) => self.prompt.insert(c),
       Mode::Context { x, y, .. } => {
         if let Some(item) = CONTEXT.item_for_key(c) {
@@ -807,6 +846,30 @@ impl App {
           d.type_char(c);
         }
       }
+      Mode::Calc => {
+        if let Some(d) = self.calc_dialog.as_mut() {
+          d.type_char(c);
+        }
+      }
+      Mode::TableEdit => {
+        if let Some(d) = self.table_dialog.as_mut() {
+          d.type_char(c);
+        }
+      }
+      Mode::GoalSeek => {
+        if let Some(d) = self.goal_dialog.as_mut() {
+          d.text().push(c);
+        }
+      }
+      Mode::Solver => {
+        if let Some(d) = self.solver_dialog.as_mut() {
+          match d.text() {
+            Some(t) => t.push(c),
+            None if c == ' ' => d.change(1),
+            None => {}
+          }
+        }
+      }
       Mode::Pick { .. } => {}
     }
   }
@@ -815,7 +878,23 @@ impl App {
     match self.mode {
       Mode::Navigate => self.run_navigate(a, confirm),
       Mode::Edit => match a {
-        Action::Cancel => self.mode = Mode::Navigate,
+        Action::Cancel => {
+          self.suggestion = None;
+          self.mode = Mode::Navigate;
+        }
+        Action::CommitDown | Action::CommitRight if self.suggestion.is_some() => {
+          // Take the suggestion (in its own spelling), then commit.
+          let full = self.suggestion.take().unwrap_or_default();
+          self.edit.start(&full);
+          let (dx, dy) = if a == Action::CommitDown {
+            (0, 1)
+          } else {
+            (1, 0)
+          };
+          if self.commit_edit() {
+            self.move_cursor(dx, dy);
+          }
+        }
         Action::CommitDown => {
           if self.commit_edit() {
             self.move_cursor(0, 1);
@@ -835,6 +914,11 @@ impl App {
           }
         }
         _ => {
+          // Backspace drops a suggestion first; other editing drops it too.
+          if a == Action::DeleteBack && self.suggestion.take().is_some() {
+            return;
+          }
+          self.suggestion = None;
           self.edit.apply(a);
         }
       },
@@ -895,6 +979,10 @@ impl App {
       Mode::Pivot => self.run_pivot(a),
       Mode::Dedup => self.run_dedup(a),
       Mode::Split => self.run_split(a),
+      Mode::Calc => self.run_calc(a),
+      Mode::TableEdit => self.run_table(a),
+      Mode::GoalSeek => self.run_goal_seek(a),
+      Mode::Solver => self.run_solver(a),
       Mode::Pick { item } => self.run_pick(a, item),
     }
   }
@@ -1446,6 +1534,74 @@ impl App {
       Action::MergeCenter => self.merge(true),
       Action::Unmerge => self.unmerge(),
       Action::RemoveDuplicates => self.open_dedup(),
+      Action::FormatTable => self.open_table_dialog(),
+      Action::GroupRows | Action::GroupCols => self.group(a == Action::GroupRows),
+      Action::UngroupRows | Action::UngroupCols => self.ungroup(a == Action::UngroupRows),
+      Action::CollapseGroup => self.collapse_group(),
+      Action::ExpandGroup => {
+        let (r, c) = (self.cursor.row, self.cursor.col);
+        if !self.expand_before(true, r) && !self.expand_before(false, c) {
+          self.message = Some("No collapsed group next to the cursor".into());
+        }
+      }
+      Action::GoalSeek => {
+        let formula = self
+          .book
+          .raw(self.active_sheet, self.cursor)
+          .starts_with('=');
+        self.goal_dialog = Some(GoalSeekDialog {
+          target: if formula {
+            self.cursor.to_string()
+          } else {
+            String::new()
+          },
+          field: if formula { 1 } else { 0 },
+          ..GoalSeekDialog::default()
+        });
+        self.mode = Mode::GoalSeek;
+      }
+      Action::Solver => {
+        let d = self.solver_dialog.clone().unwrap_or(SolverDialog {
+          objective: String::new(),
+          goal: SolveGoal::Max,
+          value: String::new(),
+          variables: String::new(),
+          constraints: Default::default(),
+          field: 0,
+        });
+        self.solver_dialog = Some(d);
+        self.mode = Mode::Solver;
+      }
+      Action::RemoveTable => {
+        let sheet = self.active_sheet;
+        match self.book.table_at(sheet, self.cursor) {
+          Some(i) => {
+            let loc = self.location();
+            let old = self.book.sheets[sheet].tables.clone();
+            let mut new = old.clone();
+            let t = new.remove(i);
+            self.book.set_tables(sheet, new.clone());
+            self.history.record(
+              vec![Op::SetTables {
+                sheet: loc.sheet,
+                old,
+                new,
+              }],
+              loc,
+            );
+            self.message = Some(format!("Table {} converted to a range", t.name));
+          }
+          None => self.message = Some("The cursor is not in a table".into()),
+        }
+      }
+      Action::RefreshLinks => {
+        let n = self.book.refresh_links();
+        self.message = Some(format!("Reloaded {n} linked workbook(s)"));
+      }
+      Action::CalcOptions => {
+        self.calc_dialog = Some(CalcDialog::new(self.book.calc));
+        self.mode = Mode::Calc;
+      }
       Action::TextToColumns => self.open_split(),
       Action::NewPivot => self.open_pivot_dialog(None),
       Action::EditPivot => match self.pivot_at_cursor() {
@@ -1702,11 +1858,70 @@ impl App {
 
   /// Store the edit line in the cursor cell. A value its validation rule refuses (stop) is
   /// taken back and editing goes on (`false`); with a warning rule it is kept with a message.
+  /// The autocomplete suggestion for the typed text (like Excel's AutoComplete): the text
+  /// values of the filled cells right above and below the cursor in its column (up to the
+  /// first empty cell) that start with what was typed, case-insensitively; shown only when
+  /// they all complete to the same text. Not for formulas, numbers or with the cursor
+  /// inside the text.
+  fn suggest(&mut self) {
+    self.suggestion = None;
+    let typed = self.edit.as_string();
+    if !self.autocomplete
+      || self.edit.cursor != self.edit.text.len()
+      || typed.is_empty()
+      || typed.starts_with(['=', '\''])
+      || typed
+        .chars()
+        .all(|c| c.is_ascii_digit() || ".,-+%$ ".contains(c))
+    {
+      return;
+    }
+    let (sheet, cell) = (self.active_sheet, self.cursor);
+    let low = typed.to_lowercase();
+    let mut found: Option<String> = None;
+    let mut ambiguous = false;
+    let mut visit = |row: u32| -> bool {
+      let a = CellAddr::new(cell.col, row);
+      if self.book.raw(sheet, a).is_empty() {
+        return false;
+      }
+      if let Value::Text(t) = self.book.value(sheet, a)
+        && t.chars().count() > typed.chars().count()
+        && t.to_lowercase().starts_with(&low)
+      {
+        match &found {
+          Some(f) if f.to_lowercase() != t.to_lowercase() => ambiguous = true,
+          Some(_) => {}
+          None => found = Some(t.to_string()),
+        }
+      }
+      true
+    };
+    let mut row = cell.row;
+    while row > 0 && cell.row - row < 10_000 && visit(row - 1) {
+      row -= 1;
+    }
+    let mut row = cell.row + 1;
+    while row - cell.row < 10_000 && visit(row) {
+      row += 1;
+    }
+    if ambiguous {
+      return;
+    }
+    self.suggestion = found;
+  }
+
   fn commit_edit(&mut self) -> bool {
     let text = self.edit.as_string();
     let loc = self.location();
     let mut ops = Vec::new();
     let (sheet, cell) = (self.active_sheet, self.cursor);
+    // Typing right below a table (or right of its header) makes it bigger.
+    if !text.is_empty()
+      && let Some(op) = self.grow_table(sheet, cell)
+    {
+      ops.push(op);
+    }
     self.store_typed(&mut ops, sheet, cell, &text);
     if let Some(rule) = self.book.validation_at(sheet, cell).cloned()
       && !self.book.validation_ok(sheet, &rule, cell)
@@ -2309,6 +2524,671 @@ impl App {
       loc,
     );
     self.message = Some("Cells unmerged".into());
+  }
+
+  // ---- outline groups
+
+  /// Replace a sheet's groups as one undo step.
+  fn set_groups(&mut self, rows: Vec<crate::workbook::Group>, cols: Vec<crate::workbook::Group>) {
+    let loc = self.location();
+    let s = &mut self.book.sheets[self.active_sheet];
+    let old = (s.row_groups.clone(), s.col_groups.clone());
+    s.row_groups = rows.clone();
+    s.col_groups = cols.clone();
+    self.history.record(
+      vec![Op::SetGroups {
+        sheet: loc.sheet,
+        old,
+        new: (rows, cols),
+      }],
+      loc,
+    );
+  }
+
+  /// Group the selection's rows (or columns): nested in or apart from other groups, at most
+  /// 7 levels.
+  fn group(&mut self, rows: bool) {
+    let (lo, hi) = self.selection();
+    let (a, b) = if rows {
+      (lo.row, hi.row)
+    } else {
+      (lo.col, hi.col)
+    };
+    let s = &self.book.sheets[self.active_sheet];
+    let list = if rows { &s.row_groups } else { &s.col_groups };
+    if list.iter().any(|g| g.lo == a && g.hi == b) {
+      self.message = Some("Already grouped".into());
+      return;
+    }
+    let partly = list
+      .iter()
+      .any(|g| g.lo <= b && g.hi >= a && !(g.lo <= a && g.hi >= b) && !(a <= g.lo && b >= g.hi));
+    if partly {
+      self.message = Some("A group must lie inside another group or apart from it".into());
+      return;
+    }
+    if (a..=b).any(|i| list.iter().filter(|g| g.contains(i)).count() >= 7) {
+      self.message = Some("At most 7 levels of groups".into());
+      return;
+    }
+    let (mut rg, mut cg) = (s.row_groups.clone(), s.col_groups.clone());
+    let g = crate::workbook::Group {
+      lo: a,
+      hi: b,
+      collapsed: false,
+    };
+    if rows {
+      rg.push(g)
+    } else {
+      cg.push(g)
+    }
+    self.set_groups(rg, cg);
+    let what = if rows {
+      format!("rows {}-{}", a + 1, b + 1)
+    } else {
+      format!("columns {}-{}", col_to_letters(a), col_to_letters(b))
+    };
+    self.message = Some(format!("Grouped {what}"));
+  }
+
+  /// Remove the innermost group of rows (columns) at the cursor.
+  fn ungroup(&mut self, rows: bool) {
+    let i = if rows {
+      self.cursor.row
+    } else {
+      self.cursor.col
+    };
+    let s = &self.book.sheets[self.active_sheet];
+    let (mut rg, mut cg) = (s.row_groups.clone(), s.col_groups.clone());
+    let list = if rows { &mut rg } else { &mut cg };
+    let Some(k) = (0..list.len())
+      .filter(|k| list[*k].contains(i))
+      .min_by_key(|k| list[*k].hi - list[*k].lo)
+    else {
+      self.message = Some("No group here".into());
+      return;
+    };
+    list.remove(k);
+    self.set_groups(rg, cg);
+    self.message = Some("Ungrouped".into());
+  }
+
+  /// Collapse the innermost expanded group around the cursor (rows first, then columns);
+  /// the cursor goes to the row (column) after it.
+  fn collapse_group(&mut self) {
+    let s = &self.book.sheets[self.active_sheet];
+    let (mut rg, mut cg) = (s.row_groups.clone(), s.col_groups.clone());
+    let pick = |list: &[crate::workbook::Group], i: u32| {
+      (0..list.len())
+        .filter(|k| !list[*k].collapsed && list[*k].contains(i))
+        .min_by_key(|k| list[*k].hi - list[*k].lo)
+    };
+    if let Some(k) = pick(&rg, self.cursor.row) {
+      rg[k].collapsed = true;
+      let next = rg[k].hi + 1;
+      self.set_groups(rg, cg);
+      self.anchor = None;
+      self.cursor.row = next;
+    } else if let Some(k) = pick(&cg, self.cursor.col) {
+      cg[k].collapsed = true;
+      let next = cg[k].hi + 1;
+      self.set_groups(rg, cg);
+      self.anchor = None;
+      self.cursor.col = next;
+    } else {
+      self.message = Some("No group at the cursor".into());
+    }
+  }
+
+  /// Expand the collapsed groups ending right before row (column) `i`; false if none.
+  fn expand_before(&mut self, rows: bool, i: u32) -> bool {
+    let s = &self.book.sheets[self.active_sheet];
+    let (mut rg, mut cg) = (s.row_groups.clone(), s.col_groups.clone());
+    let list = if rows { &mut rg } else { &mut cg };
+    // The outermost one first: inner collapsed groups stay collapsed.
+    let Some(k) = (0..list.len())
+      .filter(|k| list[*k].collapsed && list[*k].hi + 1 == i)
+      .max_by_key(|k| list[*k].hi - list[*k].lo)
+    else {
+      return false;
+    };
+    list[k].collapsed = false;
+    self.set_groups(rg, cg);
+    true
+  }
+
+  // ---- goal seek and solver
+
+  fn run_goal_seek(&mut self, a: Action) {
+    let Some(d) = self.goal_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogDelete => {
+        d.text().pop();
+      }
+      Action::DialogCancel => {
+        self.goal_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      Action::DialogOk => {
+        let d = d.clone();
+        match self.goal_seek(&d) {
+          Ok(msg) => {
+            self.goal_dialog = None;
+            self.mode = Mode::Navigate;
+            self.message = Some(msg);
+          }
+          Err(e) => self.message = Some(e),
+        }
+      }
+      _ => {}
+    }
+  }
+
+  /// A cell of the active sheet from dialog text.
+  fn cell_arg(text: &str, what: &str) -> Result<CellAddr, String> {
+    CellAddr::parse(&text.trim().replace('$', "").to_ascii_uppercase())
+      .ok_or_else(|| format!("{what}: not a cell: {text}"))
+  }
+
+  /// A number typed in a dialog (configured separators, dates, ...).
+  fn number_arg(&self, text: &str, what: &str) -> Result<f64, String> {
+    let t = self
+      .numbers
+      .canonicalize(text.trim())
+      .unwrap_or(text.trim().to_string());
+    match Value::from_literal(&t) {
+      Value::Number(n) => Ok(n),
+      _ => Err(format!("{what}: not a number: {text}")),
+    }
+  }
+
+  /// A number rounded to 12 significant digits (cleaner cell content).
+  fn tidy(v: f64) -> String {
+    let r: f64 = format!("{v:.11e}").parse().unwrap_or(v);
+    transfer::number_text(if r.abs() < 1e-12 { 0.0 } else { r })
+  }
+
+  /// Goal seek: change one constant cell until a formula cell has the wanted value; the
+  /// result is one undo step (nothing changes when no value is found).
+  fn goal_seek(&mut self, d: &GoalSeekDialog) -> Result<String, String> {
+    let sheet = self.active_sheet;
+    let target = Self::cell_arg(&d.target, "Set cell")?;
+    let goal = self.number_arg(&d.value, "To value")?;
+    let var = Self::cell_arg(&d.changing, "By changing")?;
+    if !self.book.raw(sheet, target).starts_with('=') {
+      return Err(format!("{target} must hold a formula"));
+    }
+    let old = self.book.raw(sheet, var).to_string();
+    if old.starts_with('=') {
+      return Err(format!("{var} must hold a value, not a formula"));
+    }
+    let x0 = self.book.value(sheet, var).as_number().unwrap_or(0.0);
+    let book = &mut self.book;
+    let mut f = |x: f64| {
+      book.set_cell(sheet, var, &transfer::number_text(x));
+      book.value(sheet, target).as_number().unwrap_or(f64::NAN) - goal
+    };
+    let found = crate::solver::goal_seek(&mut f, x0, goal);
+    self.book.set_cell(sheet, var, &old);
+    let Some(x) = found else {
+      return Err(format!(
+        "Goal seek found no value of {var} that makes {target} = {goal}"
+      ));
+    };
+    let loc = self.location();
+    let mut ops = Vec::new();
+    self.set_cell_op(&mut ops, sheet, var, &Self::tidy(x));
+    self.history.record(ops, loc);
+    Ok(format!(
+      "Goal seek: {var} = {}, {target} = {}",
+      Self::tidy(x),
+      self.book.value(sheet, target).display()
+    ))
+  }
+
+  fn run_solver(&mut self, a: Action) {
+    let Some(d) = self.solver_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogDelete => {
+        if let Some(t) = d.text() {
+          t.pop();
+        }
+      }
+      Action::DialogCancel => self.mode = Mode::Navigate,
+      Action::DialogOk => {
+        let d = d.clone();
+        match self.solve(&d) {
+          Ok(msg) => {
+            self.mode = Mode::Navigate;
+            self.message = Some(msg);
+          }
+          Err(e) => self.message = Some(e),
+        }
+      }
+      _ => {}
+    }
+  }
+
+  /// Solver: change the variable cells to make the objective cell as large / small as
+  /// possible (or equal to a value) while the constraints hold. Nelder–Mead on the
+  /// objective plus growing penalties for violated constraints; one undo step, nothing
+  /// changes when no values meeting the constraints are found.
+  fn solve(&mut self, d: &SolverDialog) -> Result<String, String> {
+    let sheet = self.active_sheet;
+    let objective = Self::cell_arg(&d.objective, "Objective")?;
+    if !self.book.raw(sheet, objective).starts_with('=') {
+      return Err(format!("The objective {objective} must hold a formula"));
+    }
+    let goal_value = match d.goal {
+      SolveGoal::Value => Some(self.number_arg(&d.value, "Value")?),
+      _ => None,
+    };
+    let (vlo, vhi) =
+      crate::file::parse_range(&d.variables.trim().replace('$', "").to_ascii_uppercase())
+        .ok_or_else(|| format!("Variable cells: not a range: {}", d.variables))?;
+    let vars: Vec<CellAddr> = (vlo.row..=vhi.row)
+      .flat_map(|r| (vlo.col..=vhi.col).map(move |c| CellAddr::new(c, r)))
+      .collect();
+    if vars.len() > 200 {
+      return Err("At most 200 variable cells".into());
+    }
+    if let Some(a) = vars
+      .iter()
+      .find(|a| self.book.raw(sheet, **a).starts_with('='))
+    {
+      return Err(format!("Variable cell {a} holds a formula"));
+    }
+    // Constraints: cell or range, operator, number or cell.
+    enum Rhs {
+      Num(f64),
+      Cell(CellAddr),
+    }
+    let mut cons: Vec<(Vec<CellAddr>, &str, Rhs)> = Vec::new();
+    for text in d
+      .constraints
+      .iter()
+      .map(|c| c.trim())
+      .filter(|c| !c.is_empty())
+    {
+      let (lhs, op, rhs) = ["<=", ">=", "="]
+        .iter()
+        .find_map(|op| text.split_once(op).map(|(l, r)| (l, *op, r)))
+        .ok_or_else(|| format!("Constraint '{text}': use <=, >= or ="))?;
+      let (lo, hi) = crate::file::parse_range(&lhs.trim().replace('$', "").to_ascii_uppercase())
+        .ok_or_else(|| format!("Constraint '{text}': not a cell or range: {lhs}"))?;
+      let cells = (lo.row..=hi.row)
+        .flat_map(|r| (lo.col..=hi.col).map(move |c| CellAddr::new(c, r)))
+        .collect();
+      let rhs = match Self::cell_arg(rhs, "") {
+        Ok(a) => Rhs::Cell(a),
+        Err(_) => Rhs::Num(self.number_arg(rhs, &format!("Constraint '{text}'"))?),
+      };
+      cons.push((cells, op, rhs));
+    }
+    let originals: Vec<String> = vars
+      .iter()
+      .map(|a| self.book.raw(sheet, *a).to_string())
+      .collect();
+    let x0: Vec<f64> = vars
+      .iter()
+      .map(|a| self.book.value(sheet, *a).as_number().unwrap_or(0.0))
+      .collect();
+    // Largest relative violation of the constraints at the current values.
+    let violation = |book: &Workbook| -> f64 {
+      let num = |a: CellAddr| book.value(sheet, a).as_number().unwrap_or(f64::NAN);
+      let mut worst: f64 = 0.0;
+      for (cells, op, rhs) in &cons {
+        let r = match rhs {
+          Rhs::Num(n) => *n,
+          Rhs::Cell(a) => num(*a),
+        };
+        for a in cells {
+          let v = num(*a);
+          let d = match *op {
+            "<=" => v - r,
+            ">=" => r - v,
+            _ => (v - r).abs(),
+          };
+          let d = if d.is_nan() {
+            f64::INFINITY
+          } else {
+            d.max(0.0)
+          };
+          worst = worst.max(d / (1.0 + r.abs()));
+        }
+      }
+      worst
+    };
+    let mut best = x0.clone();
+    for weight in [1e2, 1e5, 1e8, 1e11] {
+      let book = &mut self.book;
+      let mut f = |x: &[f64]| -> f64 {
+        for (a, v) in vars.iter().zip(x) {
+          book.set_cell(sheet, *a, &transfer::number_text(*v));
+        }
+        let obj = book.value(sheet, objective).as_number().unwrap_or(f64::NAN);
+        let base = match (d.goal, goal_value) {
+          (SolveGoal::Max, _) => -obj,
+          (SolveGoal::Min, _) => obj,
+          (_, Some(t)) => (obj - t).powi(2),
+          _ => obj,
+        };
+        let v = violation(book);
+        base + weight * v * v * (1.0 + base.abs())
+      };
+      let max_evals = 3000 + 600 * vars.len();
+      best = crate::solver::minimize(&mut f, &best, max_evals).0;
+    }
+    // Check the result, then put the old values back and apply it as one step.
+    for (a, v) in vars.iter().zip(&best) {
+      self.book.set_cell(sheet, *a, &Self::tidy(*v));
+    }
+    let feasible = violation(&self.book) <= 1e-6;
+    let reached = self.book.value(sheet, objective).display();
+    for (a, old) in vars.iter().zip(&originals) {
+      self.book.set_cell(sheet, *a, old);
+    }
+    if !feasible {
+      return Err("Solver found no values that meet all constraints".into());
+    }
+    let loc = self.location();
+    let mut ops = Vec::new();
+    for (a, v) in vars.iter().zip(&best) {
+      self.set_cell_op(&mut ops, sheet, *a, &Self::tidy(*v));
+    }
+    self.history.record(ops, loc);
+    Ok(format!(
+      "Solver: {objective} = {reached} ({} undoes)",
+      self.hint(Action::Undo).unwrap_or_default()
+    ))
+  }
+
+  // ---- tables
+
+  /// Format as table: edit the table at the cursor, or make one of the selection (or the
+  /// table around the cursor) with a new name.
+  fn open_table_dialog(&mut self) {
+    let sheet = self.active_sheet;
+    let d = match self.book.table_at(sheet, self.cursor) {
+      Some(i) => {
+        let t = &self.book.sheets[sheet].tables[i];
+        TableDialog {
+          range: format!("{}:{}", t.lo, t.hi),
+          name: t.name.clone(),
+          totals: t.totals,
+          banded: t.banded,
+          field: TableDialog::NAME,
+          editing: Some(i),
+        }
+      }
+      None => {
+        let (lo, hi) = if self.has_range() {
+          self.selection()
+        } else {
+          self.current_region(self.cursor)
+        };
+        if lo.row == hi.row {
+          self.message = Some("Select a range with a header row and data below it".into());
+          return;
+        }
+        let mut k = 1;
+        while self.book.table_named(&format!("Table{k}")).is_some() {
+          k += 1;
+        }
+        TableDialog {
+          range: format!("{lo}:{hi}"),
+          name: format!("Table{k}"),
+          totals: false,
+          banded: true,
+          field: TableDialog::NAME,
+          editing: None,
+        }
+      }
+    };
+    self.table_dialog = Some(d);
+    self.mode = Mode::TableEdit;
+  }
+
+  fn run_table(&mut self, a: Action) {
+    let Some(d) = self.table_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft | Action::DialogRight => d.toggle(),
+      Action::DialogDelete => d.delete(),
+      Action::DialogCancel => {
+        self.table_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      Action::DialogOk => {
+        let d = d.clone();
+        match self.apply_table(&d) {
+          Ok(msg) => {
+            self.table_dialog = None;
+            self.mode = Mode::Navigate;
+            self.message = Some(msg);
+          }
+          Err(e) => self.message = Some(e),
+        }
+      }
+      _ => {}
+    }
+  }
+
+  /// OK in the table dialog: check the name and range, add or change the table; the totals
+  /// row is added below the data (with "Total" and SUBTOTAL formulas) or removed. A renamed
+  /// table's references in formulas follow. One undo step.
+  fn apply_table(&mut self, d: &TableDialog) -> Result<String, String> {
+    let sheet = self.active_sheet;
+    let name = d.name.trim().to_string();
+    if !crate::table::Table::valid_name(&name) {
+      return Err(format!("Invalid table name: {name}"));
+    }
+    let taken = self.book.sheets.iter().enumerate().any(|(si, s)| {
+      s.tables.iter().enumerate().any(|(ti, t)| {
+        t.name.eq_ignore_ascii_case(&name) && !(si == sheet && Some(ti) == d.editing)
+      })
+    }) || self
+      .book
+      .names
+      .iter()
+      .any(|n| n.name.eq_ignore_ascii_case(&name));
+    if taken {
+      return Err(format!("The name {name} is already used"));
+    }
+    let (lo, mut hi) = crate::file::parse_range(&d.range.trim().to_ascii_uppercase())
+      .ok_or_else(|| format!("Invalid range: {}", d.range))?;
+    let old_table = d.editing.map(|i| self.book.sheets[sheet].tables[i].clone());
+    let had_totals = old_table.as_ref().is_some_and(|t| t.totals);
+    let loc = self.location();
+    let mut ops = Vec::new();
+    // The totals row: switched on below the data, switched off removes it.
+    if d.totals && !had_totals {
+      let row = hi.row + 1;
+      if (lo.col..=hi.col).any(|c| !self.book.raw(sheet, CellAddr::new(c, row)).is_empty()) {
+        return Err(format!("The totals row needs row {} to be empty", row + 1));
+      }
+      hi.row = row;
+    } else if !d.totals && had_totals {
+      for c in lo.col..=hi.col {
+        self.set_cell_op(&mut ops, sheet, CellAddr::new(c, hi.row), "");
+      }
+      hi.row -= 1;
+    }
+    if hi.row <= lo.row + u32::from(d.totals) {
+      for op in ops.iter().rev() {
+        op.revert(&mut self.book);
+      }
+      return Err("A table needs a header row and data below it".into());
+    }
+    let overlaps = self.book.sheets[sheet]
+      .tables
+      .iter()
+      .enumerate()
+      .any(|(i, t)| {
+        Some(i) != d.editing
+          && t.lo.col <= hi.col
+          && t.hi.col >= lo.col
+          && t.lo.row <= hi.row
+          && t.hi.row >= lo.row
+      });
+    if overlaps {
+      for op in ops.iter().rev() {
+        op.revert(&mut self.book);
+      }
+      return Err("The range overlaps another table".into());
+    }
+    let table = crate::table::Table {
+      name: name.clone(),
+      lo,
+      hi,
+      totals: d.totals,
+      banded: d.banded,
+    };
+    let old = self.book.sheets[sheet].tables.clone();
+    let mut new = old.clone();
+    match d.editing {
+      Some(i) => new[i] = table.clone(),
+      None => new.push(table.clone()),
+    }
+    self.book.set_tables(sheet, new.clone());
+    ops.push(Op::SetTables {
+      sheet: loc.sheet,
+      old,
+      new,
+    });
+    // Totals formulas: "Total" in the first column, SUBTOTAL of each other column.
+    if d.totals && !had_totals {
+      let headers = self.book.table_headers(sheet, &table);
+      let (d0, d1) = table.data_rows();
+      for (k, h) in headers.iter().enumerate() {
+        let col = lo.col + k as u32;
+        let numeric = (d0..=d1).any(|r| {
+          matches!(
+            self.book.value(sheet, CellAddr::new(col, r)),
+            Value::Number(_)
+          )
+        });
+        let content = if k == 0 {
+          "Total".to_string()
+        } else if numeric {
+          format!("=SUBTOTAL(109,{name}[{h}])")
+        } else {
+          continue;
+        };
+        self.set_cell_op(&mut ops, sheet, CellAddr::new(col, hi.row), &content);
+      }
+    }
+    // A renamed table: formulas follow.
+    if let Some(t) = &old_table
+      && !t.name.eq_ignore_ascii_case(&name)
+    {
+      let (oldn, newn) = (t.name.clone(), name.clone());
+      let more = self
+        .rewrite_formulas(|_, _, src| crate::formula::rename_table_references(src, &oldn, &newn));
+      ops.extend(more);
+    }
+    self.history.record(ops, loc);
+    Ok(match old_table {
+      Some(_) => format!("Table {name} changed"),
+      None => format!("Table {name}: {}:{}", lo, hi),
+    })
+  }
+
+  /// A value typed right below a table (or right of its header) extends it; returns the op.
+  fn grow_table(&mut self, sheet: usize, a: CellAddr) -> Option<Op> {
+    let tables = &self.book.sheets[sheet].tables;
+    let i = tables.iter().position(|t| {
+      (!t.totals && a.row == t.hi.row + 1 && (t.lo.col..=t.hi.col).contains(&a.col))
+        || (a.row == t.lo.row && a.col == t.hi.col + 1)
+    })?;
+    let old = tables.clone();
+    let mut new = old.clone();
+    let t = &mut new[i];
+    if a.row == t.lo.row {
+      t.hi.col += 1;
+    } else {
+      t.hi.row += 1;
+    }
+    let overlaps = new.iter().enumerate().any(|(k, o)| {
+      k != i
+        && o.lo.col <= new[i].hi.col
+        && o.hi.col >= new[i].lo.col
+        && o.lo.row <= new[i].hi.row
+        && o.hi.row >= new[i].lo.row
+    });
+    if overlaps {
+      return None;
+    }
+    self.book.set_tables(sheet, new.clone());
+    Some(Op::SetTables {
+      sheet: self.book.sheets[sheet].id,
+      old,
+      new,
+    })
+  }
+
+  /// Keys of the calculation options dialog: OK stores them (one undo step) and
+  /// recalculates.
+  fn run_calc(&mut self, a: Action) {
+    let Some(d) = self.calc_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_field(1),
+      Action::DialogPrev => d.move_field(-1),
+      Action::DialogLeft | Action::DialogRight if d.field == CalcDialog::ITERATIVE => {
+        d.iterative = !d.iterative;
+      }
+      Action::DialogDelete => d.delete(),
+      Action::DialogCancel => {
+        self.calc_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      Action::DialogOk => {
+        let new = match d.result() {
+          Ok(c) => c,
+          Err(e) => {
+            self.message = Some(e);
+            return;
+          }
+        };
+        self.calc_dialog = None;
+        self.mode = Mode::Navigate;
+        let old = self.book.calc;
+        if old != new {
+          let loc = self.location();
+          self.book.set_calc(new);
+          self.history.record(vec![Op::SetCalc { old, new }], loc);
+        }
+        self.message = Some(if new.iterative {
+          format!(
+            "Iterative calculation on ({} iterations, change below {})",
+            new.max_iterations,
+            crate::transfer::number_text(new.max_change)
+          )
+        } else {
+          "Iterative calculation off".into()
+        });
+      }
+      _ => {}
+    }
   }
 
   // ---- remove duplicates, text to columns
@@ -4640,6 +5520,7 @@ impl App {
     self.history.set_limit(s.undo_limit);
     self.key_timeout = s.key_timeout;
     self.system_clipboard = s.system_clipboard;
+    self.autocomplete = s.autocomplete;
     if s.mouse != self.mouse {
       self.mouse = s.mouse;
       self.outbox.push(mouse_sequence(s.mouse));
@@ -4755,6 +5636,22 @@ impl App {
       MouseEventKind::Down(MouseButton::Left) => {
         self.message = None;
         self.drag = None;
+        // A `+` marker of a collapsed group in the row or column header expands it.
+        let l = &self.table_layout;
+        if let Some(&(_, x0, _)) = l.cols.first()
+          && x < x0
+          && let Some(&(row, _)) = l.rows.iter().find(|(_, ry)| *ry == y)
+        {
+          self.expand_before(true, row);
+          return;
+        }
+        if let Some(&(_, y0)) = l.rows.first()
+          && y + 1 == y0
+          && let Some(&(col, _, _)) = l.cols.iter().find(|(_, cx, w)| x >= *cx && x < cx + w)
+        {
+          self.expand_before(false, col);
+          return;
+        }
         let Some((addr, vx)) = self.hit(x, y) else {
           return;
         };
@@ -5802,6 +6699,12 @@ impl App {
       Ok(()) => {
         self.history.mark_saved();
         self.message = Some(format!("Saved {}", path.display()));
+        // Saved to another folder: linked workbooks are looked up from there now.
+        let dir = path.parent().map(Path::to_path_buf);
+        if self.book.base_dir != dir {
+          self.book.base_dir = dir;
+          self.book.refresh_links();
+        }
       }
       Err(e) => self.message = Some(format!("{e:#}")),
     }
@@ -5962,6 +6865,403 @@ mod tests {
     press(&mut app, "ctrl+z");
     assert!(app.book.format(0, addr("B2")).is_empty(), "one undo step");
     assert_eq!(app.book.format(0, addr("A1")).bold, Some(true));
+  }
+
+  #[test]
+  fn autocomplete_from_the_column() {
+    let mut app = app();
+    fill(
+      &mut app,
+      "A",
+      &["Apple", "Banana", "Apricot", "Banana split", "", "Avocado"],
+    );
+    // Below the list: "ba" matches Banana and Banana split -> ambiguous; "ap" too.
+    app.cursor = addr("A5");
+    chars(&mut app, "ap");
+    assert_eq!(app.suggestion, None, "Apple and Apricot");
+    chars(&mut app, "r");
+    assert_eq!(app.suggestion.as_deref(), Some("Apricot"));
+    press(&mut app, "enter");
+    assert_eq!(
+      app.book.raw(0, addr("A5")),
+      "Apricot",
+      "the stored spelling"
+    );
+    // "Av" is below the empty row: not part of the list. (A5 is now filled, so A7 sees
+    // A1..A6 only through filled neighbours: A6 Avocado.)
+    app.cursor = addr("A7");
+    chars(&mut app, "b");
+    assert_eq!(
+      app.suggestion, None,
+      "A1..A6 now connected: Banana, Banana split"
+    );
+    press(&mut app, "esc");
+    app.cursor = addr("A7");
+    chars(&mut app, "AVO");
+    assert_eq!(app.suggestion.as_deref(), Some("Avocado"));
+    assert!(crate::ui::tests_screen(&mut app, 40, 6)[1].contains("AVOcado"));
+    // Backspace drops the suggestion and keeps the text.
+    press(&mut app, "backspace");
+    assert_eq!(
+      (app.edit.as_string().as_str(), app.suggestion.as_deref()),
+      ("AVO", None)
+    );
+    press(&mut app, "enter");
+    assert_eq!(app.book.raw(0, addr("A7")), "AVO");
+    // Formulas and numbers get no suggestion; nor with the setting off.
+    app.cursor = addr("A8");
+    chars(&mut app, "=A");
+    assert_eq!(app.suggestion, None);
+    press(&mut app, "esc");
+    app.autocomplete = false;
+    chars(&mut app, "Avo");
+    assert_eq!(app.suggestion, None);
+  }
+
+  #[test]
+  fn outline_groups() {
+    let mut app = app();
+    fill(&mut app, "A", &["1", "2", "3", "4", "5", "6"]);
+    // Group rows 2-4, and row 3 inside it; a partly overlapping group is refused.
+    app.anchor = Some(addr("A2"));
+    app.cursor = addr("A4");
+    press(&mut app, "ctrl+space z g");
+    app.anchor = None;
+    app.cursor = addr("A3");
+    press(&mut app, "ctrl+space z g");
+    assert_eq!(app.book.sheets[0].row_groups.len(), 2);
+    app.anchor = Some(addr("A4"));
+    app.cursor = addr("A6");
+    press(&mut app, "ctrl+space z g");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("inside another group")
+    );
+    // Collapse the innermost (row 3) at the cursor, then the outer one from row 2.
+    app.anchor = None;
+    app.cursor = addr("A3");
+    press(&mut app, "ctrl+space z -");
+    assert!(app.book.row_hidden(0, 2));
+    assert_eq!(app.cursor, addr("A4"), "after the group");
+    app.cursor = addr("A2");
+    press(&mut app, "ctrl+space z -");
+    assert!((1..=3).all(|r| app.book.row_hidden(0, r)));
+    assert_eq!(app.cursor, addr("A5"));
+    assert!(app.book.after_collapsed(0, 4, true));
+    // On screen: `+` in the row header of row 5, rows 2-4 gone.
+    let lines = crate::ui::tests_screen(&mut app, 40, 10);
+    assert!(lines[4].starts_with("+  5 "), "{lines:#?}");
+    assert!(lines[3].starts_with("   1 "), "{lines:#?}");
+    // Expand the outer group; the inner one stays collapsed.
+    press(&mut app, "ctrl+space z +");
+    assert!(!app.book.row_hidden(0, 1) && app.book.row_hidden(0, 2));
+    // Columns: group B:C and collapse it.
+    app.anchor = Some(addr("B1"));
+    app.cursor = addr("C1");
+    press(&mut app, "ctrl+space z G");
+    app.anchor = None;
+    app.cursor = addr("B1");
+    press(&mut app, "ctrl+space z -");
+    assert!(app.book.col_hidden(0, 1) && app.book.col_hidden(0, 2));
+    assert_eq!(app.book.col_x(0, 3), 10, "B and C take no room");
+    assert_eq!(app.cursor, addr("D1"));
+    // The file keeps them; undo; ungroup.
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(
+      yaml.contains("  row_groups:\n  - 2:4\n  - 3:3-\n  column_groups:\n  - B:C-\n"),
+      "{yaml}"
+    );
+    let back = file::from_yaml(&yaml).unwrap();
+    assert_eq!(back.sheets[0].row_groups, app.book.sheets[0].row_groups);
+    press(&mut app, "ctrl+z");
+    assert!(!app.book.col_hidden(0, 1));
+    app.cursor = addr("A3");
+    press(&mut app, "ctrl+space z x");
+    assert_eq!(
+      app.book.sheets[0].row_groups.len(),
+      1,
+      "the innermost one went"
+    );
+  }
+
+  #[test]
+  fn goal_seek_and_solver() {
+    let mut app = app();
+    app.book.set_cell(0, addr("A1"), "10");
+    app.book.set_cell(0, addr("B1"), "=A1*A1+3");
+    app.cursor = addr("B1");
+    press(&mut app, "ctrl+space d g");
+    assert_eq!(app.mode, Mode::GoalSeek);
+    assert_eq!(app.goal_dialog.as_ref().unwrap().target, "B1", "preset");
+    chars(&mut app, "52");
+    press(&mut app, "down");
+    chars(&mut app, "A1");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    assert_eq!(app.book.raw(0, addr("A1")), "7");
+    assert_eq!(app.book.value(0, addr("B1")).display(), "52");
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.raw(0, addr("A1")), "10", "one undo step");
+    // No solution: nothing changes.
+    press(&mut app, "ctrl+space d g");
+    let d = app.goal_dialog.as_mut().unwrap();
+    d.value = "1".into();
+    d.changing = "A1".into();
+    press(&mut app, "enter");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Goal seek found no value")
+    );
+    assert_eq!(app.book.raw(0, addr("A1")), "10");
+    press(&mut app, "esc");
+    // Solver: maximize 3x + 2y with x + y <= 4, x + 3y <= 6, x, y >= 0 (optimum 12 at 4, 0).
+    app.book.set_cell(0, addr("D1"), "0");
+    app.book.set_cell(0, addr("D2"), "0");
+    app.book.set_cell(0, addr("D3"), "=3*D1+2*D2");
+    app.book.set_cell(0, addr("D4"), "=D1+D2");
+    app.book.set_cell(0, addr("D5"), "=D1+3*D2");
+    press(&mut app, "ctrl+space d o");
+    assert_eq!(app.mode, Mode::Solver);
+    let d = app.solver_dialog.as_mut().unwrap();
+    d.objective = "D3".into();
+    d.variables = "D1:D2".into();
+    d.constraints = [
+      "D1:D2 >= 0".into(),
+      "D4 <= 4".into(),
+      "D5 <= 6".into(),
+      String::new(),
+    ];
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    let n = |app: &App, a: &str| app.book.value(0, addr(a)).as_number().unwrap();
+    assert!((n(&app, "D3") - 12.0).abs() < 1e-3, "{}", n(&app, "D3"));
+    assert!((n(&app, "D1") - 4.0).abs() < 1e-3 && n(&app, "D2").abs() < 1e-3);
+    assert!(n(&app, "D4") <= 4.0 + 1e-6);
+    // A value goal: x such that 3x + 2y = 6 with y fixed at 0 (only D1 changes).
+    press(&mut app, "ctrl+z ctrl+space d o");
+    let d = app.solver_dialog.as_mut().unwrap();
+    d.goal = SolveGoal::Value;
+    d.value = "6".into();
+    d.variables = "D1".into();
+    d.constraints = Default::default();
+    press(&mut app, "enter");
+    assert!((n(&app, "D3") - 6.0).abs() < 1e-6, "{}", n(&app, "D3"));
+    // Impossible constraints: nothing changes.
+    press(&mut app, "ctrl+z ctrl+space d o");
+    let d = app.solver_dialog.as_mut().unwrap();
+    d.goal = SolveGoal::Max;
+    d.constraints = [
+      "D1 >= 5".into(),
+      "D1 <= 1".into(),
+      String::new(),
+      String::new(),
+    ];
+    press(&mut app, "enter");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("no values that meet")
+    );
+    assert_eq!(app.book.raw(0, addr("D1")), "0");
+  }
+
+  #[test]
+  fn tables_and_structured_references() {
+    let mut app = app();
+    fill(&mut app, "A", &["Item", "pen", "ink", "pad"]);
+    fill(&mut app, "B", &["Price", "2", "5", "3"]);
+    app.cursor = addr("A2");
+    press(&mut app, "ctrl+space d b");
+    assert_eq!(app.mode, Mode::TableEdit);
+    assert_eq!(app.table_dialog.as_ref().unwrap().name, "Table1");
+    // Name it Shop, with a totals row.
+    let d = app.table_dialog.as_mut().unwrap();
+    d.name = "Shop".into();
+    d.totals = true;
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    let t = app.book.sheets[0].tables[0].clone();
+    assert_eq!((t.lo, t.hi), (addr("A1"), addr("B5")), "a totals row below");
+    assert_eq!(app.book.raw(0, addr("A5")), "Total");
+    assert_eq!(app.book.raw(0, addr("B5")), "=SUBTOTAL(109,Shop[Price])");
+    let v = |app: &App, a: &str| app.book.value(0, addr(a)).display();
+    assert_eq!(v(&app, "B5"), "10");
+    // Structured references.
+    let set = |app: &mut App, a: &str, f: &str| {
+      app.book.set_cell(0, addr(a), f);
+      app.book.value(0, addr(a)).display()
+    };
+    assert_eq!(set(&mut app, "D1", "=SUM(Shop[Price])"), "10");
+    assert_eq!(set(&mut app, "D2", "=COUNTA(Shop)"), "6", "the data part");
+    assert_eq!(set(&mut app, "D3", "=Shop[[#Totals],[Price]]"), "10");
+    assert_eq!(set(&mut app, "D4", "=ROWS(Shop[#All])"), "5");
+    assert_eq!(set(&mut app, "D5", "=Shop[Cost]"), "#REF!");
+    assert_eq!(set(&mut app, "D6", "=Nope[Price]"), "#NAME?");
+    assert_eq!(set(&mut app, "C3", "=Shop[@Price]*10"), "50", "this row");
+    // Header and banding look.
+    assert_eq!(app.book.display_format(0, addr("A1")).bold, Some(true));
+    assert!(app.book.table_band(0, addr("A3")) && !app.book.table_band(0, addr("A2")));
+    // The AutoFilter hides a row: SUBTOTAL leaves it out.
+    app.book.sheets[0].filter = Some(crate::filter::AutoFilter::new(addr("A1"), addr("B4")));
+    app.book.sheets[0].filter.as_mut().unwrap().columns.insert(
+      0,
+      crate::filter::ColumnFilter {
+        values: None,
+        condition: "<>ink".into(),
+      },
+    );
+    app.book.rebuild();
+    assert_eq!(v(&app, "B5"), "5");
+    app.book.sheets[0].filter = None;
+    app.book.rebuild();
+    // Typing right below a table without totals extends it: switch totals off first.
+    app.cursor = addr("A2");
+    press(&mut app, "ctrl+space d b");
+    app.table_dialog.as_mut().unwrap().totals = false;
+    press(&mut app, "enter");
+    assert_eq!(app.book.sheets[0].tables[0].hi, addr("B4"));
+    assert_eq!(app.book.raw(0, addr("A5")), "", "the totals row is gone");
+    app.cursor = addr("B5");
+    type_str(&mut app, "4");
+    assert_eq!(app.book.sheets[0].tables[0].hi, addr("B5"));
+    assert_eq!(v(&app, "D1"), "14");
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.sheets[0].tables[0].hi, addr("B4"), "one undo step");
+    // Renaming: formulas follow.
+    app.cursor = addr("A2");
+    press(&mut app, "ctrl+space d b");
+    app.table_dialog.as_mut().unwrap().name = "Store".into();
+    press(&mut app, "enter");
+    assert_eq!(app.book.raw(0, addr("D1")), "=SUM(Store[Price])");
+    assert_eq!(app.book.raw(0, addr("D2")), "=COUNTA(Store)");
+    assert_eq!(v(&app, "D1"), "10");
+    // Rows inserted inside the table make it bigger; the file keeps it.
+    app.cursor = addr("A3");
+    press(&mut app, "ctrl+space + r");
+    assert_eq!(app.book.sheets[0].tables[0].hi, addr("B5"));
+    press(&mut app, "ctrl+z");
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(
+      yaml.contains("  tables:\n  - name: Store\n    range: A1:B4\n"),
+      "{yaml}"
+    );
+    assert_eq!(
+      file::from_yaml(&yaml).unwrap().sheets[0].tables,
+      app.book.sheets[0].tables
+    );
+    // Names are unique; convert to range removes the table (formulas break).
+    press(&mut app, "ctrl+space d n");
+    assert!(app.book.sheets[0].tables.is_empty());
+    assert_eq!(v(&app, "D1"), "#NAME?");
+    press(&mut app, "ctrl+z");
+    assert_eq!(v(&app, "D1"), "10");
+  }
+
+  #[test]
+  fn linked_workbooks() {
+    let dir = std::env::temp_dir().join(format!("calcrs-links-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut other = Workbook::new();
+    other.set_cell(0, addr("A1"), "5");
+    other.set_cell(0, addr("A2"), "7");
+    other.add_sheet("My Data");
+    other.set_cell(1, addr("B1"), "hi");
+    file::save(&other, &dir.join("other.sheet.yaml")).unwrap();
+    let mut app = app();
+    app.book.base_dir = Some(dir.clone());
+    let set = |app: &mut App, a: &str, f: &str| {
+      app.book.set_cell(0, addr(a), f);
+      app.book.value(0, addr(a)).display()
+    };
+    assert_eq!(set(&mut app, "C1", "=[other.sheet.yaml]Sheet1!A1*2"), "10");
+    assert_eq!(
+      set(&mut app, "C2", "=SUM([other.sheet.yaml]Sheet1!A1:A2)"),
+      "12"
+    );
+    assert_eq!(set(&mut app, "C3", "='[other.sheet.yaml]My Data'!B1"), "hi");
+    assert_eq!(
+      set(&mut app, "C4", "=[missing.sheet.yaml]Sheet1!A1"),
+      "#REF!"
+    );
+    // The other file changes: Refresh links reloads it.
+    other.set_cell(0, addr("A1"), "50");
+    file::save(&other, &dir.join("other.sheet.yaml")).unwrap();
+    assert_eq!(app.book.value(0, addr("C1")).display(), "10", "cached");
+    press(&mut app, "ctrl+space d x");
+    assert_eq!(app.book.value(0, addr("C1")).display(), "100");
+    assert!(app.message.as_deref().unwrap().starts_with("Reloaded"));
+    // Renaming the local Sheet1 leaves the link alone.
+    command(&mut app, "rename_sheet Local");
+    assert_eq!(
+      app.book.raw(0, addr("C1")),
+      "=[other.sheet.yaml]Sheet1!A1*2"
+    );
+    assert_eq!(app.book.value(0, addr("C1")).display(), "100");
+    // Copying shifts the cell part only.
+    assert_eq!(
+      crate::formula::shift_references("[other.sheet.yaml]Sheet1!A1*2", 1, 1),
+      "[other.sheet.yaml]Sheet1!B2*2"
+    );
+    // Saved and opened again, from the file's folder.
+    let path = dir.join("main.sheet.yaml");
+    file::save(&app.book, &path).unwrap();
+    let back = file::load(&path).unwrap();
+    assert_eq!(back.value(0, addr("C2")).display(), "57");
+    std::fs::remove_dir_all(&dir).ok();
+  }
+
+  #[test]
+  fn iterative_calculation() {
+    let mut app = app();
+    // A1 = B1 / 2 + 10 and B1 = A1: a cycle that converges to 20.
+    app.book.set_cell(0, addr("A1"), "=B1/2+10");
+    app.book.set_cell(0, addr("B1"), "=A1");
+    assert_eq!(app.book.value(0, addr("A1")).display(), "#CIRC!");
+    press(&mut app, "ctrl+space d c");
+    assert_eq!(app.mode, Mode::Calc);
+    press(&mut app, "right enter");
+    assert!(app.book.calc.iterative);
+    let a1 = app.book.value(0, addr("A1")).as_number().unwrap();
+    assert!((a1 - 20.0).abs() < 0.01, "{a1}");
+    // A change recalculates the cycle.
+    app.book.set_cell(0, addr("A1"), "=B1/2+20");
+    let a1 = app.book.value(0, addr("A1")).as_number().unwrap();
+    assert!((a1 - 40.0).abs() < 0.01, "{a1}");
+    // Few iterations stop early (no convergence yet).
+    press(&mut app, "ctrl+space d c down");
+    let d = app.calc_dialog.as_mut().unwrap();
+    d.iterations = "1".into();
+    press(&mut app, "enter");
+    assert_eq!(app.book.calc.max_iterations, 1);
+    // Bad values are refused; the file keeps the settings; undo switches back.
+    press(&mut app, "ctrl+space d c");
+    app.calc_dialog.as_mut().unwrap().change = "0".into();
+    press(&mut app, "enter");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Maximum change")
+    );
+    press(&mut app, "esc");
+    let yaml = file::to_yaml(&app.book).unwrap();
+    assert!(
+      yaml.contains("calculation:\n  iterative: true\n  max_iterations: 1\n"),
+      "{yaml}"
+    );
+    assert_eq!(file::from_yaml(&yaml).unwrap().calc, app.book.calc);
+    press(&mut app, "ctrl+z ctrl+z");
+    assert!(!app.book.calc.iterative);
+    assert_eq!(app.book.value(0, addr("A1")).display(), "#CIRC!");
   }
 
   #[test]
@@ -7509,8 +8809,8 @@ mod tests {
     assert_eq!(app.book.value(0, addr("D1")).display(), "60");
     assert_eq!(
       app.book.value(0, addr("D2")).display(),
-      "#VALUE!",
-      "a range as one value"
+      "20",
+      "a range as the result spills"
     );
     // Dependencies: changing a cell in the range recalculates.
     app.book.set_cell(0, addr("B3"), "25");
@@ -7856,7 +9156,7 @@ mod tests {
     );
     assert_ne!(app.styles.cell, before);
     // Invalid input is refused with a message and the dialog stays open.
-    press(&mut app, "ctrl+space o up up up up"); // undo steps
+    press(&mut app, "ctrl+space o up up up up up"); // undo steps
     for _ in 0..4 {
       press(&mut app, "backspace");
     }

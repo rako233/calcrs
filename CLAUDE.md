@@ -79,6 +79,9 @@ From top to bottom:
   - `pdf`: printing a sheet range to PDF (own writer, base-14 Helvetica), page setup
   - `numfmt`: Excel number format codes (interned `Code`, rendering, `TEXT`)
   - `pivot`: pivot tables (definition, output cells and formulas)
+  - `formula/arrays`: the dynamic-array functions (`SEQUENCE`, `SORT`, `FILTER`, ...)
+  - `table`: tables (`Table`, structured reference resolution)
+  - `solver`: goal seek (secant/bisection) and the solver (Nelder–Mead)
 - `assets/themes/`: bundled themes `dark.yaml`, `light.yaml` (dark blue text on white, white on gray headers) and
   `tokyo-night.yaml` (Tokyo Night, night variant; decided 2026-12-09), embedded in the binary
   (`config::BUNDLED_THEMES`). At every start the ones missing in the config dir's `themes/`
@@ -126,7 +129,9 @@ Mechanism:
 5. **Errors are values**: errors propagate through formulas like values.
    `#DIV/0!`, `#VALUE!` (wrong type), `#REF!` (invalid reference), `#NAME?` (unknown function),
    `#CIRC!` (circular reference), `#PARSE!` (syntax error), `#NUM!` (invalid numeric result:
-   `SQRT(-1)`, overflow, NaN), `#N/A` (a lookup found nothing, `NA()`). Wrong argument count for a function gives `#VALUE!`.
+   `SQRT(-1)`, overflow, NaN), `#N/A` (a lookup found nothing, `NA()`), `#SPILL!` (an
+   array result cannot spill), `#CALC!` (empty array, a lambda as result). Wrong argument
+   count for a function gives `#VALUE!`.
 
 Implementation details:
 
@@ -150,7 +155,10 @@ Implementation details:
   cells are skipped. Values given directly are converted (`SUM(1, "2")` = 3). Errors propagate
   (except in `COUNT`). `MIN`/`MAX` of nothing is 0, `AVERAGE` of nothing is `#DIV/0!`.
 - `IF` evaluates only the chosen branch. `ROUND` rounds half away from zero.
-- A range where a single value is expected (`=A1:A3`) is `#VALUE!` (no implicit intersection).
+- A formula whose result is a range or array spills (see "Dynamic arrays"): `=A1:A3`
+  shows the three values. Where one value is expected (a condition, an argument of a
+  scalar function that is not lifted) a multi-cell array is `#VALUE!` (no implicit
+  intersection).
 - Literal input: numbers are parsed strictly (no `inf`/`NaN`), `TRUE`/`FALSE` case-insensitive
   become booleans, everything else is text.
 - Display: numbers right aligned, text left aligned; numbers wider than the column show `###`.
@@ -225,8 +233,8 @@ Details of the second function set (2026-12-09):
 - **Volatile functions** (`TODAY`, `NOW`, `formula::VOLATILE`): their cells and dependents are
   recalculated on every change (and on load).
 
-Third function set (decided 2026-12-15; the dynamic-array functions `UNIQUE`, `SORT`,
-`FILTER` are left out, spilling results into neighbour cells would need an engine rework):
+Third function set (decided 2026-12-15; the dynamic-array functions came later, see
+"Dynamic arrays"):
 
 - Math: `PRODUCT`, `SUMPRODUCT` (same shapes, else `#VALUE!`), `ROUNDUP`, `ROUNDDOWN`,
   `CEILING`, `FLOOR` (to a multiple, default 1), `SIGN`, `PI`, `EXP`, `LN`, `LOG` (default
@@ -279,6 +287,171 @@ shows instead of the key hints:
 - otherwise, inside a function call, its argument list `ROUND(number, [digits])` with the
   argument the cursor is in bold (for repeated arguments `...` the last named one).
 
+### Dynamic arrays
+
+Decided 2026-12-16, like Excel 365.
+
+- **Evaluation**: `Ctx::eval_array` gives a `Grid` (rows x cols of values) for any
+  expression; `eval` (scalar context) turns a grid of more than one cell into `#VALUE!`.
+  Operators broadcast (`Grid::at_b`: a 1x1 grid, a row or a column is repeated to the
+  other's size; mismatched sizes `#N/A` outside). Scalar functions in `functions::LIFT`
+  (math, text, logic, information, date parts) are lifted element by element when an
+  argument could be an array (`could_be_array`: syntactic); range-taking functions take
+  arrays like ranges. Array constants `{1,2;3,4}` (`Expr::Array`; `,` columns, `;` rows,
+  equal row lengths).
+- **Spilling** (`workbook.rs`): a formula cell whose result is larger than 1x1 writes it
+  into the cells right/below (`Sheet.spills`: cell -> (anchor, value);
+  `Sheet.spill_areas`: anchor -> (rows, cols, blocked)); both are derived data, not saved,
+  cleared by `rebuild`. Blocked (a non-empty cell, another spill, the sheet's edge) gives
+  `#SPILL!` in the anchor. `value()` and `Lookup::value` fall back to spills; formulas
+  reading a spilled cell depend on its anchor. `evaluate` runs up to 20 passes while spill
+  areas change (a spill can unblock/block another). Typing into a spilled cell is allowed
+  (the anchor becomes `#SPILL!`); clearing it lets it spill again (`set_cell` recalcs the
+  anchors whose areas touched the cell).
+- `A1#` (`Expr::SpillRef`) is the anchor's whole spill area (`Lookup::spill_area`); it is
+  a range for every range-taking place. On a cell that does not spill it is that cell.
+- The edit line on a spilled cell shows the anchor's formula dimmed with
+  "(spilled from X)"; spilled cells count as filled (no text spills into them; PDF).
+  Their format is inferred from the anchor's formula (`SORT`, `FILTER`, `UNIQUE`, `TAKE`,
+  `DROP`, `CHOOSEROWS/COLS`, `TOCOL/TOROW`, `TRANSPOSE`, `VSTACK/HSTACK` pass their first
+  argument's kind on).
+- Functions (`formula/arrays.rs`): `SEQUENCE`, `TRANSPOSE`, `UNIQUE` (by column, exactly
+  once; text without case), `SORT` (index, order, by column; numbers < text < booleans <
+  errors < empty), `SORTBY` (several keys), `FILTER` (rows or columns by a matching
+  include vector; empty: `if_empty` or `#CALC!`), `VSTACK`/`HSTACK` (padded with `#N/A`),
+  `TAKE`/`DROP` (negative from the end), `CHOOSECOLS`/`CHOOSEROWS`, `TOCOL`/`TOROW`
+  (ignore 0..3, by column). Omitted arguments (`F(a,,c)`, `Expr::Lit(Empty)`) take the
+  default.
+
+### LET and LAMBDA
+
+Decided 2026-12-16, like Excel. `LET(name, value, ..., calc)` binds names in a `Scope`
+chain (`Ctx.vars`; `Bound::Val(Rc<Grid>)`, `Bound::Ref(sheet, lo, hi)` for references,
+so `ROWS(r)` and `SUM(r)` work on a bound range, `Bound::Lambda`). Names shadow named
+ranges and tables. `LAMBDA(params..., body)` is a value only where a function is
+expected: called directly `LAMBDA(x, x*2)(21)` (`Expr::Invoke`, also after a name:
+`f(2)`), bound by `LET`, or given to `MAP`, `REDUCE`, `SCAN`, `BYROW`, `BYCOL`,
+`MAKEARRAY` (`Ctx::lambda_helper`). Lambdas capture the visible bindings (lexical scope).
+Wrong parameter count `#VALUE!`; a lambda as a cell's result `#CALC!`. `BYROW`/`BYCOL`
+lambdas must return single values (`#VALUE!` otherwise).
+
+### Iterative calculation
+
+Decided 2026-12-16, like Excel's option. `Workbook.calc: CalcSettings { iterative,
+max_iterations (100), max_change (0.001) }`. Off: cycles give `#CIRC!` as before. On: the
+cells left over by Kahn's sort (cycles and what depends on them) are evaluated in address
+order repeatedly (Gauss–Seidel; cells holding `#CIRC!` start empty) until no number
+changes by more than `max_change` or `max_iterations` passes ran. Data › Calculation
+options… (`<leader> d c`, action `calculation_options`, mode `CALCULATION`,
+`CalcDialog`): Iterative on/off, Max iterations (1..=32767), Max change (> 0); one undo
+step (`Op::SetCalc`, `set_calc` rebuilds). File: top-level `calculation: { iterative:
+true, max_iterations: 100, max_change: 0.001 }`, written only when not the default.
+
+### Links to other workbooks
+
+Decided 2026-12-16. `[file]Sheet!A1` / `'[my file.sheet.yaml]Sheet'!A1:B3` (lexer token
+`Bracket`; the sheet name is kept as `"[file]Sheet"`). The file is relative to the
+workbook's folder (`Workbook.base_dir`, set on open/save), absolute or `~/`. Linked
+workbooks are loaded read-only once (`Workbook.externals`, cached per file name, loaded
+and calculated fully; workbooks linking each other in a circle see each other as missing)
+and their sheets get ids `EXTERNAL | book << 12 | sheet`. A missing file or sheet gives
+`#REF!`. They are not watched: Data › Refresh links (`<leader> d x`, `refresh_links`)
+drops the cache and recalculates; saving to another folder refreshes too. Sheet renames
+in the linked file are not followed.
+
+### Tables
+
+Decided 2026-12-16, like Excel's tables (`table.rs`). `Sheet.tables: Vec<Table>` (`name`,
+`lo`, `hi` including the header row and an optional totals row, `totals`, `banded`).
+Names follow `table::valid_name` (like names), unique among tables in the workbook.
+
+- Data › Format as table… (`<leader> d b`, `format_table`, mode `TABLE`, `TableDialog`):
+  Range (selection or current region), Name (default `TableN`), Totals row, Banded rows;
+  on a table cell it edits that table. OK (`App::apply_table`): refuses overlaps and
+  duplicate names; switching totals on adds a row below (`Total` in the first column,
+  `=SUBTOTAL(109,Name[Col])` under columns with numbers), off clears and drops it; a
+  rename rewrites formulas (`formula::rename_table_references`). One undo step
+  (`Op::SetTables` plus cells). Data › Convert table to range (`<leader> d n`,
+  `convert_to_range`) removes the definition (cells stay).
+- Look (`Workbook::table_format`, below every explicit level in `display_format`): header
+  bold with a bottom border, totals bold with a top border; banded data rows (every second
+  one, `table_band`) get the theme element `table_band` as background when the cell has no
+  own background (PDF: light blue-gray).
+- Structured references (`Expr::Structured { table, spec }`, `Table::resolve`): `T` (data
+  rows), `T[Col]`, `T[#All]`, `T[#Data]`, `T[#Headers]`, `T[#Totals]`, `T[#This Row]`,
+  `T[@Col]`/`T[@[Col]]`, `[@Col]` inside the table (table found from the cell),
+  `T[[#Totals],[Col]]`, `T[[A]:[B]]`. Column names come from the header cells' displayed
+  text, without case. Unknown table `#NAME?`, unknown column or empty part `#REF!`.
+  Dependencies: the resolved range (a header cell change rebuilds the graph).
+- Typing in the row right below a table without totals row, or in the cell right of its
+  header, grows it (`App::grow_table`, part of the cell's undo step). Inserted/deleted
+  rows and columns move/resize tables like ranges (dropped when only the header is left).
+- File: per sheet `tables: [{ name: Sales, range: A1:C21, totals: true, banded: false }]`
+  (`totals` only when true, `banded` only when false); invalid names, ranges under two
+  rows, duplicate names are load errors.
+- `SUBTOTAL(function, refs...)`: 1..11 (`AVERAGE`, `COUNT`, `COUNTA`, `MAX`, `MIN`,
+  `PRODUCT`, `STDEV`, `STDEVP`, `SUM`, `VAR`, `VARP`) leave out rows the AutoFilter hides
+  (`Lookup::row_filtered`), 101..111 also rows hidden by hand or in collapsed groups
+  (`Lookup::row_hidden`); cells whose formula uses `SUBTOTAL` are skipped
+  (`Lookup::is_subtotal`).
+
+### Goal seek and solver
+
+Decided 2026-12-16 (`solver.rs`).
+
+- Goal seek (Data › Goal seek…, `<leader> d g`, `goal_seek`, mode `GOAL SEEK`,
+  `GoalSeekDialog`): Set cell (a formula; preset with the cursor cell when it is one), To
+  value, By changing (a value cell). `solver::goal_seek`: secant steps from the current
+  value, then a bracket search with doubling steps on both sides and bisection; aims at
+  |f| < 1e-13·max(1, |goal|), accepts 1e-9. The app sets the cell, reads the result
+  (`set_cell` recalculates), restores the old content, then records the found value
+  (rounded to 12 significant digits) as one undo step. Not found: message, dialog stays.
+- Solver (Data › Solver…, `<leader> d o`, `solver`, mode `SOLVER`, `SolverDialog`, kept
+  between uses): Objective (formula cell), To (maximum / minimum / value of + Value),
+  Changing (a range of value cells, at most 200), Constraint 1..4 (`range op number|cell`,
+  op `<=`, `>=`, `=`; each cell of the range must hold). `solver::minimize`
+  (Nelder–Mead with restarts) on the objective (negated for max, squared distance for a
+  value) plus `weight · v² · (1 + |base|)` with v the largest relative constraint
+  violation, for weights 1e2, 1e5, 1e8, 1e11 (each starting from the last result). The
+  result must violate no constraint by more than 1e-6 (relative), otherwise nothing
+  changes ("found no values that meet all constraints"). One undo step. Finds a local
+  optimum (documented).
+
+### Outline groups
+
+Decided 2026-12-16, like Excel's grouping. `Sheet.row_groups` / `col_groups`:
+`Vec<Group { lo, hi, collapsed }>`; nested or apart, never partly overlapping, at most 7
+levels.
+
+- Data menu / leader: `z g` group rows, `z G` group columns (the selection), `z x` / `z X`
+  ungroup rows / columns (the innermost group at the cursor), `z -` collapse the innermost
+  expanded group at the cursor (rows first, then columns; the cursor moves after it), `z +`
+  expand the collapsed group ending right before the cursor's row, else column (the
+  outermost such group; inner ones stay collapsed). Actions `group_rows`,
+  `group_columns`, `ungroup_rows`, `ungroup_columns`, `collapse_group`, `expand_group`.
+  One undo step each (`Op::SetGroups`, rows and columns old/new).
+- Collapsed rows/columns are hidden: `Workbook::row_hidden` / `col_hidden` / `col_x`
+  include them (so table, cursor, PDF, `SUBTOTAL(10x)` treat them like hidden ones).
+- Display: grouped rows show `│` in the first character of the row header, the row
+  after a collapsed row group `+` (rows below 1000); the column after a collapsed column
+  group shows `+` in its header's first character. A click on such a `+` expands that
+  group (`App::expand_before`).
+- Groups move with inserted/deleted rows/columns (`shift_groups`, gone when deleted
+  completely). File: per sheet `row_groups: ['2:4', '3:3-']` (rows from 1),
+  `column_groups: [B:D]`, a trailing `-` marks collapsed; invalid ones are load errors.
+
+### Autocomplete
+
+Decided 2026-12-16, like Excel's AutoComplete. Setting `autocomplete` (default `true`,
+Settings dialog). After each typed character in Edit mode (`App::suggest`), with the
+cursor at the end and text that is not a formula, `'`-text or number-like: the text
+values of the filled cells right above and below in the column (up to the first empty
+cell, at most 10000 each way) that are longer than and start with the typed text
+(case-insensitive) are collected; when they all are the same text (without case) it is
+`App.suggestion`. The edit line shows its rest dimmed after the typed text. `enter` /
+`tab` replace the text with the suggestion (its spelling) and commit; `backspace` drops
+the suggestion (first press only), any other editing drops it too.
+
 ### Named ranges
 
 Decided 2026-12-15, like Excel's workbook-level names.
@@ -320,7 +493,7 @@ all (Format menu: Hide rows, Hide columns, Unhide, Unhide all); one undo step ea
 (`Op::SetHidden`). The table leaves them out (width 0, rows skipped; frozen part too),
 `col_x` ignores hidden columns, the cursor skips them (`move_cursor`) and leaves hidden
 cells after hiding. Formulas still read them. `Workbook::row_hidden` also covers rows the
-AutoFilter hides. They move with inserted/deleted rows/columns. File:
+AutoFilter hides and collapsed groups (see "Outline groups"). They move with inserted/deleted rows/columns. File:
 `hidden_rows: [4, 5]` (numbers from 1), `hidden_columns: [D]`.
 
 ### AutoFilter
@@ -466,10 +639,12 @@ sheets:
 ```
 
 - `freeze`: first scrolling cell of frozen panes (see "Frozen panes"), e.g. `freeze: B2`.
-- `names` (top level), and per sheet `hidden_rows`, `hidden_columns`, `filter`,
-  `validation`, `print`, `row_heights`, `pivots`, `merges`, and `note` per cell: see "Named ranges",
-  "Hidden rows and columns", "AutoFilter", "Data validation", "Print to PDF", "Wrapped text
-  and row heights", "Pivot tables", "Notes".
+- `names` and `calculation` (top level), and per sheet `hidden_rows`, `hidden_columns`,
+  `filter`, `validation`, `print`, `row_heights`, `pivots`, `merges`, `tables`,
+  `row_groups`, `column_groups`, and `note` per cell: see "Named ranges", "Iterative
+  calculation", "Hidden rows and columns", "AutoFilter", "Data validation", "Print to
+  PDF", "Wrapped text and row heights", "Pivot tables", "Tables", "Outline groups",
+  "Notes".
 - `charts`: charts of the sheet (see "Charts").
 - `column_widths`: column letters -> width in screen columns (including the 1 character gap),
   `2..=200`; only columns that differ from the default (10) are written, in column order.
@@ -571,7 +746,7 @@ Decided 2026-12-15. A dedicated import/export of ranges and sheets as CSV, YAML 
 - Theme elements: `menu`, `menu_key`, `menu_active`, `menu_selected`, `menu_disabled`,
   `edit_address`, `edit_content`, `header`, `header_active`,
   `cell`, `cell_cursor`, `cell_selected`, `cell_error`, `tabs`, `tab_active`, `status`,
-  `chart` (chart images: `fg` text/axes, `bg` background, only `#rrggbb` counts; default
+  `table_band` (background of banded table rows; default dark gray), `chart` (chart images: `fg` text/axes, `bg` background, only `#rrggbb` counts; default
   black on white like matplotlib; `Styles.chart_colors`). Elements missing in a theme
   file use the built-in default. `cell_error` and `cell_cursor` are applied on top of `cell`.
 - The built-in default theme uses only reverse video, bold, underline and basic ANSI colors
@@ -579,7 +754,7 @@ Decided 2026-12-15. A dedicated import/export of ranges and sheets as CSV, YAML 
 - `config.yaml` keys: `theme` (default `default`), `undo_limit` (1000), `key_timeout_ms` (1000),
   `leader` (`ctrl+space`), `number` (`decimal_separator` `.`, `thousands_separator` `,`,
   `currency_symbol` `$`, `currency_position` `before`, `date_format` `yyyy-mm-dd`),
-  `system_clipboard` (`true`), `mouse` (`true`), `keymap`.
+  `system_clipboard` (`true`), `mouse` (`true`), `autocomplete` (`true`), `keymap`.
   All optional.
 - Loading config never stops the app: an invalid `config.yaml`, a missing or invalid theme, or bad
   key bindings are reported in the status line at startup, and defaults are used for the broken
@@ -593,7 +768,7 @@ dialog keymap) edits the settings of `config.yaml` except the key bindings: them
 case; refused when it is not a valid key, is a plain character, or is bound on its own in
 navigate mode, e.g. `ctrl+s`; `keymap::check_leader`), decimal and thousands separator, currency
 symbol (text, shown quoted) and position, date format, undo steps, key timeout (100..10000
-ms), system clipboard and mouse. `left`/`right`/`space` change a choice, typed characters go into
+ms), system clipboard, mouse and autocomplete. `left`/`right`/`space` change a choice, typed characters go into
 the text fields (digits only for numbers), `backspace` deletes, `enter` saves, `esc`
 cancels. A preview line shows a number, an amount and a date with the chosen settings (or
 what is wrong with them).
@@ -625,12 +800,13 @@ No vim-style text editing. There are distinct modes, shown in the status line:
   with that underlined accelerator, `Esc`/`F10` close. See "Menu".
 - **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE` / `SETTINGS` /
   `CHART SETUP` / `EXPORT` / `IMPORT` / `NAMES` / `NAME` / `REPLACE` / `FILTER` /
-  `VALIDATION` / `PICK` / `PRINT` / `PIVOT` / `DUPLICATES` / `SPLIT`): the Format dialog, the range manager (see "Formatting"), the Sort
+  `VALIDATION` / `PICK` / `PRINT` / `PIVOT` / `DUPLICATES` / `SPLIT` / `CALCULATION` /
+  `TABLE` / `GOAL SEEK` / `SOLVER`): the Format dialog, the range manager (see "Formatting"), the Sort
   dialog (see "Sorting"), the conditional formats manager and rule dialog (see "Conditional
   formatting"), the Settings dialog, the Chart dialog (see "Charts"), import/export, the
   name manager and name dialog, Find & Replace, the AutoFilter column dialog, the
   validation dialog, the list picker, the Print dialog, the pivot table dialog, remove
-  duplicates and text to columns.
+  duplicates, text to columns, calculation options, tables, goal seek and the solver.
 - **Chart** (status `CHART`, keymap `chart`): a selected chart is moved and resized (see
   "Charts").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
@@ -694,6 +870,9 @@ layer. Current actions:
   `border_left`, `border_right`, `border_none`, `toggle_wrap`, `row_taller`, `row_shorter`,
   `row_auto`, `new_pivot`, `edit_pivot`, `refresh_pivots`, `delete_pivot`, `context_menu`,
   `remove_duplicates`, `text_to_columns`, `merge_cells`, `merge_center`, `unmerge_cells`,
+  `format_table`, `convert_to_range`, `goal_seek`, `solver`, `calculation_options`,
+  `refresh_links`, `group_rows`, `group_columns`, `ungroup_rows`, `ungroup_columns`,
+  `collapse_group`, `expand_group`,
   `new_conditional_rule`, `new_chart`, `select_chart`, `edit_chart`, `delete_chart`,
   `copy_chart`, `paste_chart`, `duplicate_chart`, `export_chart`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
@@ -728,7 +907,10 @@ edit / delete note, `t o` / `t a` / `t b` / `t t` / `t l` / `t r` / `t n` border
 all / bottom / top / left / right / none, `c w` / `c t` / `c s` / `c a` wrap / row taller /
 shorter / automatic, `j n` / `j e` / `j r` / `j d` new / edit / refresh / delete pivot table,
 `.` context menu (also `shift+f10`), `d u` / `d t` remove duplicates / text to columns,
-`l m` / `l c` / `l u` merge / merge and center / unmerge, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
+`l m` / `l c` / `l u` merge / merge and center / unmerge, `d b` / `d n` format as table /
+convert to range, `d g` / `d o` goal seek / solver, `d c` calculation options, `d x`
+refresh links, `z g` / `z G` / `z x` / `z X` / `z -` / `z +` group rows / group columns /
+ungroup rows / ungroup columns / collapse / expand, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
 freeze panes / top row / first column, `p n` / `p s` / `p e` / `p d` new / select / edit /
 delete chart, `p c` / `p v` / `p u` / `p p` copy / paste / duplicate / export chart, `:`
@@ -1664,12 +1846,15 @@ Concept (2026-12-09), implemented.
   Auto row height, Border outline, Borders all,
   Border bottom, No borders, Hide rows, Hide columns, Unhide, Unhide all), **Data** (Sort ascending, Sort
   descending, Sort…, Remove duplicates…, Text to columns…, AutoFilter on/off, Filter
-  column…, Clear filters, Pivot table…, Edit
-  pivot table…, Refresh pivot tables, Delete pivot table, Validation…, Pick
-  from list…, New chart…, Select chart, Edit chart…, Delete chart, Copy chart, Paste chart,
-  Duplicate chart, Export chart as PNG…, Define name…, Names…). Items whose letters are all
-  taken have no accelerator (Replace…, Edit note…, Delete note, Filter column…, Names…,
-  the border, wrap, merge, row height, duplicates, text to columns and pivot items).
+  column…, Clear filters | Format as table…, Convert table to range, Pivot table…, Edit
+  pivot table…, Refresh pivot tables, Delete pivot table | Group rows, Group columns,
+  Ungroup rows, Ungroup columns, Collapse group, Expand group | Goal seek…, Solver…,
+  Calculation options…, Refresh links | Validation…, Pick from list… | New chart…, Select
+  chart, Edit chart…, Delete chart, Copy chart, Paste chart, Duplicate chart, Export chart
+  as PNG… | Define name…, Names…). Items whose letters are all taken have no accelerator
+  (Replace…, Edit note…, Delete note, Filter column…, Names…, the border, wrap, merge, row
+  height, duplicates, text to columns, pivot, most group items, Solver…, Convert table to
+  range).
   Items without an action are shown disabled (none at the moment).
 - Every item runs a navigate-mode action; there is no menu-only logic. `New` asks for
   confirmation like `Open`/`Quit` when there are unsaved changes.

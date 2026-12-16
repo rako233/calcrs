@@ -121,6 +121,7 @@ real `*`. `""` matches empty cells.
 | `OFFSET(reference, rows, columns, [height], [width])` | the range moved by rows/columns, with another size if given: `SUM(OFFSET(A1, 0, 0, COUNT(A:A), 1))` |
 | `INDIRECT(text)` | the reference written in a text: `INDIRECT("B" & 5)`, `INDIRECT("Data!A1:A9")`, a name |
 | `ROWS(range)`, `COLUMNS(range)` | number of rows / columns |
+| `SUBTOTAL(function, range1, ...)` | an aggregate that leaves out rows hidden by the AutoFilter: function 1 `AVERAGE`, 2 `COUNT`, 3 `COUNTA`, 4 `MAX`, 5 `MIN`, 6 `PRODUCT`, 7 `STDEV`, 8 `STDEVP`, 9 `SUM`, 10 `VAR`, 11 `VARP`; 101–111 the same, also leaving out rows hidden by hand or in a collapsed group. Other `SUBTOTAL`s in the ranges are skipped, so subtotals do not count twice. Table totals rows use it. |
 
 `OFFSET` and `INDIRECT` are recalculated with every change (Excel does the same), since the
 cells they read are not known in advance. A reference outside the sheet or text that is no
@@ -138,6 +139,36 @@ reference gives `#REF!`.
 =XLOOKUP(E2, A2:A50, C2:C50, "unknown")
 =INDEX(C2:C50, MATCH(E2, A2:A50, 0))
 ```
+
+## Dynamic arrays
+
+These functions give arrays, which spill into the cells below and right of the formula
+(see [Dynamic arrays](formulas.md#dynamic-arrays-and-spilling)).
+
+| Function | Result |
+|---|---|
+| `SEQUENCE(rows, [columns], [start], [step])` | numbers counting up: `SEQUENCE(3, 2, 10, 5)` = 10, 15 / 20, 25 / 30, 35 |
+| `TRANSPOSE(array)` | rows become columns |
+| `UNIQUE(array, [by_column], [exactly_once])` | the distinct rows (columns with `by_column` TRUE) in order of first appearance; text without case; `exactly_once` TRUE: only those that appear once |
+| `SORT(array, [sort_index], [order], [by_column])` | sorted by the column (row) number `sort_index` (default 1); order 1 ascending (default), −1 descending; numbers < text < TRUE/FALSE < errors, empty last |
+| `SORTBY(array, by_array1, [order1], ...)` | sorted by other rows/columns of the same length, several keys |
+| `FILTER(array, include, [if_empty])` | the rows (or columns) where `include` is TRUE or non-zero: `FILTER(A2:C9, B2:B9="x")`; nothing left: `if_empty`, else `#CALC!` |
+| `VSTACK(array1, ...)`, `HSTACK(array1, ...)` | arrays put below / beside each other (missing cells `#N/A`) |
+| `TAKE(array, rows, [columns])`, `DROP(array, rows, [columns])` | the first rows/columns (negative: the last), or all but them |
+| `CHOOSECOLS(array, n1, ...)`, `CHOOSEROWS(array, n1, ...)` | the columns / rows with these numbers (negative counts from the end) |
+| `TOCOL(array, [ignore], [by_column])`, `TOROW(...)` | all values in one column / row; `ignore` 1 skips empty cells, 2 errors, 3 both |
+
+### LET and LAMBDA
+
+| Function | Result |
+|---|---|
+| `LET(name1, value1, ..., calculation)` | names values for the calculation |
+| `LAMBDA(parameter1, ..., body)` | a function (see [LET and LAMBDA](formulas.md#let-and-lambda)) |
+| `MAP(array1, ..., lambda)` | the lambda applied to each value (of several arrays side by side) |
+| `REDUCE(initial, array, lambda(acc, value))` | one value accumulated over the array |
+| `SCAN(initial, array, lambda(acc, value))` | each intermediate value of `REDUCE` |
+| `BYROW(array, lambda(row))`, `BYCOL(array, lambda(column))` | one value per row / column |
+| `MAKEARRAY(rows, columns, lambda(r, c))` | an array calculated from row and column numbers |
 
 ## Information
 

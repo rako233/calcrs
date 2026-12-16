@@ -176,6 +176,31 @@ static FUNCTIONS: &[Def] = &[
   def("UNICHAR",  1, Some(1), unichar),
   def("UNICODE",  1, Some(1), unicode),
   def("CLEAN",    1, Some(1), clean),
+  // Dynamic arrays, LET and LAMBDA: computed in `eval` (`Ctx::call_array`); the table
+  // gives their argument counts and help.
+  def("SUBTOTAL",   2, N,       subtotal),
+  def("LET",        3, N,       in_eval),
+  def("LAMBDA",     1, N,       in_eval),
+  def("SEQUENCE",   1, Some(4), in_eval),
+  def("TRANSPOSE",  1, Some(1), in_eval),
+  def("UNIQUE",     1, Some(3), in_eval),
+  def("SORT",       1, Some(4), in_eval),
+  def("SORTBY",     2, N,       in_eval),
+  def("FILTER",     2, Some(3), in_eval),
+  def("VSTACK",     1, N,       in_eval),
+  def("HSTACK",     1, N,       in_eval),
+  def("TAKE",       2, Some(3), in_eval),
+  def("DROP",       2, Some(3), in_eval),
+  def("CHOOSECOLS", 2, N,       in_eval),
+  def("CHOOSEROWS", 2, N,       in_eval),
+  def("TOCOL",      1, Some(2), in_eval),
+  def("TOROW",      1, Some(2), in_eval),
+  def("MAP",        2, N,       in_eval),
+  def("REDUCE",     2, Some(3), in_eval),
+  def("SCAN",       2, Some(3), in_eval),
+  def("BYROW",      2, Some(2), in_eval),
+  def("BYCOL",      2, Some(2), in_eval),
+  def("MAKEARRAY",  3, Some(3), in_eval),
 ];
 
 /// Argument lists shown while typing a formula (`[x]` optional, `...` repeats).
@@ -312,6 +337,29 @@ static SIGNATURES: &[(&str, &str)] = &[
   ("UNICHAR", "number"),
   ("UNICODE", "text"),
   ("CLEAN", "text"),
+  ("SUBTOTAL", "function_num, ref1, [ref2], ..."),
+  ("LET", "name1, value1, [name2, value2], ..., calculation"),
+  ("LAMBDA", "[parameter1], ..., calculation"),
+  ("SEQUENCE", "rows, [columns], [start], [step]"),
+  ("TRANSPOSE", "array"),
+  ("UNIQUE", "array, [by_col], [exactly_once]"),
+  ("SORT", "array, [sort_index], [sort_order], [by_col]"),
+  ("SORTBY", "array, by_array1, [order1], ..."),
+  ("FILTER", "array, include, [if_empty]"),
+  ("VSTACK", "array1, [array2], ..."),
+  ("HSTACK", "array1, [array2], ..."),
+  ("TAKE", "array, rows, [columns]"),
+  ("DROP", "array, rows, [columns]"),
+  ("CHOOSECOLS", "array, column1, [column2], ..."),
+  ("CHOOSEROWS", "array, row1, [row2], ..."),
+  ("TOCOL", "array, [ignore]"),
+  ("TOROW", "array, [ignore]"),
+  ("MAP", "array1, [array2], ..., lambda"),
+  ("REDUCE", "[initial], array, lambda"),
+  ("SCAN", "[initial], array, lambda"),
+  ("BYROW", "array, lambda"),
+  ("BYCOL", "array, lambda"),
+  ("MAKEARRAY", "rows, columns, lambda"),
 ];
 
 /// Names of all functions, in table order.
@@ -327,6 +375,157 @@ pub fn signature(name: &str) -> Option<&'static str> {
 /// Functions whose result changes without any input changing; their cells are recalculated
 /// on every change.
 pub const VOLATILE: &[&str] = &["TODAY", "NOW", "OFFSET", "INDIRECT"];
+
+/// Functions taking single values that are applied to each element of array arguments
+/// (dynamic arrays): `=ROUND(A1:A9, 1)`, `=IF(A1:A9>0, "+", "-")` spill.
+const LIFT: &[&str] = &[
+  "ABS",
+  "ROUND",
+  "ROUNDUP",
+  "ROUNDDOWN",
+  "INT",
+  "MOD",
+  "SQRT",
+  "POWER",
+  "SIGN",
+  "EXP",
+  "LN",
+  "LOG",
+  "LOG10",
+  "CEILING",
+  "FLOOR",
+  "IF",
+  "IFERROR",
+  "IFNA",
+  "NOT",
+  "ISBLANK",
+  "ISERROR",
+  "ISNUMBER",
+  "ISTEXT",
+  "ISEVEN",
+  "ISODD",
+  "LEN",
+  "UPPER",
+  "LOWER",
+  "TRIM",
+  "PROPER",
+  "LEFT",
+  "RIGHT",
+  "MID",
+  "SUBSTITUTE",
+  "REPLACE",
+  "FIND",
+  "SEARCH",
+  "REPT",
+  "TEXT",
+  "VALUE",
+  "EXACT",
+  "CHAR",
+  "CODE",
+  "UNICHAR",
+  "UNICODE",
+  "CLEAN",
+  "DATE",
+  "TIME",
+  "YEAR",
+  "MONTH",
+  "DAY",
+  "WEEKDAY",
+  "HOUR",
+  "MINUTE",
+  "SECOND",
+  "EDATE",
+  "EOMONTH",
+  "DATEVALUE",
+  "TIMEVALUE",
+  "WEEKNUM",
+  "ISOWEEKNUM",
+  "DAYS",
+];
+
+pub fn liftable(name: &str) -> bool {
+  LIFT.contains(&name)
+}
+
+/// Whether a function takes this many arguments (unknown functions: no).
+pub fn arity_ok(name: &str, n: usize) -> bool {
+  FUNCTIONS
+    .iter()
+    .find(|d| d.name == name)
+    .is_some_and(|d| n >= d.min_args && d.max_args.is_none_or(|m| n <= m))
+}
+
+/// `SUBTOTAL(function_num, ref1, ...)`: 1 AVERAGE, 2 COUNT, 3 COUNTA, 4 MAX, 5 MIN,
+/// 6 PRODUCT, 7 STDEV, 8 STDEVP, 9 SUM, 10 VAR, 11 VARP over the references, leaving out
+/// rows the AutoFilter hides; 101..111 also rows hidden by hand or by grouping. Cells
+/// that are themselves `SUBTOTAL`s are skipped (no double counting).
+fn subtotal(ctx: &Ctx, args: &[Expr]) -> R {
+  let n = num(ctx, &args[0])?.trunc() as i64;
+  let (kind, skip_hidden) = match n {
+    1..=11 => (n, false),
+    101..=111 => (n - 100, true),
+    _ => return Err(ErrorKind::Value),
+  };
+  let mut nums = Vec::new();
+  let mut filled = 0usize;
+  for a in &args[1..] {
+    let (id, lo, hi) = ctx.reference(a).ok_or(ErrorKind::Value)??;
+    for row in lo.row..=hi.row {
+      let hidden = if skip_hidden {
+        ctx.book.row_hidden(id, row)
+      } else {
+        ctx.book.row_filtered(id, row)
+      };
+      if hidden {
+        continue;
+      }
+      for col in lo.col..=hi.col {
+        let at = CellAddr::new(col, row);
+        if ctx.book.is_subtotal(id, at) {
+          continue;
+        }
+        match ctx.book.value(id, at) {
+          Value::Number(x) => {
+            nums.push(x);
+            filled += 1;
+          }
+          Value::Error(e) if kind != 2 && kind != 3 => return Err(e),
+          Value::Empty => {}
+          _ => filled += 1,
+        }
+      }
+    }
+  }
+  let count = nums.len() as f64;
+  let sum: f64 = nums.iter().sum();
+  let var = |sample: bool| -> Result<f64, ErrorKind> {
+    let d = if sample { count - 1.0 } else { count };
+    if d <= 0.0 {
+      return Err(ErrorKind::Div0);
+    }
+    let mean = sum / count;
+    Ok(nums.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / d)
+  };
+  Ok(Value::number(match kind {
+    1 if nums.is_empty() => return Err(ErrorKind::Div0),
+    1 => sum / count,
+    2 => count,
+    3 => filled as f64,
+    4 => nums.iter().copied().reduce(f64::max).unwrap_or(0.0),
+    5 => nums.iter().copied().reduce(f64::min).unwrap_or(0.0),
+    6 => nums.iter().product(),
+    7 => var(true)?.sqrt(),
+    8 => var(false)?.sqrt(),
+    9 => sum,
+    10 => var(true)?,
+    _ => var(false)?,
+  }))
+}
+
+/// The functions `eval` computes itself (never reached through `call`).
+fn in_eval(_: &Ctx, _: &[Expr]) -> R {
+  Err(ErrorKind::Value)
+}
 
 pub fn call(ctx: &Ctx, name: &str, args: &[Expr]) -> Value {
   let Some(d) = FUNCTIONS.iter().find(|d| d.name == name) else {

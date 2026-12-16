@@ -61,6 +61,20 @@ What you type becomes:
 
 A date or amount that does not fit widens its column automatically.
 
+### Autocomplete
+
+While you type text, the edit line suggests the rest of a matching text from the same
+column (dimmed after what you typed), like Excel's AutoComplete: `Ap` in a column with
+`Apricot` shows `Ap`*`ricot`*. `Enter` or `Tab` take the suggestion (in the spelling of the
+existing entry), `Backspace` drops it, typing on narrows it.
+
+- The values come from the filled cells right above and below the cursor, up to the first
+  empty cell (the list the cell belongs to).
+- A suggestion appears only when all matching values complete to the same text (`Ap` in a
+  column with `Apple` and `Apricot` shows nothing until `Apr`).
+- Not for formulas, numbers, or with the cursor inside the text. Switch it off with the
+  setting `autocomplete` (Settings dialog).
+
 ## Copy, cut and paste
 
 | Key | Action |
@@ -169,6 +183,27 @@ columns, and column widths move along.
 Hidden rows and columns are left out of the table; the cursor skips them, and the row
 numbers / column letters jump. Formulas still use their cells. They are stored in the file
 and printed without them.
+
+### Grouping rows and columns (outline)
+
+Groups fold away detail rows or columns, like Excel's outline:
+
+| Key | Action |
+|---|---|
+| `<leader> z g` (Data › Group rows) | group the selected rows |
+| `<leader> z G` (Data › Group columns) | group the selected columns |
+| `<leader> z -` (Data › Collapse group) | collapse the innermost group at the cursor (rows first, then columns); the cursor goes to the row / column after it |
+| `<leader> z +` (Data › Expand group) | expand the collapsed group that ends right before the cursor's row (or column) |
+| `<leader> z x` / `z X` (Data › Ungroup rows / columns) | remove the innermost group at the cursor |
+
+- Groups may be nested (up to 7 levels) or apart, but not partly overlapping.
+- Grouped rows have a `│` in front of their number; the row (column) after a collapsed
+  group shows a `+` in its header: **click it to expand** the group.
+- Collapsed rows and columns are hidden like hidden rows; formulas still use them,
+  `SUBTOTAL(109, ...)` leaves them out. Expanding an outer group keeps inner collapsed
+  groups collapsed.
+- Groups move with inserted and deleted rows/columns, are undoable (one step each) and
+  stored in the file.
 
 Column widths: see [Formatting](formatting.md#column-widths).
 

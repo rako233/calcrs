@@ -59,6 +59,9 @@ key bindings and on the command line.
 | `<leader> c t` / `c s` / `c a` | row taller / shorter / automatic height | `row_taller` / `row_shorter` / `row_auto` |
 | `<leader> z r` / `z c` | hide rows / columns | `hide_rows` / `hide_columns` |
 | `<leader> z u` / `z a` | unhide in the selection / all | `unhide` / `unhide_all` |
+| `<leader> z g` / `z G` | group rows / columns | `group_rows` / `group_columns` |
+| `<leader> z x` / `z X` | ungroup rows / columns | `ungroup_rows` / `ungroup_columns` |
+| `<leader> z -` / `z +` | collapse / expand group | `collapse_group` / `expand_group` |
 
 ### Data, sheets, files
 
@@ -76,6 +79,10 @@ key bindings and on the command line.
 | `<leader> d v` | data validation of the selection / cell | `validation` |
 | `<leader> d l` | pick from the cell's list of allowed values | `pick_from_list` |
 | `<leader> y n` / `y y` | define a name / list the names | `define_name` / `names` |
+| `<leader> d b` / `d n` | format as table (edit the table at the cursor) / convert table to range | `format_table` / `convert_to_range` |
+| `<leader> d g` / `d o` | goal seek / solver | `goal_seek` / `solver` |
+| `<leader> d c` | calculation options (iterative calculation) | `calculation_options` |
+| `<leader> d x` | refresh links to other workbooks | `refresh_links` |
 | `Shift+F11`, `<leader> s n` | new sheet | `new_sheet` |
 | `Ctrl+PageDown` / `Ctrl+PageUp`, `<leader> s l` / `s h` | next / previous sheet | `next_sheet` / `prev_sheet` |
 | `<leader> s r` | rename sheet | `rename_sheet` |
@@ -162,10 +169,12 @@ rule…, Conditional formats…, Column wider, Column narrower, Fit column width
 Merge cells, Merge and center, Unmerge cells, Row taller, Row shorter, Auto row height, Border outline, Borders all, Border bottom, No
 borders, Hide rows, Hide columns, Unhide, Unhide all
 **Data**: Sort ascending, Sort descending, Sort…, Remove duplicates…, Text to columns…,
-AutoFilter on/off, Filter column…, Clear
-filters, Pivot table…, Edit pivot table…, Refresh pivot tables, Delete pivot table,
-Validation…, Pick from list…, New chart…, Select chart, Edit chart…, Delete chart,
-Copy chart, Paste chart, Duplicate chart, Export chart as PNG…, Define name…, Names…
+AutoFilter on/off, Filter column…, Clear filters · Format as table…, Convert table to
+range, Pivot table…, Edit pivot table…, Refresh pivot tables, Delete pivot table · Group
+rows, Group columns, Ungroup rows, Ungroup columns, Collapse group, Expand group · Goal
+seek…, Solver…, Calculation options…, Refresh links · Validation…, Pick from list… · New
+chart…, Select chart, Edit chart…, Delete chart, Copy chart, Paste chart, Duplicate chart,
+Export chart as PNG… · Define name…, Names…
 
 ## Dialogs
 

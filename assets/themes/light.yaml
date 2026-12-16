@@ -14,6 +14,7 @@ cell:          { fg: "#1d4e89", bg: "#ffffff" }
 cell_cursor:   { fg: "#ffffff", bg: "#0969da" }
 cell_selected: { fg: "#1d4e89", bg: "#ddf4ff" }
 cell_error:    { fg: "#cf222e", bold: true }
+table_band:    { bg: "#eef3f9" }
 tabs:          { fg: "#57606a", bg: "#eaeef2" }
 tab_active:    { fg: "#ffffff", bg: "#1a7f37", bold: true }
 status:        { fg: "#24292f", bg: "#d0d7de" }

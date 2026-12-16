@@ -703,6 +703,8 @@ fn draw_cells(
       let f = wb.display_format(sheet, wb.merge_at(sheet, at).map_or(at, |m| m.0));
       if let Some(bg) = rgb(f.bg) {
         page.fill_rect(xs[ci], y, *w, h, bg);
+      } else if wb.table_band(sheet, at) {
+        page.fill_rect(xs[ci], y, *w, h, (238, 243, 249));
       }
     }
   }
@@ -737,7 +739,7 @@ fn draw_cells(
   // Texts, clipped to their cell or the empty cells they spill into.
   let empty = |ci: usize, row: u32| {
     let a = CellAddr::new(cols[ci].0, row);
-    wb.raw(sheet, a).is_empty() && wb.merge_at(sheet, a).is_none()
+    wb.raw(sheet, a).is_empty() && wb.merge_at(sheet, a).is_none() && !wb.is_spilled(sheet, a)
   };
   for &(row, y, h) in rows {
     let row = &row;

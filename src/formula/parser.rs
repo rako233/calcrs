@@ -84,6 +84,11 @@ pub enum Expr {
     sheet: Option<String>,
     cell: CellRef,
   },
+  /// A table reference `Sales[Amount]` (`spec` is what is inside the brackets).
+  Structured {
+    table: String,
+    spec: String,
+  },
   /// Calling the result of an expression: `LAMBDA(x, x*2)(5)`.
   Invoke(Box<Expr>, Vec<Expr>),
   /// A value put in by the evaluator (array elements when a function is applied to each
@@ -210,6 +215,16 @@ impl Parser {
         self.expect(Token::Bang)?;
         self.reference(Some(sheet))
       }
+      // A linked workbook: `[book.sheet.yaml]Sheet1!A1`.
+      Some(Token::Bracket(book)) => match self.next() {
+        Some(Token::Ident(sheet)) => {
+          self.expect(Token::Bang)?;
+          self.reference(Some(format!("[{book}]{sheet}")))
+        }
+        t => Err(ParseError(format!(
+          "expected a sheet name after [{book}], got {t:?}"
+        ))),
+      },
       Some(Token::Ident(name)) => match self.peek() {
         Some(Token::LParen) => {
           self.next();
@@ -219,6 +234,13 @@ impl Parser {
         Some(Token::Bang) => {
           self.next();
           self.reference(Some(name))
+        }
+        // `Table1[Column]`.
+        Some(Token::Bracket(_)) => {
+          let Some(Token::Bracket(spec)) = self.next() else {
+            unreachable!("peeked")
+          };
+          Ok(Expr::Structured { table: name, spec })
         }
         _ => {
           if let Some(cell) = CellRef::parse(&name) {
@@ -282,7 +304,12 @@ impl Parser {
       return Ok(Expr::Call(name, args));
     }
     loop {
-      args.push(self.expr(0)?);
+      // An omitted argument (`F(a,,c)`) is an empty value.
+      if matches!(self.peek(), Some(Token::Comma | Token::RParen)) {
+        args.push(Expr::Lit(crate::value::Value::Empty));
+      } else {
+        args.push(self.expr(0)?);
+      }
       match self.next() {
         Some(Token::Comma) => continue,
         Some(Token::RParen) => return Ok(Expr::Call(name, args)),
@@ -380,7 +407,10 @@ mod tests {
       ])
     );
     assert!(parse("{1,2;3}").is_err());
-    assert!(matches!(parse("Data!B2#").unwrap(), Expr::SpillRef { sheet: Some(_), .. }));
+    assert!(matches!(
+      parse("Data!B2#").unwrap(),
+      Expr::SpillRef { sheet: Some(_), .. }
+    ));
     let Expr::Invoke(f, args) = parse("LAMBDA(x, x*2)(5)").unwrap() else {
       panic!()
     };

@@ -238,6 +238,8 @@ theme! {
   cell_selected,
   /// Cells showing an error value (applied on top of `cell`).
   cell_error,
+  /// Every second data row of a table (`bg`, applied on top of `cell`).
+  table_band,
   /// Sheet tab line.
   tabs,
   /// Active sheet tab.
@@ -284,6 +286,10 @@ impl Default for Theme {
       },
       cell_error: StyleDef {
         fg: Some(ColorDef::Named(Color::Red)),
+        ..Default::default()
+      },
+      table_band: StyleDef {
+        bg: Some(ColorDef::Named(Color::DarkGray)),
         ..Default::default()
       },
       tabs: StyleDef::default(),

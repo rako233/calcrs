@@ -42,6 +42,8 @@ pub struct Config {
   pub system_clipboard: bool,
   /// Mouse: click cells, wheel, drag charts.
   pub mouse: bool,
+  /// Suggest the rest of a text from the column while typing.
+  pub autocomplete: bool,
   pub keymap: KeymapConfig,
 }
 
@@ -78,6 +80,7 @@ impl Default for Config {
       number: NumberConfig::default(),
       system_clipboard: true,
       mouse: true,
+      autocomplete: true,
       keymap: KeymapConfig::default(),
     }
   }
@@ -92,6 +95,7 @@ pub struct Settings {
   pub numbers: NumberSettings,
   pub system_clipboard: bool,
   pub mouse: bool,
+  pub autocomplete: bool,
   /// Notes and problems from loading, shown in the status line at startup.
   pub messages: Vec<String>,
   /// The config directory the settings came from (where the setup dialog saves them).
@@ -223,6 +227,7 @@ impl Settings {
       numbers,
       system_clipboard: config.system_clipboard,
       mouse: config.mouse,
+      autocomplete: config.autocomplete,
       messages,
       dir: dir.map(Path::to_path_buf),
     }
@@ -311,6 +316,10 @@ system_clipboard: {clip}
 # middle-click paste need Shift held down.
 mouse: {mouse}
 
+# While typing text into a cell, suggest the rest of a matching text from the cells above and
+# below in the column (like Excel's AutoComplete); Enter or Tab take it, Backspace drops it.
+autocomplete: {auto}
+
 # Separators for displaying and typing numbers. decimal_separator: "." or ",";
 # thousands_separator: ",", ".", " ", "'" or "" (none). Formulas and saved files always use "."
 # as decimal point, so files are the same on every machine.
@@ -348,6 +357,7 @@ number:
     leader = d.leader,
     clip = d.system_clipboard,
     mouse = d.mouse,
+    auto = d.autocomplete,
     dec = d.number.decimal_separator,
     thou = d.number.thousands_separator,
     cur = d.number.currency_symbol,
@@ -430,6 +440,7 @@ pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
   text = set_top(&text, "key_timeout_ms", &c.key_timeout_ms.to_string());
   text = set_top(&text, "system_clipboard", &c.system_clipboard.to_string());
   text = set_top(&text, "mouse", &c.mouse.to_string());
+  text = set_top(&text, "autocomplete", &c.autocomplete.to_string());
   for (key, value) in [
     ("decimal_separator", &n.decimal_separator),
     ("thousands_separator", &n.thousands_separator),
@@ -448,6 +459,7 @@ pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
       back.key_timeout_ms,
       back.system_clipboard,
       back.mouse,
+      back.autocomplete,
       &back.number,
     ) != (
       &c.theme,
@@ -455,6 +467,7 @@ pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
       c.key_timeout_ms,
       c.system_clipboard,
       c.mouse,
+      c.autocomplete,
       &c.number,
     )
   {
