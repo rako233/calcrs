@@ -3387,23 +3387,61 @@ fn layout_row(cells: &[RowCell]) -> Vec<(char, Style)> {
   buf
 }
 
+/// The sheet tabs. When they do not fit, they start at a later tab so the active one is
+/// shown, with `‹` / `›` marks where tabs are left out. The tab positions are kept for
+/// mouse clicks (`App.sheet_tabs`).
 fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
   let st = &app.styles;
-  let spans: Vec<Span> = app
+  let labels: Vec<String> = app
     .book
     .sheets
     .iter()
-    .enumerate()
-    .map(|(i, s)| {
-      let style = if i == app.active_sheet {
-        st.tab_active
-      } else {
-        st.tabs
-      };
-      Span::styled(format!(" {} ", s.name), style)
-    })
+    .map(|s| format!(" {} ", s.name))
     .collect();
+  let width = |s: &String| s.chars().count() as u16;
+  const MARK: u16 = 2;
+  let fits = |first: usize, last: usize| {
+    let marks = if first > 0 { MARK } else { 0 } + if last + 1 < labels.len() { MARK } else { 0 };
+    labels[first..=last].iter().map(width).sum::<u16>() + marks <= area.width
+  };
+  // The first shown tab: as early as possible with the active tab still on screen.
+  let mut first = 0;
+  while first < app.active_sheet && !fits(first, app.active_sheet) {
+    first += 1;
+  }
+  let mut spans = Vec::new();
+  let mut tabs = Vec::new();
+  let mut x = area.x;
+  if first > 0 {
+    spans.push(Span::styled("‹ ", st.tabs));
+    tabs.push((usize::MAX, x, x + MARK));
+    x += MARK;
+  }
+  let mut last = first;
+  for (i, label) in labels.iter().enumerate().skip(first) {
+    let more = i + 1 < labels.len();
+    let room = area.x + area.width - x;
+    if width(label) + if more { MARK } else { 0 } > room && i > app.active_sheet {
+      break;
+    }
+    let style = if i == app.active_sheet {
+      st.tab_active
+    } else {
+      st.tabs
+    };
+    spans.push(Span::styled(label.clone(), style));
+    tabs.push((i, x, x + width(label)));
+    x += width(label);
+    last = i;
+  }
+  if last + 1 < labels.len() {
+    let gap = (area.x + area.width).saturating_sub(x + MARK);
+    spans.push(Span::styled(" ".repeat(gap as usize), st.tabs));
+    spans.push(Span::styled(" ›", st.tabs));
+    tabs.push((usize::MAX - 1, x + gap, x + gap + MARK));
+  }
   f.render_widget(Paragraph::new(Line::from(spans)).style(st.tabs), area);
+  *app.sheet_tabs.borrow_mut() = (area.y, tabs);
 }
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {

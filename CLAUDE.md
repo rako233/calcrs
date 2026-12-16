@@ -2051,7 +2051,11 @@ Concept (2026-12-09), implemented.
 ### Multiple sheets
 
 - A workbook contains one or more sheets, each with a unique name.
-- Sheet tabs are shown in the tab line below the table.
+- Sheet tabs are shown in the tab line below the table. When they do not fit, the line
+  starts at a later tab so the active one is shown, with `‹` / `›` marks where tabs are
+  left out (decided 2026-12-16). A left click on a tab switches to it (also from chart
+  mode, which it ends), on `‹` / `›` to the previous / next sheet; the UI records the tab
+  x ranges and the line in `App.sheet_tabs`.
 - Actions: add, rename, delete, move, switch (`Ctrl+PageUp`/`Ctrl+PageDown` by default).
   All implemented and undoable, each as one step:
   - add (`Shift+F11`, named `SheetN`);

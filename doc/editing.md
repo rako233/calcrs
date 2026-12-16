@@ -234,11 +234,14 @@ A workbook has one or more sheets, shown as tabs below the table.
 |---|---|
 | `Shift+F11` or `<leader> s n` | new sheet |
 | `Ctrl+PageDown` / `Ctrl+PageUp` (`<leader> s l` / `s h`) | next / previous sheet |
+| click on a tab | that sheet |
 | `<leader> s r` | rename (formulas using the old name are updated) |
 | `<leader> s d` | delete (no question asked; undo brings it back) |
 | `Ctrl+Shift+PageUp/PageDown` (`<leader> s H` / `s L`) | move the sheet left / right |
 
-Each sheet remembers its own cursor position.
+Each sheet remembers its own cursor position. When the tabs do not fit on the line, they
+scroll so that the active one is shown; `‹` / `›` at the ends mark hidden tabs (a click on
+them goes to the previous / next sheet).
 
 ## Frozen panes
 
