@@ -28,6 +28,8 @@ pub fn call(ctx: &Ctx, name: &str, args: &[Expr]) -> Grid {
     "TOCOL" => to_line(ctx, args, true),
     "TOROW" => to_line(ctx, args, false),
     "XLOOKUP" => xlookup(ctx, args),
+    "TREND" => trend(ctx, args, false),
+    "GROWTH" => trend(ctx, args, true),
     "MODF" => super::mathfns::modf(ctx, args),
     "FREXP" => super::mathfns::frexp(ctx, args),
     "TEXTSPLIT" => textsplit(ctx, args),
@@ -361,6 +363,87 @@ fn to_line(ctx: &Ctx, args: &[Expr], column: bool) -> Result<Grid, ErrorKind> {
     }
   })
 }
+// ---- extrapolation
+
+/// The numbers of a grid (anything else is `#VALUE!`, errors propagate).
+fn grid_numbers(g: &Grid) -> Result<Vec<f64>, ErrorKind> {
+  g.values
+    .iter()
+    .map(|v| match v {
+      Value::Number(n) => Ok(*n),
+      Value::Error(e) => Err(*e),
+      _ => Err(ErrorKind::Value),
+    })
+    .collect()
+}
+
+/// TREND / GROWTH(known_ys, [known_xs], [new_xs], [const]): the least squares line
+/// y = m·x + b (GROWTH: the curve y = b·m^x, fitted to ln y) through the known points,
+/// evaluated at `new_xs` (default: the known x values), in the shape of `new_xs`. Known x
+/// values default to 1, 2, 3, ...; `const` FALSE forces b = 0 (GROWTH: b = 1).
+fn trend(ctx: &Ctx, args: &[Expr], growth: bool) -> Result<Grid, ErrorKind> {
+  let ys_grid = ctx.grid(&args[0])?;
+  let mut ys = grid_numbers(&ys_grid)?;
+  let xs_grid = match given(args, 1) {
+    Some(e) => ctx.grid(e)?,
+    None => Grid {
+      rows: ys_grid.rows,
+      cols: ys_grid.cols,
+      values: (1..=ys.len()).map(|i| Value::Number(i as f64)).collect(),
+    },
+  };
+  let xs = grid_numbers(&xs_grid)?;
+  if xs.len() != ys.len() || ys.is_empty() {
+    return Err(ErrorKind::Ref);
+  }
+  if growth {
+    if ys.iter().any(|y| *y <= 0.0) {
+      return Err(ErrorKind::Num);
+    }
+    ys = ys.iter().map(|y| y.ln()).collect();
+  }
+  let with_const = match given(args, 3) {
+    Some(e) => ctx.eval(e).as_bool()?,
+    None => true,
+  };
+  let n = ys.len() as f64;
+  let (m, b) = if with_const {
+    let (mx, my) = (xs.iter().sum::<f64>() / n, ys.iter().sum::<f64>() / n);
+    let sxx: f64 = xs.iter().map(|x| (x - mx).powi(2)).sum();
+    let sxy: f64 = xs.iter().zip(&ys).map(|(x, y)| (x - mx) * (y - my)).sum();
+    if sxx == 0.0 {
+      (0.0, my)
+    } else {
+      (sxy / sxx, my - sxy / sxx * mx)
+    }
+  } else {
+    let sxx: f64 = xs.iter().map(|x| x * x).sum();
+    if sxx == 0.0 {
+      return Err(ErrorKind::Div0);
+    }
+    (
+      xs.iter().zip(&ys).map(|(x, y)| x * y).sum::<f64>() / sxx,
+      0.0,
+    )
+  };
+  let new = match given(args, 2) {
+    Some(e) => ctx.grid(e)?,
+    None => xs_grid,
+  };
+  let values = grid_numbers(&new)?
+    .iter()
+    .map(|x| {
+      let y = m * x + b;
+      Value::number(if growth { y.exp() } else { y })
+    })
+    .collect();
+  Ok(Grid {
+    rows: new.rows,
+    cols: new.cols,
+    values,
+  })
+}
+
 // ---- lookup and text (sixth set)
 
 /// An optional argument: missing or omitted (`F(a,,c)`) is `None`.

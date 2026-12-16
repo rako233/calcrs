@@ -49,6 +49,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
   draw_borders(f, app, &layout);
   draw_filter_marks(f, app, &layout);
   draw_note_marks(f, app, &layout);
+  draw_fill_handle(f, app, &layout);
   // Painted images (Sixel, iTerm2) would cover menus and dialogs: hidden while one is open.
   let popup_open = !matches!(
     app.mode,
@@ -591,6 +592,34 @@ fn draw_borders(f: &mut Frame, app: &App, layout: &TableLayout) {
 }
 
 /// Cells with a note get a red `◥` in their last character (the gap), like the usual triangle.
+/// The fill handle `▗` in the last character of the selection's bottom-right cell (on its
+/// last line), in navigate mode with the mouse on; remembered for mouse hits.
+fn draw_fill_handle(f: &mut Frame, app: &App, layout: &TableLayout) {
+  app.fill_handle.set(None);
+  if !app.mouse || app.mode != Mode::Navigate || app.painting() {
+    return;
+  }
+  let (_, hi) = app.selection();
+  let hi = app
+    .book
+    .merge_at(app.active_sheet, hi)
+    .map_or(hi, |(_, mhi)| mhi);
+  let Some(&(_, x, w)) = layout.cols.iter().rev().find(|c| c.0 == hi.col) else {
+    return;
+  };
+  let Some(&(_, y)) = layout.rows.iter().rev().find(|r| r.0 == hi.row) else {
+    return;
+  };
+  if w == 0 {
+    return;
+  }
+  let pos = (x + w - 1, y);
+  if let Some(cell) = f.buffer_mut().cell_mut(pos) {
+    cell.set_symbol("▗").set_style(app.styles.cell_cursor);
+    app.fill_handle.set(Some(pos));
+  }
+}
+
 fn draw_note_marks(f: &mut Frame, app: &App, layout: &TableLayout) {
   let notes = &app.book.sheets[app.active_sheet].notes;
   if notes.is_empty() {
@@ -4110,7 +4139,11 @@ mod tests {
     // Cursor back in the frozen corner: the scrolling part stays where it is.
     app.cursor = CellAddr::new(0, 0);
     let lines = screen(&mut app, 45, 14);
-    assert!(lines[3].starts_with("   1 A1        I1"), "{lines:#?}");
+    // (The fill handle `▗` sits at the cursor cell's corner.)
+    assert!(
+      lines[3].replace('▗', " ").starts_with("   1 A1        I1"),
+      "{lines:#?}"
+    );
     // Moving down from the frozen row continues with the first scrolling row.
     app.cursor = CellAddr::new(1, 1);
     let lines = screen(&mut app, 45, 14);

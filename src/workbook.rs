@@ -2344,6 +2344,48 @@ mod tests {
     val(&wb, "Z1")
   }
 
+  #[test]
+  fn trend_and_growth() {
+    let mut wb = Workbook::new();
+    let a = |s: &str| CellAddr::parse(s).unwrap();
+    let mut show = |f: &str, cells: &[&str]| -> Vec<String> {
+      wb.set_cell(0, a("J1"), f);
+      cells.iter().map(|c| wb.value(0, a(c)).display()).collect()
+    };
+    assert_eq!(
+      show("=TREND({1;3},{1;2},{3;4;5})", &["J1", "J2", "J3"]),
+      ["5", "7", "9"]
+    );
+    assert_eq!(
+      show("=TREND({3;5;7;9},,{5;6})", &["J1", "J2"]),
+      ["11", "13"],
+      "x = 1, 2, ..."
+    );
+    assert_eq!(
+      show("=TREND({1;3})", &["J1", "J2"]),
+      ["1", "3"],
+      "at the known x"
+    );
+    assert_eq!(
+      show("=TREND({1;2;4},,{4})", &["J1"]),
+      ["5.3333333333"],
+      "least squares, like Fill series"
+    );
+    assert_eq!(
+      show("=TREND({2;4;6},{1;2;3},{4},FALSE)", &["J1"]),
+      ["8"],
+      "through 0"
+    );
+    assert_eq!(
+      show("=GROWTH({2;4;8;16},,{5;6})", &["J1", "J2"]),
+      ["32", "64"]
+    );
+    assert_eq!(show("=GROWTH({2;4},{1;2},{3},FALSE)", &["J1"]), ["8"]);
+    assert_eq!(show("=TREND({1;2},{1;2;3})", &["J1"]), ["#REF!"]);
+    assert_eq!(show("=GROWTH({1;-1})", &["J1"]), ["#NUM!"]);
+    assert_eq!(show("=TREND({\"a\";1})", &["J1"]), ["#VALUE!"]);
+  }
+
   /// The math functions against Python's `math` module (values computed there).
   #[test]
   fn math_functions_match_python() {
