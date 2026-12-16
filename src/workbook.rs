@@ -1466,8 +1466,23 @@ impl Workbook {
       .or(&self.inherited_format(sheet, addr));
     if f.number.is_none() && depth > 0 {
       f.number = self.inferred_kind(sheet, addr, depth - 1);
+      // Interest rates (`RATE`, `IRR`, ...) show as percentages with 2 decimals.
+      if f.number == Some(NumberKind::Percent)
+        && f.decimals.is_none()
+        && self.rate_formula(sheet, addr)
+      {
+        f.decimals = Some(2);
+      }
     }
     f
+  }
+
+  /// Whether a cell's formula is a call of a function that gives an interest rate.
+  fn rate_formula(&self, sheet: usize, addr: CellAddr) -> bool {
+    matches!(
+      self.sheets[sheet].cells.get(&addr).and_then(|c| c.formula.as_ref()),
+      Some(Ok(Expr::Call(n, _))) if formula::RATE_FUNCTIONS.contains(&n.as_str())
+    )
   }
 
   /// Number kind a formula's result inherits from its inputs, like common spreadsheets: references pass
@@ -1546,6 +1561,9 @@ impl Workbook {
       Expr::Call(name, args) => match name.as_str() {
         "TODAY" | "DATE" | "EDATE" | "EOMONTH" | "WORKDAY" | "DATEVALUE" => Some(Date),
         "TIME" | "TIMEVALUE" => Some(Time),
+        // Finance, like common spreadsheets: amounts of money are currency, interest rates percentages.
+        n if formula::MONEY_FUNCTIONS.contains(&n) => Some(Currency),
+        n if formula::RATE_FUNCTIONS.contains(&n) => Some(Percent),
         "NOW" => Some(DateTime),
         "MIN" | "MAX" | "SUM" | "AVERAGE" | "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "MEDIAN"
         | "LARGE" | "SMALL" | "CEILING" | "FLOOR" | "PRODUCT" => args.first().and_then(arg),

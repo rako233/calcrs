@@ -794,8 +794,12 @@ fn draw_cells(
         a => a,
       };
       if number && tw > w - 2.0 * PAD {
-        let hash = text_width("#", font, FONT);
-        text = "#".repeat(((w - 2.0 * PAD) / hash).max(1.0) as usize);
+        let room = w - 2.0 * PAD;
+        text = crate::format::fit_number(v, &f, nums, |t| text_width(t, font, FONT) <= room)
+          .unwrap_or_else(|| {
+            let hash = text_width("#", font, FONT);
+            "#".repeat((room / hash).max(1.0) as usize)
+          });
       }
       let tw = text_width(&text, font, FONT);
       // The clip area: the cell, grown over empty neighbours when text spills.

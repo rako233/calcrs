@@ -3670,7 +3670,9 @@ fn cell_text(v: &Value, f: &Format, numbers: &NumberSettings, w: usize) -> Strin
   let s = display_value(v, f, numbers);
   let s = if s.chars().count() > inner {
     if matches!(v, Value::Number(_)) {
-      "#".repeat(inner)
+      // General numbers lose decimals to fit (like common spreadsheets); others show `#`s.
+      crate::format::fit_number(v, f, numbers, |t| t.chars().count() <= inner)
+        .unwrap_or_else(|| "#".repeat(inner))
     } else {
       s.chars().take(inner).collect()
     }

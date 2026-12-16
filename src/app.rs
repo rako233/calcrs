@@ -7741,16 +7741,102 @@ mod tests {
       .collect();
     files.sort();
     assert!(!files.is_empty());
+    let mut covered: Vec<String> = Vec::new();
+    let dump = std::env::var_os("CALCRS_EXAMPLE_DUMP").is_some();
     for f in &files {
       let book = file::load(f).unwrap_or_else(|e| panic!("{}: {e:#}", f.display()));
-      assert!(
-        book.sheets.iter().all(|s| s
-          .cells
-          .values()
-          .all(|c| !matches!(c.value, Value::Error(_)))),
-        "{}: no error values",
-        f.display()
-      );
+      let name = f.file_name().unwrap().to_string_lossy().to_string();
+      if !name.starts_with("functions-") {
+        assert!(
+          book.sheets.iter().all(|s| s
+            .cells
+            .values()
+            .all(|c| !matches!(c.value, Value::Error(_)))),
+          "{name}: no error values"
+        );
+        continue;
+      }
+      // Function examples: A1 names the functions; from row 6 column A shows the formula
+      // of column C, column B explains it (and names an error that is shown on purpose).
+      for (i, s) in book.sheets.iter().enumerate().skip(1) {
+        let title = book.value(i, CellAddr::new(0, 0)).display();
+        covered.extend(title.split(" / ").map(str::to_string));
+        let last = s.cells.keys().map(|a| a.row).max().unwrap_or(0);
+        for row in 5..=last {
+          let shown = book.raw(i, CellAddr::new(0, row)).to_string();
+          if !shown.starts_with("'=") {
+            continue;
+          }
+          assert_eq!(
+            &shown[1..],
+            book.raw(i, CellAddr::new(2, row)),
+            "{name} {}",
+            s.name
+          );
+          let note = book.value(i, CellAddr::new(1, row)).display();
+          let result = book.value(i, CellAddr::new(2, row));
+          if dump {
+            eprintln!(
+              "{name} | {} | {} | {} | {note}",
+              s.name,
+              &shown[1..],
+              result.display()
+            );
+          }
+          if let Value::Error(e) = result {
+            assert!(
+              note.contains(&Value::Error(*e).display()),
+              "{name} {} row {}: {} gives {}",
+              s.name,
+              row + 1,
+              &shown[1..],
+              result.display()
+            );
+          }
+        }
+      }
+    }
+    if let Some(spec) = std::env::var_os("CALCRS_EXAMPLE_SCREEN") {
+      for one in spec.to_str().unwrap().split(',') {
+        let (file, sheet) = one.split_once(':').unwrap();
+        let mut app = self::app();
+        app.open(&dir.join(file)).unwrap();
+        let i = app
+          .book
+          .sheets
+          .iter()
+          .position(|s| s.name == sheet)
+          .unwrap();
+        app.switch_sheet(i);
+        for l in crate::ui::tests_screen(&mut app, 120, 16)
+          .iter()
+          .skip(2)
+          .take(10)
+        {
+          eprintln!("{l}");
+        }
+      }
+    }
+    // No example shows `###` (a number that does not fit): render every function sheet.
+    for f in files
+      .iter()
+      .filter(|f| f.to_string_lossy().contains("functions-"))
+    {
+      let mut app = self::app();
+      app.open(f).unwrap();
+      for i in 0..app.book.sheets.len() {
+        app.switch_sheet(i);
+        let lines = crate::ui::tests_screen(&mut app, 160, 40);
+        assert!(
+          !lines.iter().any(|l| l.contains("###")),
+          "{} {}: {lines:#?}",
+          f.display(),
+          app.book.sheets[i].name
+        );
+      }
+    }
+    for f in crate::formula::function_names() {
+      assert!(covered.iter().any(|c| c == f), "{f} has no example sheet");
     }
     let mut app = app();
     app.open(&dir.join("charts.sheet.yaml")).unwrap();

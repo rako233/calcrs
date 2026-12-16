@@ -80,7 +80,7 @@ for 2.675, calculations use 2.675).
 | time | `14:30:00` | |
 | datetime | `2026-12-09 14:30` | |
 
-A number that does not fit its column shows `###`, a date out of range `#####`.
+A number in General format (or a percentage without set decimals) that does not fit its column is shown with fewer decimals, rounded, like common spreadsheets (`32775.8693612916` becomes `32775.87` or `32776`), then in scientific notation; only when even that does not fit, and for formats with fixed decimals (currency, `decimals`, format codes), the cell shows `###`. A date out of range shows `#####`.
 
 Typing a date, time, percentage or amount with currency symbol gives the cell the matching
 format automatically.
@@ -175,4 +175,4 @@ conditional rule): each cell can have a line on its top, bottom, left and right 
 
 They work on all columns of the selection. Text wider than its column flows into the empty
 cells next to it (right-aligned text to the left, centered text to both sides); numbers are
-never cut and show `###` instead.
+never cut: they lose decimals to fit, or show `###` (see above).

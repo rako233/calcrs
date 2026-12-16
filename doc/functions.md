@@ -1,5 +1,8 @@
 # Function reference
 
+Every function has a sheet with live examples in the `examples/functions-*.sheet.yaml`
+workbooks (see [examples](../examples/README.md)).
+
 Function names are not case-sensitive. `[x]` marks an optional argument, `...` that more
 arguments of the same kind may follow. A wrong number of arguments gives `#VALUE!`, an
 unknown name `#NAME?`.

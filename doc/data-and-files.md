@@ -268,8 +268,8 @@ used area, with the sheet's settings.
   across).
 - Each page has the sheet name on top and `Page 1 of 3` at the bottom.
 - Values look as on screen: number formats, bold, italic, underline, strikethrough, colors
-  (also from conditional formatting), alignment, text spilling into empty cells, `###` for
-  numbers that do not fit. Hidden and filtered rows and hidden columns are left out.
+  (also from conditional formatting), alignment, text spilling into empty cells, numbers that do
+  not fit with fewer decimals or `###` (like on screen). Hidden and filtered rows and hidden columns are left out.
 - Charts are printed as images where they are anchored (in black on white).
 - Borders are printed as lines.
 - The suggested name is `<workbook>-<sheet>.pdf`; an existing file needs a second `Enter`
