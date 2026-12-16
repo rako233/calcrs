@@ -1,0 +1,537 @@
+# calcrs example: one sheet per chart type. Open with `calcrs examples/charts.sheet.yaml`;
+# switch sheets with Ctrl+PageDown. Charts need a terminal with the Kitty graphics protocol
+# (Kitty, Ghostty, WezTerm, ...); elsewhere a box with the title is shown.
+format_version: 1
+styles:
+  title: { bold: true, fg: blue }
+  note: { italic: true }
+  header: { bold: true, border: bottom }
+  percent: { number: percent, decimals: 1 }
+sheets:
+  - name: Overview
+    column_widths: { A: 12, B: 12, C: 90 }
+    cells:
+      A1: { value: 'Charts in calcrs', style: title }
+      A2: { value: 'One sheet per chart type (Ctrl+PageDown: next sheet). <leader> p s selects a chart, Enter opens its settings.', style: note }
+      A4: { value: Sheet, style: header }
+      B4: { value: Chart type, style: header }
+      C4: { value: Shows, style: header }
+      A5: { value: Line }
+      B5: { value: line }
+      C5: { value: 'Monthly sales and costs; markers and gridlines on.' }
+      A6: { value: Column }
+      B6: { value: column }
+      C6: { value: 'Quarterly revenue per region, side by side, with data labels.' }
+      A7: { value: Bar }
+      B7: { value: bar }
+      C7: { value: 'Units sold per product, horizontal bars with data labels.' }
+      A8: { value: Area }
+      B8: { value: area }
+      C8: { value: 'Orders per sales channel, stacked.' }
+      A9: { value: Scatter }
+      B9: { value: scatter }
+      C9: { value: 'Height against weight with a linear trendline and its equation.' }
+      A10: { value: Bubble }
+      B10: { value: bubble }
+      C10: { value: 'Market share (x), growth (y) and revenue (bubble size): series come as value + size pairs.' }
+      A11: { value: Histogram }
+      B11: { value: histogram }
+      C11: { value: 'Distribution of 40 response times in bins of 25 ms (empty bin width = automatic).' }
+      A12: { value: Box }
+      B12: { value: box }
+      C12: { value: 'Scores of three teams: quartiles, median, whiskers and an outlier.' }
+      A13: { value: Waterfall }
+      B13: { value: waterfall }
+      C13: { value: 'From revenue to net income; a category named "total" shows the running total.' }
+      A14: { value: Pie }
+      B14: { value: pie }
+      C14: { value: 'Monthly expenses: slices clockwise from 12 o''clock, shares inside.' }
+      A15: { value: Doughnut }
+      B15: { value: doughnut }
+      C15: { value: 'Sales per channel in two years: one ring per series (2025 inside).' }
+      A16: { value: Radar }
+      B16: { value: radar }
+      C16: { value: 'Skills of two candidates on six axes.' }
+      A17: { value: Combo }
+      B17: { value: combo }
+      C17: { value: 'Revenue and costs as columns, the margin (formulas) as a line on the right axis.' }
+  - name: Line
+    column_widths: { A: 18 }
+    charts:
+      - { type: line, data: A3:C15, anchor: F3, size: 64x20, header: true, labels: true, title: Sales and costs, y_title: 'k$', markers: true, grid: value }
+    cells:
+      A1: { value: Line chart, style: title }
+      A2: { value: 'Monthly sales and costs; markers and gridlines on.', style: note }
+      A3: { value: Month, style: header }
+      B3: { value: Sales, style: header }
+      C3: { value: Costs, style: header }
+      A4: { value: Jan }
+      B4: { value: '120' }
+      C4: { value: '90' }
+      A5: { value: Feb }
+      B5: { value: '135' }
+      C5: { value: '95' }
+      A6: { value: Mar }
+      B6: { value: '150' }
+      C6: { value: '100' }
+      A7: { value: Apr }
+      B7: { value: '148' }
+      C7: { value: '104' }
+      A8: { value: May }
+      B8: { value: '170' }
+      C8: { value: '110' }
+      A9: { value: Jun }
+      B9: { value: '185' }
+      C9: { value: '118' }
+      A10: { value: Jul }
+      B10: { value: '190' }
+      C10: { value: '121' }
+      A11: { value: Aug }
+      B11: { value: '182' }
+      C11: { value: '119' }
+      A12: { value: Sep }
+      B12: { value: '175' }
+      C12: { value: '116' }
+      A13: { value: Oct }
+      B13: { value: '195' }
+      C13: { value: '124' }
+      A14: { value: Nov }
+      B14: { value: '210' }
+      C14: { value: '130' }
+      A15: { value: Dec }
+      B15: { value: '240' }
+      C15: { value: '145' }
+  - name: Column
+    column_widths: { A: 18 }
+    charts:
+      - { type: column, data: A3:D7, anchor: F3, size: 64x20, header: true, labels: true, title: Revenue per region, data_labels: true, grid: value }
+    cells:
+      A1: { value: Column chart, style: title }
+      A2: { value: 'Quarterly revenue per region, side by side, with data labels.', style: note }
+      A3: { value: Quarter, style: header }
+      B3: { value: North, style: header }
+      C3: { value: South, style: header }
+      D3: { value: West, style: header }
+      A4: { value: Q1 }
+      B4: { value: '42' }
+      C4: { value: '35' }
+      D4: { value: '28' }
+      A5: { value: Q2 }
+      B5: { value: '48' }
+      C5: { value: '37' }
+      D5: { value: '31' }
+      A6: { value: Q3 }
+      B6: { value: '51' }
+      C6: { value: '40' }
+      D6: { value: '36' }
+      A7: { value: Q4 }
+      B7: { value: '60' }
+      C7: { value: '44' }
+      D7: { value: '39' }
+  - name: Bar
+    column_widths: { A: 18 }
+    charts:
+      - { type: bar, data: A3:B9, anchor: F3, size: 64x20, header: true, labels: true, title: Units sold, legend: false, data_labels: true }
+    cells:
+      A1: { value: Bar chart, style: title }
+      A2: { value: 'Units sold per product, horizontal bars with data labels.', style: note }
+      A3: { value: Product, style: header }
+      B3: { value: Units, style: header }
+      A4: { value: Laptop }
+      B4: { value: '320' }
+      A5: { value: Phone }
+      B5: { value: '540' }
+      A6: { value: Tablet }
+      B6: { value: '210' }
+      A7: { value: Monitor }
+      B7: { value: '180' }
+      A8: { value: Keyboard }
+      B8: { value: '390' }
+      A9: { value: Mouse }
+      B9: { value: '460' }
+  - name: Area
+    column_widths: { A: 18 }
+    charts:
+      - { type: area, data: A3:D15, anchor: F3, size: 64x20, header: true, labels: true, title: Orders per channel, stacking: stacked }
+    cells:
+      A1: { value: Area chart, style: title }
+      A2: { value: 'Orders per sales channel, stacked.', style: note }
+      A3: { value: Month, style: header }
+      B3: { value: Web, style: header }
+      C3: { value: Store, style: header }
+      D3: { value: Phone, style: header }
+      A4: { value: Jan }
+      B4: { value: '30' }
+      C4: { value: '60' }
+      D4: { value: '20' }
+      A5: { value: Feb }
+      B5: { value: '32' }
+      C5: { value: '58' }
+      D5: { value: '21' }
+      A6: { value: Mar }
+      B6: { value: '35' }
+      C6: { value: '57' }
+      D6: { value: '20' }
+      A7: { value: Apr }
+      B7: { value: '40' }
+      C7: { value: '55' }
+      D7: { value: '22' }
+      A8: { value: May }
+      B8: { value: '42' }
+      C8: { value: '56' }
+      D8: { value: '23' }
+      A9: { value: Jun }
+      B9: { value: '47' }
+      C9: { value: '54' }
+      D9: { value: '22' }
+      A10: { value: Jul }
+      B10: { value: '50' }
+      C10: { value: '52' }
+      D10: { value: '21' }
+      A11: { value: Aug }
+      B11: { value: '52' }
+      C11: { value: '51' }
+      D11: { value: '22' }
+      A12: { value: Sep }
+      B12: { value: '55' }
+      C12: { value: '50' }
+      D12: { value: '23' }
+      A13: { value: Oct }
+      B13: { value: '60' }
+      C13: { value: '49' }
+      D13: { value: '24' }
+      A14: { value: Nov }
+      B14: { value: '66' }
+      C14: { value: '50' }
+      D14: { value: '25' }
+      A15: { value: Dec }
+      B15: { value: '75' }
+      C15: { value: '55' }
+      D15: { value: '28' }
+  - name: Scatter
+    column_widths: { A: 18 }
+    charts:
+      - { type: scatter, data: A3:B23, anchor: F3, size: 64x20, header: true, labels: true, title: Height and weight, x_title: 'Height (cm)', y_title: 'Weight (kg)', trendline: linear, trend_equation: true }
+    cells:
+      A1: { value: Scatter chart, style: title }
+      A2: { value: 'Height against weight with a linear trendline and its equation.', style: note }
+      A3: { value: 'Height (cm)', style: header }
+      B3: { value: 'Weight (kg)', style: header }
+      A4: { value: '156.5' }
+      B4: { value: '49.1' }
+      A5: { value: '157.9' }
+      B5: { value: '58.0' }
+      A6: { value: '158.6' }
+      B6: { value: '53.5' }
+      A7: { value: '160.8' }
+      B7: { value: '57.9' }
+      A8: { value: '162.2' }
+      B8: { value: '49.8' }
+      A9: { value: '163.2' }
+      B9: { value: '57.6' }
+      A10: { value: '163.9' }
+      B10: { value: '55.2' }
+      A11: { value: '166.6' }
+      B11: { value: '62.8' }
+      A12: { value: '168.0' }
+      B12: { value: '65.4' }
+      A13: { value: '169.9' }
+      B13: { value: '59.4' }
+      A14: { value: '170.9' }
+      B14: { value: '61.7' }
+      A15: { value: '172.0' }
+      B15: { value: '66.0' }
+      A16: { value: '175.3' }
+      B16: { value: '69.1' }
+      A17: { value: '176.4' }
+      B17: { value: '67.6' }
+      A18: { value: '176.9' }
+      B18: { value: '70.8' }
+      A19: { value: '178.4' }
+      B19: { value: '72.5' }
+      A20: { value: '180.1' }
+      B20: { value: '78.3' }
+      A21: { value: '182.2' }
+      B21: { value: '70.1' }
+      A22: { value: '187.6' }
+      B22: { value: '81.7' }
+      A23: { value: '194.1' }
+      B23: { value: '94.2' }
+  - name: Bubble
+    column_widths: { A: 18 }
+    charts:
+      - { type: bubble, data: A3:C11, anchor: F3, size: 64x20, header: true, labels: true, title: Products, x_title: 'Market share %', y_title: 'Growth %', legend: false }
+    cells:
+      A1: { value: Bubble chart, style: title }
+      A2: { value: 'Market share (x), growth (y) and revenue (bubble size): series come as value + size pairs.', style: note }
+      A3: { value: 'Share %', style: header }
+      B3: { value: 'Growth %', style: header }
+      C3: { value: Revenue, style: header }
+      A4: { value: '12' }
+      B4: { value: '8' }
+      C4: { value: '120' }
+      A5: { value: '25' }
+      B5: { value: '3' }
+      C5: { value: '300' }
+      A6: { value: '8' }
+      B6: { value: '15' }
+      C6: { value: '60' }
+      A7: { value: '18' }
+      B7: { value: '-2' }
+      C7: { value: '180' }
+      A8: { value: '30' }
+      B8: { value: '5' }
+      C8: { value: '420' }
+      A9: { value: '5' }
+      B9: { value: '22' }
+      C9: { value: '40' }
+      A10: { value: '15' }
+      B10: { value: '10' }
+      C10: { value: '150' }
+      A11: { value: '22' }
+      B11: { value: '1' }
+      C11: { value: '240' }
+  - name: Histogram
+    column_widths: { A: 18 }
+    charts:
+      - { type: histogram, data: A3:A43, anchor: F3, size: 64x20, header: true, title: Response times, x_title: ms, y_title: Count, legend: false, bin_width: 25 }
+    cells:
+      A1: { value: Histogram, style: title }
+      A2: { value: 'Distribution of 40 response times in bins of 25 ms (empty bin width = automatic).', style: note }
+      A3: { value: 'Response time (ms)', style: header }
+      A4: { value: '184' }
+      A5: { value: '231' }
+      A6: { value: '239' }
+      A7: { value: '153' }
+      A8: { value: '222' }
+      A9: { value: '279' }
+      A10: { value: '129' }
+      A11: { value: '206' }
+      A12: { value: '215' }
+      A13: { value: '183' }
+      A14: { value: '242' }
+      A15: { value: '217' }
+      A16: { value: '154' }
+      A17: { value: '257' }
+      A18: { value: '250' }
+      A19: { value: '263' }
+      A20: { value: '285' }
+      A21: { value: '236' }
+      A22: { value: '225' }
+      A23: { value: '162' }
+      A24: { value: '248' }
+      A25: { value: '192' }
+      A26: { value: '200' }
+      A27: { value: '163' }
+      A28: { value: '176' }
+      A29: { value: '196' }
+      A30: { value: '278' }
+      A31: { value: '129' }
+      A32: { value: '154' }
+      A33: { value: '231' }
+      A34: { value: '285' }
+      A35: { value: '246' }
+      A36: { value: '135' }
+      A37: { value: '107' }
+      A38: { value: '236' }
+      A39: { value: '187' }
+      A40: { value: '170' }
+      A41: { value: '264' }
+      A42: { value: '270' }
+      A43: { value: '227' }
+  - name: Box
+    column_widths: { A: 18 }
+    charts:
+      - { type: box, data: A3:C15, anchor: F3, size: 64x20, header: true, title: Scores, y_title: Points, data_labels: true }
+    cells:
+      A1: { value: Box plot, style: title }
+      A2: { value: 'Scores of three teams: quartiles, median, whiskers and an outlier.', style: note }
+      A3: { value: Team A, style: header }
+      B3: { value: Team B, style: header }
+      C3: { value: Team C, style: header }
+      A4: { value: '72' }
+      B4: { value: '80' }
+      C4: { value: '57' }
+      A5: { value: '73' }
+      B5: { value: '67' }
+      C5: { value: '60' }
+      A6: { value: '83' }
+      B6: { value: '75' }
+      C6: { value: '78' }
+      A7: { value: '75' }
+      B7: { value: '81' }
+      C7: { value: '110' }
+      A8: { value: '74' }
+      B8: { value: '69' }
+      C8: { value: '54' }
+      A9: { value: '74' }
+      B9: { value: '84' }
+      C9: { value: '76' }
+      A10: { value: '57' }
+      B10: { value: '79' }
+      C10: { value: '83' }
+      A11: { value: '80' }
+      B11: { value: '75' }
+      C11: { value: '60' }
+      A12: { value: '78' }
+      B12: { value: '78' }
+      C12: { value: '48' }
+      A13: { value: '74' }
+      B13: { value: '79' }
+      C13: { value: '63' }
+      A14: { value: '54' }
+      B14: { value: '77' }
+      C14: { value: '63' }
+      A15: { value: '65' }
+      B15: { value: '82' }
+      C15: { value: '61' }
+  - name: Waterfall
+    column_widths: { A: 18 }
+    charts:
+      - { type: waterfall, data: A3:B10, anchor: F3, size: 64x20, header: true, labels: true, title: Income statement, data_labels: true }
+    cells:
+      A1: { value: Waterfall chart, style: title }
+      A2: { value: 'From revenue to net income; a category named "total" shows the running total.', style: note }
+      A3: { value: Item, style: header }
+      B3: { value: Amount, style: header }
+      A4: { value: Revenue }
+      B4: { value: '1200' }
+      A5: { value: Cost of goods }
+      B5: { value: '-450' }
+      A6: { value: Salaries }
+      B6: { value: '-300' }
+      A7: { value: Marketing }
+      B7: { value: '-120' }
+      A8: { value: Other income }
+      B8: { value: '80' }
+      A9: { value: Taxes }
+      B9: { value: '-90' }
+      A10: { value: Net total }
+  - name: Pie
+    column_widths: { A: 18 }
+    charts:
+      - { type: pie, data: A3:B8, anchor: F3, size: 64x20, header: true, labels: true, title: Expenses }
+    cells:
+      A1: { value: Pie chart, style: title }
+      A2: { value: 'Monthly expenses: slices clockwise from 12 o''clock, shares inside.', style: note }
+      A3: { value: Expense, style: header }
+      B3: { value: Amount, style: header }
+      A4: { value: Rent }
+      B4: { value: '1200' }
+      A5: { value: Food }
+      B5: { value: '450' }
+      A6: { value: Transport }
+      B6: { value: '180' }
+      A7: { value: Utilities }
+      B7: { value: '150' }
+      A8: { value: Leisure }
+      B8: { value: '220' }
+  - name: Doughnut
+    column_widths: { A: 18 }
+    charts:
+      - { type: doughnut, data: A3:C7, anchor: F3, size: 64x20, header: true, labels: true, title: Sales per channel }
+    cells:
+      A1: { value: Doughnut chart, style: title }
+      A2: { value: 'Sales per channel in two years: one ring per series (2025 inside).', style: note }
+      A3: { value: Channel, style: header }
+      B3: { value: '2025', style: header }
+      C3: { value: '2026', style: header }
+      A4: { value: Web }
+      B4: { value: '40' }
+      C4: { value: '52' }
+      A5: { value: Store }
+      B5: { value: '35' }
+      C5: { value: '30' }
+      A6: { value: Phone }
+      B6: { value: '15' }
+      C6: { value: '10' }
+      A7: { value: Partners }
+      B7: { value: '10' }
+      C7: { value: '8' }
+  - name: Radar
+    column_widths: { A: 18 }
+    charts:
+      - { type: radar, data: A3:C9, anchor: F3, size: 64x20, header: true, labels: true, title: Skills, markers: true }
+    cells:
+      A1: { value: Radar chart, style: title }
+      A2: { value: 'Skills of two candidates on six axes.', style: note }
+      A3: { value: Skill, style: header }
+      B3: { value: Anna, style: header }
+      C3: { value: Ben, style: header }
+      A4: { value: Rust }
+      B4: { value: '8' }
+      C4: { value: '5' }
+      A5: { value: SQL }
+      B5: { value: '6' }
+      C5: { value: '8' }
+      A6: { value: Design }
+      B6: { value: '4' }
+      C6: { value: '7' }
+      A7: { value: Testing }
+      B7: { value: '7' }
+      C7: { value: '6' }
+      A8: { value: Writing }
+      B8: { value: '5' }
+      C8: { value: '8' }
+      A9: { value: Ops }
+      B9: { value: '6' }
+      C9: { value: '4' }
+  - name: Combo
+    column_widths: { A: 18 }
+    charts:
+      - { type: combo, data: A3:D15, anchor: F3, size: 64x20, header: true, labels: true, title: 'Revenue, costs and margin', y_title: 'k$', y2_title: Margin, grid: value }
+    cells:
+      A1: { value: Combo chart, style: title }
+      A2: { value: 'Revenue and costs as columns, the margin (formulas) as a line on the right axis.', style: note }
+      A3: { value: Month, style: header }
+      B3: { value: Revenue, style: header }
+      C3: { value: Costs, style: header }
+      D3: { value: Margin, style: header }
+      A4: { value: Jan }
+      B4: { value: '200' }
+      C4: { value: '150' }
+      D4: { value: '=(B4-C4)/B4', style: percent }
+      A5: { value: Feb }
+      B5: { value: '210' }
+      C5: { value: '152' }
+      D5: { value: '=(B5-C5)/B5', style: percent }
+      A6: { value: Mar }
+      B6: { value: '230' }
+      C6: { value: '165' }
+      D6: { value: '=(B6-C6)/B6', style: percent }
+      A7: { value: Apr }
+      B7: { value: '220' }
+      C7: { value: '160' }
+      D7: { value: '=(B7-C7)/B7', style: percent }
+      A8: { value: May }
+      B8: { value: '250' }
+      C8: { value: '170' }
+      D8: { value: '=(B8-C8)/B8', style: percent }
+      A9: { value: Jun }
+      B9: { value: '270' }
+      C9: { value: '180' }
+      D9: { value: '=(B9-C9)/B9', style: percent }
+      A10: { value: Jul }
+      B10: { value: '280' }
+      C10: { value: '186' }
+      D10: { value: '=(B10-C10)/B10', style: percent }
+      A11: { value: Aug }
+      B11: { value: '275' }
+      C11: { value: '184' }
+      D11: { value: '=(B11-C11)/B11', style: percent }
+      A12: { value: Sep }
+      B12: { value: '260' }
+      C12: { value: '178' }
+      D12: { value: '=(B12-C12)/B12', style: percent }
+      A13: { value: Oct }
+      B13: { value: '290' }
+      C13: { value: '190' }
+      D13: { value: '=(B13-C13)/B13', style: percent }
+      A14: { value: Nov }
+      B14: { value: '310' }
+      C14: { value: '200' }
+      D14: { value: '=(B14-C14)/B14', style: percent }
+      A15: { value: Dec }
+      B15: { value: '350' }
+      C15: { value: '220' }
+      D15: { value: '=(B15-C15)/B15', style: percent }

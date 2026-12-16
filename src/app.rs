@@ -7691,6 +7691,68 @@ mod tests {
     assert_eq!(app.book.format(0, addr("A1")).bold, Some(true));
   }
 
+  /// The files in `examples/` load; the chart example has one sheet per chart type, and
+  /// every chart finds numbers in its data and renders. With `CALCRS_EXAMPLE_PNGS=<dir>`
+  /// the charts are written there as PNG files (to look at them).
+  #[test]
+  fn example_files() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+      .unwrap()
+      .map(|e| e.unwrap().path())
+      .filter(|p| p.to_string_lossy().ends_with(".sheet.yaml"))
+      .collect();
+    files.sort();
+    assert!(!files.is_empty());
+    for f in &files {
+      let book = file::load(f).unwrap_or_else(|e| panic!("{}: {e:#}", f.display()));
+      assert!(
+        book.sheets.iter().all(|s| s
+          .cells
+          .values()
+          .all(|c| !matches!(c.value, Value::Error(_)))),
+        "{}: no error values",
+        f.display()
+      );
+    }
+    let mut app = app();
+    app.open(&dir.join("charts.sheet.yaml")).unwrap();
+    let mut kinds: Vec<chart::ChartKind> = Vec::new();
+    let out = std::env::var_os("CALCRS_EXAMPLE_PNGS").map(PathBuf::from);
+    let charts: Vec<(usize, String, Chart)> = app
+      .book
+      .sheets
+      .iter()
+      .enumerate()
+      .flat_map(|(i, s)| {
+        assert!(s.charts.len() <= 1, "one chart per sheet");
+        s.charts.iter().map(move |c| (i, s.name.clone(), c.clone()))
+      })
+      .collect();
+    for (index, name, c) in charts {
+      kinds.push(c.kind);
+      assert!(!c.title.is_empty());
+      app.active_sheet = index;
+      let job = app.chart_job(&c, (9, 18));
+      assert!(
+        job
+          .data
+          .series
+          .iter()
+          .any(|se| se.values.iter().any(Option::is_some)),
+        "{name}: numbers to chart"
+      );
+      let png = job.png().unwrap();
+      if let Some(out) = &out {
+        std::fs::create_dir_all(out).unwrap();
+        std::fs::write(out.join(format!("{name}.png")), png).unwrap();
+      }
+    }
+    for k in chart::ChartKind::ALL {
+      assert_eq!(kinds.iter().filter(|x| **x == k).count(), 1, "{k:?} once");
+    }
+  }
+
   #[test]
   fn subtotals() {
     let mut app = app();

@@ -96,6 +96,13 @@ From top to bottom:
   getting started, editing, formulas, functions, formatting, conditional formatting, charts,
   data and files, settings, key reference). Added 2026-12-09. Keep it in sync with the code: a
   change to keys, menus, functions, dialogs or file format updates the matching page.
+- `examples/`: example workbooks (decided 2026-12-16), described in `examples/README.md`.
+  `charts.sheet.yaml`: an Overview sheet, then one sheet per chart type (13) with its data
+  from A3 (title in A1, note in A2) and the chart at F3 (64x20) showing typical options.
+  The test `app::tests::example_files` loads every file there (no error values) and checks
+  that the chart example has each chart type once, every chart finds numbers and renders;
+  `CALCRS_EXAMPLE_PNGS=<dir>` writes the rendered charts as PNG files. Keep them valid
+  when the file format changes.
 - `dev-config/`: config dir of debug builds (generated, gitignored).
   - `app`: UI state, modes, input; `ui`: rendering
 - Check before committing: `cargo fmt`, `cargo clippy`, `cargo test`.
