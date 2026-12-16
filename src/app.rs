@@ -334,6 +334,9 @@ impl Split {
   }
 }
 
+/// A shown sheet tab: sheet index (or a scroll mark), x range (end exclusive).
+pub type SheetTab = (usize, u16, u16);
+
 /// A menu box on screen: x, y, width, height and the first item shown.
 pub type MenuBox = (u16, u16, u16, u16, usize);
 
@@ -474,6 +477,9 @@ pub struct App {
   pub menu_box: std::cell::Cell<Option<MenuBox>>,
   /// The menu bar: its screen line and each title's x range (start, end exclusive).
   pub menu_titles: std::cell::RefCell<(u16, Vec<(u16, u16)>)>,
+  /// The sheet tab line: its screen line and the shown tabs (sheet index, x range;
+  /// `usize::MAX` / `usize::MAX - 1` for the `‹` / `›` scroll marks).
+  pub sheet_tabs: std::cell::RefCell<(u16, Vec<SheetTab>)>,
   /// Last search text (Find, find next/previous).
   find_query: String,
   /// Remembered cursor/scroll of sheets that are not active.
@@ -587,6 +593,7 @@ impl App {
       context_box: Default::default(),
       menu_box: Default::default(),
       menu_titles: Default::default(),
+      sheet_tabs: Default::default(),
       find_query: String::new(),
       views: HashMap::new(),
       mode: Mode::Navigate,
@@ -6153,6 +6160,36 @@ impl App {
     if self.mode != Mode::Navigate && !chart_mode {
       return;
     }
+    // The sheet tabs: a click switches to the sheet; `‹` / `›` go to the previous / next.
+    let tabs_y = self.sheet_tabs.borrow().0;
+    if y == tabs_y && tabs_y > 0 {
+      if kind == MouseEventKind::Down(MouseButton::Left) {
+        let hit = self
+          .sheet_tabs
+          .borrow()
+          .1
+          .iter()
+          .find(|(_, x0, x1)| (*x0..*x1).contains(&x))
+          .map(|t| t.0);
+        if let Some(i) = hit {
+          if chart_mode {
+            self.finish_chart_session();
+            self.mode = Mode::Navigate;
+          }
+          let n = self.book.sheets.len();
+          let target = match i {
+            usize::MAX => self.active_sheet.saturating_sub(1),
+            i if i == usize::MAX - 1 => (self.active_sheet + 1).min(n - 1),
+            i => i,
+          };
+          self.message = None;
+          if target != self.active_sheet {
+            self.switch_sheet(target);
+          }
+        }
+      }
+      return;
+    }
     self.pending.clear();
     self.pending_since = None;
     match kind {
@@ -7751,6 +7788,64 @@ mod tests {
     for k in chart::ChartKind::ALL {
       assert_eq!(kinds.iter().filter(|x| **x == k).count(), 1, "{k:?} once");
     }
+  }
+
+  #[test]
+  fn sheet_tabs_with_the_mouse() {
+    use ratatui::crossterm::event::{MouseButton as B, MouseEventKind as K};
+    let mut app = app();
+    press(&mut app, "shift+f11 shift+f11");
+    press(&mut app, "ctrl+pageup ctrl+pageup");
+    assert_eq!(app.active_sheet, 0);
+    let lines = crate::ui::tests_screen(&mut app, 60, 10);
+    assert!(
+      lines[8].starts_with(" Sheet1  Sheet2  Sheet3 "),
+      "{lines:#?}"
+    );
+    let click = |app: &mut App, sheet: usize| {
+      let (y, tabs) = app.sheet_tabs.borrow().clone();
+      let &(_, x0, _) = tabs.iter().find(|t| t.0 == sheet).expect("tab shown");
+      app.handle_mouse(K::Down(B::Left), x0 + 1, y);
+      app.handle_mouse(K::Up(B::Left), x0 + 1, y);
+    };
+    click(&mut app, 2);
+    assert_eq!(app.active_sheet, 2);
+    crate::ui::tests_screen(&mut app, 60, 10);
+    click(&mut app, 0);
+    assert_eq!(app.active_sheet, 0);
+    // Many sheets on a narrow screen: the active tab stays visible, `‹` / `›` scroll.
+    for _ in 0..10 {
+      press(&mut app, "shift+f11");
+    }
+    press(&mut app, "ctrl+pagedown");
+    assert_eq!(
+      app.active_sheet, 0,
+      "wraps from the last sheet to the first"
+    );
+    let lines = crate::ui::tests_screen(&mut app, 40, 10);
+    assert!(
+      lines[8].starts_with(" Sheet1 ") && lines[8].ends_with(" ›"),
+      "{:?}",
+      lines[8]
+    );
+    click(&mut app, usize::MAX - 1);
+    assert_eq!(app.active_sheet, 1);
+    press(&mut app, "ctrl+pageup ctrl+pageup");
+    assert_eq!(app.active_sheet, 12);
+    let lines = crate::ui::tests_screen(&mut app, 40, 10);
+    assert!(
+      lines[8].starts_with("‹ ") && lines[8].contains("Sheet13"),
+      "{:?}",
+      lines[8]
+    );
+    assert!(!lines[8].contains("Sheet1 "));
+    click(&mut app, usize::MAX);
+    assert_eq!(app.active_sheet, 11);
+    // In chart mode a click on a tab ends it and switches.
+    app.mode = Mode::Chart { item: 0 };
+    crate::ui::tests_screen(&mut app, 40, 10);
+    click(&mut app, 11);
+    assert_eq!(app.mode, Mode::Navigate);
   }
 
   #[test]
