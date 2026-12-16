@@ -1180,7 +1180,8 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
   The per-line work is `App::fill_cells(seeds, targets)` (seeds and targets in fill
   direction; formulas shifted by the distance from their seed).
 - **Fill handle** (decided 2026-12-16, like common spreadsheets): with the mouse on, in
-  navigate mode, `▗` in the last character of the selection's (or cursor cell's; a merged
+  navigate mode and only while several cells are selected (`has_range`; never on a lone
+  cursor cell, decided after use), `▗` in the last character of the selection's (a merged
   area's) bottom-right cell on its last line, style `cell_cursor` (`ui::draw_fill_handle`,
   position in `App.fill_handle`). Pressing it starts `Drag::Fill`; while dragging the
   selection shows the block extended down, up, right or left, whichever way the mouse cell

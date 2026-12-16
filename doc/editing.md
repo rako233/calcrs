@@ -163,8 +163,8 @@ Select the start values *and* the empty cells to fill, then use the command.
 
 ### Fill handle
 
-With the mouse, the selection (or the cursor cell) has a small `▗` in its bottom-right
-corner, the **fill handle**. Drag it:
+When several cells are selected (and the mouse is on), the selection has a small `▗` in its
+bottom-right corner, the **fill handle**. Drag it:
 
 - **down or right** — the selection grows while you drag; on release the new cells continue
   the selected ones like *Fill series* (`1, 3` → `5, 7, 9`; dates; `Item 1` → `Item 2`;
