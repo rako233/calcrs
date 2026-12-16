@@ -2593,7 +2593,11 @@ fn menu_offset(offset: usize, selected: usize, visible: usize, len: usize) -> us
 fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
   let st = &app.styles;
   // The address box shows the selected range, or the cursor cell.
-  let label = if app.has_range() {
+  let label = if let Some(home) = app.edit_home() {
+    // Pointing at another sheet: the edited cell, with its sheet.
+    let cell = app.edit_home_cell().unwrap_or(app.cursor);
+    format!("{}!{cell}", app.book.sheets[home].name)
+  } else if app.has_range() {
     let (lo, hi) = app.selection();
     format!("{lo}:{hi}")
   } else {
@@ -3223,7 +3227,8 @@ fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
   if matches!(value, Value::Error(_)) {
     base = base.patch(st.cell_error);
   }
-  let style = if addr == app.cursor {
+  // While pointing at another sheet, its cursor is not the edited cell: not highlighted.
+  let style = if addr == app.cursor && app.edit_home().is_none() {
     base.patch(st.cell_cursor)
   } else if app.is_selected(addr) || app.is_pointed(addr) {
     base.patch(st.cell_selected)

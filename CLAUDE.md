@@ -1210,6 +1210,17 @@ text selection and middle-click paste need Shift (terminal behaviour).
   replaces it. References are relative, on the edited sheet. The pointed range is drawn
   with `cell_selected` (`is_pointed`). Otherwise a click commits the entry (`commit_edit`;
   validation may refuse it) and moves the cursor to the clicked cell.
+- Other sheets (decided 2026-12-16): while editing a formula (text starts with `=`), a
+  click on a sheet tab (also `‹`/`›`) shows that sheet without ending the edit
+  (`view_sheet`: `switch_sheet` keeps the views, the edit text, cursor and `Point` are
+  carried over); `App.edit_home` remembers the edited cell's sheet. Pointed references on
+  another sheet get its quoted name (`quote_sheet_name`: `Data!B2`, `'My Data'!B2:B9`);
+  `Point.sheet` limits the highlight to that sheet. Back on the own tab `edit_home` is
+  cleared. `commit_edit` and cancel first return to the home sheet (`return_home`; the
+  edited cell comes back from that sheet's saved view), so the formula is stored there.
+  Meanwhile the shown sheet's cursor is not highlighted and the edit line's address box
+  shows `Sheet!A1` of the edited cell (`edit_home`, `edit_home_cell`). In plain text a tab
+  click commits the entry and switches sheets.
 - Menus (decided 2026-12-15): a left click on a menu bar title opens that menu (in chart
   mode it ends the chart session), on the open menu's title closes it, beside the titles
   closes an open menu; with a drop-down open a click on an item runs it (separators and

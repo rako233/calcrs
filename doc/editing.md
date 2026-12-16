@@ -74,6 +74,12 @@ the text cursor is — if a reference can go there: right after `=`, `(`, `,`, a
   click.
 - The pointed cells are highlighted. Type on (`)`, `+`, ...) to continue the formula.
 - A merged cell is put in as its whole area (`D4:E5`).
+- **Other sheets:** click a sheet tab to show that sheet while you keep writing; clicked
+  cells there are put in with the sheet's name (`Data!B2`, `'My Data'!B2:B9`). The edit
+  line keeps showing the edited cell (`Sheet1!A1`). Click your own tab to point at its
+  cells again. `Enter`, `Tab` or `Esc` go back to the edited cell's sheet, and the formula
+  is stored there. (When you are typing plain text, a tab click confirms it and switches
+  sheets.)
 - Where no reference can go (e.g. right after `)`), the click confirms the formula and
   moves to the clicked cell.
 
