@@ -18,7 +18,7 @@ a limit, stripe every other row, color the largest numbers, show data bars or ic
 ## Rule kinds
 
 **Cell value**: `>`, `<`, `>=`, `<=`, `=`, `<>`, *between*, *not between* (two values, any
-order). An empty cell counts as 0, like in Excel.
+order). An empty cell counts as 0.
 
 **Text**: *contains*, *does not contain*, *begins with*, *ends with*; not case-sensitive.
 

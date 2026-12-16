@@ -29,7 +29,7 @@ selected cells become not bold, and the other way round.
 | Number | inherit, general, percent, currency, scientific, date, time, datetime |
 | Decimals | inherit, 0 … 15 |
 | Thousands | inherit, on, off (digit grouping) |
-| Format code | an Excel number format code (see below); typed characters go into it |
+| Format code | a number format code (see below); typed characters go into it |
 | Border | inherit, none, all, bottom, top, left, right, top+bottom, left+right |
 | Wrap text | inherit, on, off |
 
@@ -80,15 +80,15 @@ for 2.675, calculations use 2.675).
 | time | `14:30:00` | |
 | datetime | `2026-12-09 14:30` | |
 
-A number in General format (or a percentage without set decimals) that does not fit its column is shown with fewer decimals, rounded, like Excel (`32775.8693612916` becomes `32775.87` or `32776`), then in scientific notation; only when even that does not fit, and for formats with fixed decimals (currency, `decimals`, format codes), the cell shows `###`. A date out of range shows `#####`.
+A number in General format (or a percentage without set decimals) that does not fit its column is shown with fewer decimals, rounded (`32775.8693612916` becomes `32775.87` or `32776`), then in scientific notation; only when even that does not fit, and for formats with fixed decimals (currency, `decimals`, format codes), the cell shows `###`. A date out of range shows `#####`.
 
 Typing a date, time, percentage or amount with currency symbol gives the cell the matching
 format automatically.
 
 ### Format codes
 
-For anything the kinds above cannot show, the Format dialog's *Format code* takes an Excel
-number format code. It replaces Number, Decimals and Thousands.
+For anything the kinds above cannot show, the Format dialog's *Format code* takes a number
+format code. It replaces Number, Decimals and Thousands.
 
 | Code | 1234.5 | −3 | 0 |
 |---|---|---|---|
@@ -143,7 +143,7 @@ number format code. It replaces Number, Decimals and Thousands.
 | `<leader> l c` (Format › Merge and center) | the same, with the text centered |
 | `<leader> l u` (Format › Unmerge cells) | split merged cells in the selection again |
 
-- Only the top-left value stays (like Excel; the status line says how many others were
+- Only the top-left value stays (the status line says how many others were
   removed). The merged cell shows it across the whole area, with the top-left cell's
   format; text does not spill out of it or into it.
 - The cursor stands on the top-left cell: moving onto the area selects it, moving on

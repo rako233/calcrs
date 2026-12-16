@@ -67,7 +67,7 @@ Parentheses group as usual.
 ## Dynamic arrays and spilling
 
 A formula can give more than one value. The result then **spills**: it fills the cells
-right and below of the formula's cell, like in Excel 365.
+right and below of the formula's cell.
 
 ```
 =SEQUENCE(5)               1 to 5 in five cells downwards
@@ -165,7 +165,7 @@ follow when the table is renamed. An unknown column gives `#REF!`, an unknown ta
 ## Iterative calculation
 
 Normally a formula that depends on itself shows `#CIRC!`. Data › Calculation options…
-(`<leader> d c`) can switch on **iterative calculation** like Excel's: cells in a cycle
+(`<leader> d c`) can switch on **iterative calculation**: cells in a cycle
 are calculated over and over (starting from 0) until no value changes by more than the
 *maximum change* (default 0.001), at most *maximum iterations* times (default 100). Use it
 for formulas that converge, like `=1+A1/2` in A1 (gives 2) or interest that depends on a
@@ -179,7 +179,7 @@ A value is a number, text, TRUE/FALSE, empty, or an error.
 - An empty cell counts as 0 in arithmetic and as empty text in text functions.
 - Text that looks like a number (or a date like `2026-12-09`) is converted in arithmetic;
   other text gives `#VALUE!`.
-- Comparisons work like Excel: numbers < text < TRUE/FALSE, text is compared without case.
+- Comparisons: numbers < text < TRUE/FALSE, text is compared without case.
 - `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT` skip text and empty cells in ranges.
 
 ## Errors
@@ -203,7 +203,7 @@ Errors are shown in the cell and flow on through formulas that use it.
 
 ## Dates and times
 
-Dates are numbers like in Excel: the number of days since 1899-12-30 (so 2026-12-09 is
+Dates are numbers: the number of days since 1899-12-30 (so 2026-12-09 is
 46365), the time of day is the fraction (0.5 = noon). That means you can calculate with them:
 
 ```
@@ -217,7 +217,8 @@ Type dates as `2026-12-09` or in your configured date format, times as `14:30` o
 `14:30:15`. Use `DATE`, `YEAR`, `MONTH`, `DAY`, `WEEKDAY`, `HOUR`, `MINUTE`, `SECOND`,
 `TODAY`, `NOW` (see the [function reference](functions.md#date-and-time)).
 
-The numbers are the same as Excel's, including Excel's 1900-02-29 (serial 60).
+The numbering is the one spreadsheets commonly use, including the fictitious 1900-02-29
+(serial 60), so the numbers match those of other spreadsheet programs.
 
 ## Formats that formulas take over
 

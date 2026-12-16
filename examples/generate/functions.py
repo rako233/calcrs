@@ -77,7 +77,7 @@ file("math", "Math functions", "Sums, rounding, powers and logarithms.", [
     S("ABS", "The absolute value (without sign).", amounts,
       [("=ABS(-7.5)", "7.5"), ("=ABS(H6-H7)", "12.5 - 20 = -7.5, without sign: 7.5")]),
     S("ROUND", "Rounds to a number of digits, halves away from zero (negative digits: tens, hundreds).",
-      None, [("=ROUND(2.675, 2)", "2.68 (decimal rounding, like Excel)"),
+      None, [("=ROUND(2.675, 2)", "2.68 (decimal rounding)"),
              ("=ROUND(1234.5678, -2)", "to hundreds: 1200"),
              ("=ROUND(-2.5, 0)", "halves go away from zero: -3")]),
     S("ROUNDUP", "Rounds away from zero.", None,
@@ -315,7 +315,7 @@ file("text", "Text functions", "Joining, cutting, searching, formatting and regu
        ("=TEXTJOIN(\", \", FALSE, H6:H9)", "empty ones kept: Anna, , Ben, Cleo")]),
     S("EXACT", "TRUE when two texts are equal, case-sensitive.", None,
       [("=EXACT(\"abc\", \"ABC\")", "FALSE"), ("=\"abc\" = \"ABC\"", "= ignores case: TRUE")]),
-    S("CHAR", "The character of a code 1..255 (Windows-1252, like Excel).", None,
+    S("CHAR", "The character of a code 1..255 (Windows-1252).", None,
       [("=CHAR(65)", "A"), ("=CHAR(128)", "€")]),
     S("CODE", "The code of the first character (Windows-1252).", None,
       [("=CODE(\"A\")", "65"), ("=CODE(\"€\")", "128")]),
@@ -449,7 +449,7 @@ dates = [["Date", "Time", "Holidays"], ["2026-12-24", "14:30:15", "2026-12-24"],
          [None, None, "2026-12-25"]]
 dstyles = {"H6": "date", "I6": "time", "J6": "date", "J7": "date"}
 file("dates", "Date and time functions",
-     "Dates are day numbers like in Excel, the time is the fraction of a day.", [
+     "Dates are day numbers, the time is the fraction of a day.", [
     S("DATE", "A date from year, month and day; months and days roll over.", None,
       [("=DATE(2026, 12, 24)", "2026-12-24"), ("=DATE(2026, 13, 1)", "month 13: 2027-01-01"),
        ("=DATE(2026, 3, 0)", "day 0: the last day of February")]),
@@ -500,7 +500,7 @@ fstyles = {f"I{r}": "date" for r in range(6, 11)}
 fstyles.update({f"H{r}": "money" for r in range(6, 11)})
 money6 = {f"H{r}": "money" for r in range(6, 12)}
 file("finance", "Finance functions",
-     "Loans, savings, investments and depreciation. Like Excel, money paid out is negative.", [
+     "Loans, savings, investments and depreciation. Money paid out is negative.", [
     S("PMT", "The payment per period of a loan or savings plan.", None,
       [("=PMT(5%/12, 360, 200000)", "a 200,000 loan at 5 % for 30 years: -1073.64 a month"),
        ("=PMT(4%/12, 120, 0, 50000)", "saving 50,000 in 10 years: -339.56 a month")]),

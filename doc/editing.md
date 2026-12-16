@@ -25,7 +25,7 @@ middle-click paste work with `Shift` held down.
 
 A right click on a cell opens a menu with the common commands. Clicked inside the
 selection, they work on the whole selection; clicked elsewhere, the cursor moves to that
-cell first (like Excel). Without the mouse: `Shift+F10` or `<leader> .` opens it at the
+cell first. Without the mouse: `Shift+F10` or `<leader> .` opens it at the
 cursor.
 
 Cut, Copy, Paste, Paste format only, Format painter · Bold, Italic, Underline, Wrap text, Merge and
@@ -40,7 +40,7 @@ range or the sheet. While the mouse is on, the terminal's own right-click menu n
 
 ## Editing a cell
 
-- Just **type**: the content is replaced by what you type (like Excel).
+- Just **type**: the content is replaced by what you type.
 - `Enter` or `F2`: edit the existing content.
 - In the edit line: arrows, `Home`/`End`, `Ctrl+Left/Right` (word jump), `Backspace`,
   `Delete`. `Enter` confirms and moves down, `Tab` confirms and moves right, `Esc` cancels.
@@ -64,7 +64,7 @@ A date or amount that does not fit widens its column automatically.
 ### Autocomplete
 
 While you type text, the edit line suggests the rest of a matching text from the same
-column (dimmed after what you typed), like Excel's AutoComplete: `Ap` in a column with
+column (dimmed after what you typed): `Ap` in a column with
 `Apricot` shows `Ap`*`ricot`*. `Enter` or `Tab` take the suggestion (in the spelling of the
 existing entry), `Backspace` drops it, typing on narrows it.
 
@@ -86,7 +86,7 @@ existing entry), `Backspace` drops it, typing on narrows it.
 | `<leader> v f` | paste format only |
 | `<leader> v p` | **format painter**: take the selection's formats, then apply them to the next cell or selection |
 
-- Formulas are adjusted like in Excel: `=A1*2` copied one row down becomes `=A2*2`; parts
+- Formulas are adjusted: `=A1*2` copied one row down becomes `=A2*2`; parts
   with `$` stay (`=$A$1`).
 - A single copied cell pasted into a selection fills the whole selection.
 - **Cut and paste moves** the cells: formulas anywhere in the workbook that point to them
@@ -205,7 +205,7 @@ and printed without them.
 
 ### Grouping rows and columns (outline)
 
-Groups fold away detail rows or columns, like Excel's outline:
+Groups fold away detail rows or columns (an outline):
 
 | Key | Action |
 |---|---|
@@ -256,13 +256,13 @@ Keep header rows or columns on screen while scrolling:
 ## Split panes
 
 Sheet › Split/unsplit panes (`<leader> s s`) divides the window into two or four panes
-that scroll on their own, like Excel's Split: to compare distant parts of a sheet.
+that scroll on their own, to compare distant parts of a sheet.
 
 - The split goes above and left of the cursor cell. With the cursor in the first shown row
   the window is split left/right only, in the first shown column top/bottom only; at the
   top-left cell it is split in the middle both ways. The same command removes the split.
 - Each pane shows its own column letters and row numbers. Panes side by side scroll their
-  rows together, panes above each other their columns (like Excel).
+  rows together, panes above each other their columns.
 - One pane is active (marked `▪` in its corner); the cursor moves and scrolls in it. `F6` /
   `Shift+F6` (Sheet › Next pane / Previous pane) switch panes, a click into a pane activates
   it. Each pane remembers its own cursor.

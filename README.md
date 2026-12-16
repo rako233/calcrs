@@ -1,7 +1,7 @@
 # calcrs
 
-A spreadsheet for the Linux terminal, written in Rust. Its layout and behaviour follow Excel:
-a menu line, an edit line and the table. It stores workbooks as plain YAML text files.
+A spreadsheet for the Linux terminal, written in Rust. Its layout is the familiar
+spreadsheet one: a menu line, an edit line and the table. It stores workbooks as plain YAML text files.
 
 ```
  File  Edit  Sheet  Format  Data
@@ -24,7 +24,7 @@ a menu line, an edit line and the table. It stores workbooks as plain YAML text 
 - **Formula help:** function names are completed with Tab, and the status line shows the
   arguments of the function being typed.
 - **Workbooks:** several sheets, frozen panes, inserting and deleting rows and columns.
-  References are adjusted like in Excel.
+  References are adjusted automatically.
 - **Editing:**
   - copy and paste; cut and paste moves cells, and the references to them follow;
   - copied cells also go to the system clipboard;
@@ -48,8 +48,8 @@ a menu line, an edit line and the table. It stores workbooks as plain YAML text 
   follow the data. They need a terminal with the Kitty graphics protocol (kitty, Ghostty)
   or Sixel/iTerm2, and also work inside tmux.
 - **Mouse:** click cells, drag to select, scroll with the wheel.
-- **Dates:** dates are serial numbers like Excel's. You can type dates in your own date
-  format.
+- **Dates:** dates are serial numbers (days since 1899-12-30), so you can calculate with
+  them. You can type dates in your own date format.
 - **Files:** `.sheet.yaml` files are human-readable and work well with `diff` and git.
   Saving is atomic. Ranges and sheets can be imported and exported as CSV, YAML or JSON
   (values or formulas; YAML/JSON as rows or as records with the first row as keys).
@@ -130,3 +130,8 @@ module overview are in [`CLAUDE.md`](CLAUDE.md), which is the specification of t
 
 Crates: `ratatui` (with its crossterm backend), `serde` and `serde_norway` (YAML), `chrono`,
 `anyhow` and `dirs`.
+
+## License
+
+calcrs is released under the [MIT License](LICENSE). The bundled chart font
+(`assets/fonts/DejaVuSans.ttf`) has its own license, next to the font file.

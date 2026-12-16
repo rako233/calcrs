@@ -205,7 +205,7 @@ sheets:
       B5: { value: 'What it does', style: header }
       C5: { value: 'Result', style: header }
       A6: { value: '''=ROUND(2.675, 2)' }
-      B6: { value: '''2.68 (decimal rounding, like Excel)', style: note }
+      B6: { value: '''2.68 (decimal rounding)', style: note }
       C6: { value: '=ROUND(2.675, 2)' }
       A7: { value: '''=ROUND(1234.5678, -2)' }
       B7: { value: '''to hundreds: 1200', style: note }

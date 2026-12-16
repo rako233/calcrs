@@ -15,7 +15,7 @@ sheets:
     column_widths: { A: 18, B: 96 }
     cells:
       A1: { value: '''Date and time functions', style: title }
-      A2: { value: '''Dates are day numbers like in Excel, the time is the fraction of a day. One sheet per function (Ctrl+PageDown: next sheet).', style: code }
+      A2: { value: '''Dates are day numbers, the time is the fraction of a day. One sheet per function (Ctrl+PageDown: next sheet).', style: code }
       A4: { value: 'Sheet', style: header }
       B4: { value: 'Function', style: header }
       A5: { value: 'DATE' }

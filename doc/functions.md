@@ -111,7 +111,7 @@ deviation ≤ 0, a probability outside 0…1, ...) give `#NUM!`.
 | `TRIM(text)` | without leading, trailing and double spaces |
 | `LEFT(text, [count])`, `RIGHT(text, [count])` | the first / last characters (default 1) |
 | `MID(text, start, count)` | `count` characters from position `start` (1 = first) |
-| `TEXT(value, format)` | a number as text in an Excel format code: `0.00`, `#,##0`, `0%`, `0.0E+00`, text in quotes (`0 "pcs"`); dates and times with `yyyy`, `yy`, `mm`, `mmm`, `mmmm`, `dd`, `ddd`, `dddd`, `hh`, `mm`, `ss`, `AM/PM` (`TEXT(A1, "dddd, d mmmm yyyy")`) |
+| `TEXT(value, format)` | a number as text in a number format code: `0.00`, `#,##0`, `0%`, `0.0E+00`, text in quotes (`0 "pcs"`); dates and times with `yyyy`, `yy`, `mm`, `mmm`, `mmmm`, `dd`, `ddd`, `dddd`, `hh`, `mm`, `ss`, `AM/PM` (`TEXT(A1, "dddd, d mmmm yyyy")`) |
 | `SUBSTITUTE(text, old, new, [instance])` | `old` replaced by `new` (all, or only the n-th occurrence) |
 | `REPLACE(text, start, count, new)` | `count` characters from `start` replaced |
 | `FIND(find, within, [start])` | position of a text (case-sensitive), `#VALUE!` when not found |
@@ -121,7 +121,7 @@ deviation ≤ 0, a probability outside 0…1, ...) give `#NUM!`.
 | `VALUE(text)` | a text read as a number (also dates, times, `12%`) |
 | `TEXTJOIN(delimiter, ignore_empty, text1, ...)` | the texts joined with the delimiter; ranges allowed |
 | `EXACT(text1, text2)` | TRUE when equal, case-sensitive |
-| `CHAR(number)`, `CODE(text)` | character of a code 1…255 / code of the first character (Windows-1252, like Excel) |
+| `CHAR(number)`, `CODE(text)` | character of a code 1…255 / code of the first character (Windows-1252) |
 | `UNICHAR(number)`, `UNICODE(text)` | the same with Unicode code points |
 | `CLEAN(text)` | without control characters |
 | `TEXTSPLIT(text, col_delimiter, [row_delimiter], [ignore_empty], [match_mode], [pad_with])` | the text split into columns (and rows) — spills: `TEXTSPLIT("a,b;c,d", ",", ";")` is a 2 × 2 array; several delimiters as an array `{",",";"}`; `ignore_empty` TRUE drops empty pieces; `match_mode` 1 ignores case; short rows are padded with `pad_with` (default `#N/A`) |
@@ -181,7 +181,7 @@ real `*`. `""` matches empty cells.
 | `SUBTOTAL(function, range1, ...)` | an aggregate that leaves out rows hidden by the AutoFilter: function 1 `AVERAGE`, 2 `COUNT`, 3 `COUNTA`, 4 `MAX`, 5 `MIN`, 6 `PRODUCT`, 7 `STDEV`, 8 `STDEVP`, 9 `SUM`, 10 `VAR`, 11 `VARP`; 101–111 the same, also leaving out rows hidden by hand or in a collapsed group. Other `SUBTOTAL`s (and `AGGREGATE`s) in the ranges are skipped, so subtotals do not count twice. Table totals rows and Data › Subtotals use it. |
 | `AGGREGATE(function, options, range1, ...)`, `AGGREGATE(function, options, array, k)` | like `SUBTOTAL` with more functions and choices: 1–13 `AVERAGE`, `COUNT`, `COUNTA`, `MAX`, `MIN`, `PRODUCT`, `STDEV.S`, `STDEV.P`, `SUM`, `VAR.S`, `VAR.P`, `MEDIAN`, `MODE.SNGL`; 14–19 `LARGE`, `SMALL`, `PERCENTILE.INC`, `QUARTILE.INC`, `PERCENTILE.EXC`, `QUARTILE.EXC` with `k`. Options: 0 skip nested `SUBTOTAL`/`AGGREGATE`, 1 also hidden rows, 2 also errors, 3 all three, 4 nothing, 5 hidden rows only, 6 errors only, 7 hidden rows and errors: `AGGREGATE(9, 6, B2:B99)` sums past errors |
 
-`OFFSET` and `INDIRECT` are recalculated with every change (Excel does the same), since the
+`OFFSET` and `INDIRECT` are recalculated with every change, since the
 cells they read are not known in advance. A reference outside the sheet or text that is no
 reference gives `#REF!`.
 
@@ -289,7 +289,7 @@ These functions give arrays, which spill into the cells below and right of the f
 | `PDURATION(rate, present_value, future_value)` | the periods needed for that growth |
 | `FVSCHEDULE(principal, rates)` | the principal grown by a series of rates |
 
-Like Excel, money paid out is negative: `=PMT(5%/12, 360, 200000)` is −1073.64. `type` 1
+Money paid out is negative: `=PMT(5%/12, 360, 200000)` is −1073.64. `type` 1
 means payments at the start of each period.
 
 `TODAY` and `NOW` are recalculated with every change in the workbook.
