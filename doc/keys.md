@@ -29,6 +29,7 @@ key bindings and on the command line.
 | `Ctrl+Z` / `Ctrl+Y` | undo / redo | `undo` / `redo` |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copy / cut / paste | `copy` / `cut` / `paste` |
 | `<leader> v v` / `v c` / `v f` | paste / content only / format only | `paste` / `paste_content` / `paste_format` |
+| `<leader> v p` | format painter | `format_painter` |
 | `Ctrl+D` / `Ctrl+R` | fill down / right | `fill_down` / `fill_right` |
 | `<leader> n d` / `n r` | fill series down / right | `fill_series_down` / `fill_series_right` |
 | `Ctrl+F` | find | `find` |
@@ -89,6 +90,8 @@ key bindings and on the command line.
 | `<leader> s d` | delete sheet | `delete_sheet` |
 | `Ctrl+Shift+PageUp` / `PageDown`, `<leader> s H` / `s L` | move sheet left / right | `move_sheet_left` / `move_sheet_right` |
 | `<leader> s f` / `s t` / `s c` | freeze panes / top row / first column | `freeze_panes` / `freeze_top_row` / `freeze_first_column` |
+| `<leader> s s` | split / unsplit panes | `split_panes` |
+| `F6` / `Shift+F6` | next / previous pane | `next_pane` / `prev_pane` |
 | `<leader> p n` | new chart | `new_chart` |
 | `<leader> p s` | select chart (chart mode) | `select_chart` |
 | `<leader> p e` | edit chart | `edit_chart` |
@@ -151,19 +154,21 @@ With the mouse: click a title to open its menu (again to close it), click an ite
 it; a click elsewhere closes the menu.
 
 **Context menu** (right click on a cell, `Shift+F10` or `<leader> .`, action
-`context_menu`): Cut, Copy, Paste, Paste format only, Bold, Italic, Underline, Wrap text,
+`context_menu`): Cut, Copy, Paste, Paste format only, Format painter, Bold, Italic, Underline, Wrap text,
 Merge and center, Unmerge cells, Border outline, Borders all, Border bottom, No borders, Format…, Clear formatting, Add
 conditional rule…, Insert rows, Insert columns, Delete rows, Delete columns, Edit note…
 (`Left`/`Right` close it).
 
 **File**: New, Open…, Save, Save as…, Import…, Export…, Export CSV…, Print to PDF…,
 Command…, Settings…, Quit
-**Edit**: Undo, Redo, Cut, Copy, Paste, Paste content only, Paste format only, Insert rows,
+**Edit**: Undo, Redo, Cut, Copy, Paste, Paste content only, Paste format only, Format
+painter, Insert rows,
 Insert columns, Delete rows, Delete columns, Edit cell, Clear contents, Fill down, Fill
 right, Fill down by series, Fill right by series, Find…, Replace…, Find next, Find
 previous, Go to…, Go to first cell, Edit note…, Delete note
 **Sheet**: New sheet, Rename sheet…, Delete sheet, Move left, Move right, Next sheet,
-Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column
+Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze first column, Split/unsplit
+panes, Next pane, Previous pane
 **Format**: Bold, Italic, Underline, Clear formatting, Format…, Ranges…, Add conditional
 rule…, Conditional formats…, Column wider, Column narrower, Fit column width, Wrap text,
 Merge cells, Merge and center, Unmerge cells, Row taller, Row shorter, Auto row height, Border outline, Borders all, Border bottom, No

@@ -298,6 +298,37 @@ struct Clipboard {
   cut: Option<SheetId>,
 }
 
+/// Split panes of the active sheet (like the usual Split): a horizontal and/or vertical
+/// split line; the left/right panes share their rows, the top/bottom panes their columns.
+/// View state only (not saved, no undo).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Split {
+  /// Screen lines of the top panes (with their column header); `None` = no top/bottom split.
+  pub top: Option<u16>,
+  /// Screen columns of the left panes (with their row header); `None` = no left/right split.
+  pub left: Option<u16>,
+  /// The active pane: (row 0 = top / 1 = bottom, column 0 = left / 1 = right).
+  pub active: (usize, usize),
+  /// First row shown in the top/bottom panes, first column in the left/right panes (the
+  /// active pane's live in `App::scroll` while it is active).
+  pub rows: [u32; 2],
+  pub cols: [u32; 2],
+  /// The cursor each pane had when it was left.
+  pub cursors: [[Option<CellAddr>; 2]; 2],
+}
+
+impl Split {
+  /// The panes that exist, in F6 order (top-left, top-right, bottom-left, bottom-right).
+  pub fn panes(&self) -> Vec<(usize, usize)> {
+    let rows: &[usize] = if self.top.is_some() { &[0, 1] } else { &[0] };
+    let cols: &[usize] = if self.left.is_some() { &[0, 1] } else { &[0] };
+    rows
+      .iter()
+      .flat_map(|r| cols.iter().map(move |c| (*r, *c)))
+      .collect()
+  }
+}
+
 /// A menu box on screen: x, y, width, height and the first item shown.
 pub type MenuBox = (u16, u16, u16, u16, usize);
 
@@ -470,6 +501,15 @@ pub struct App {
   pub split_dialog: Option<SplitDialog>,
   pub calc_dialog: Option<CalcDialog>,
   pub table_dialog: Option<TableDialog>,
+  /// Format painter: the formats taken from a selection, waiting for the target.
+  painter: Option<Clipboard>,
+  /// Split panes of the active sheet, and of the other sheets (by id).
+  pub split: Option<Split>,
+  splits: HashMap<SheetId, Split>,
+  /// Where each pane was drawn (for mouse clicks).
+  pub pane_rects: Vec<((usize, usize), ratatui::layout::Rect)>,
+  /// The table's screen area in the last frame.
+  pub table_area: ratatui::layout::Rect,
   pub goal_dialog: Option<GoalSeekDialog>,
   pub solver_dialog: Option<SolverDialog>,
   /// State of the validation dialog while it is open; values of the list picker.
@@ -554,6 +594,11 @@ impl App {
       split_dialog: None,
       calc_dialog: None,
       table_dialog: None,
+      painter: None,
+      split: None,
+      splits: HashMap::new(),
+      pane_rects: Vec::new(),
+      table_area: Default::default(),
       goal_dialog: None,
       solver_dialog: None,
       heights_key: None,
@@ -614,6 +659,9 @@ impl App {
     self.cursor = CellAddr::default();
     self.scroll = CellAddr::default();
     self.views.clear();
+    self.split = None;
+    self.splits.clear();
+    self.painter = None;
     self.mode = Mode::Navigate;
     self.dialog = None;
     self.sort_dialog = None;
@@ -1400,6 +1448,18 @@ impl App {
 
   fn run_navigate(&mut self, a: Action, confirm: Option<Confirm>) {
     let page = self.page_rows.max(1) as i64;
+    // An armed format painter: `enter` applies it to the selection, `esc` drops it.
+    if self.painter.is_some() {
+      match a {
+        Action::EditCell => return self.apply_painter(),
+        Action::ClearSelection => {
+          self.painter = None;
+          self.message = Some("Format painter cancelled".into());
+          return;
+        }
+        _ => {}
+      }
+    }
     match a {
       Action::Quit => {
         if self.confirmed(Confirm::Quit, confirm, a) {
@@ -1535,6 +1595,10 @@ impl App {
       Action::Unmerge => self.unmerge(),
       Action::RemoveDuplicates => self.open_dedup(),
       Action::FormatTable => self.open_table_dialog(),
+      Action::FormatPainter => self.take_painter(),
+      Action::SplitPanes => self.toggle_split(),
+      Action::NextPane => self.cycle_pane(1),
+      Action::PrevPane => self.cycle_pane(-1),
       Action::GroupRows | Action::GroupCols => self.group(a == Action::GroupRows),
       Action::UngroupRows | Action::UngroupCols => self.ungroup(a == Action::UngroupRows),
       Action::CollapseGroup => self.collapse_group(),
@@ -1642,6 +1706,11 @@ impl App {
       Action::SortAscending => self.sort(false),
       Action::SortDescending => self.sort(true),
       Action::SortDialog => self.open_sort_dialog(),
+      Action::FreezePanes | Action::FreezeTopRow | Action::FreezeFirstColumn
+        if self.split.is_some() =>
+      {
+        self.message = Some("Remove the split first (Sheet › Split/unsplit panes)".into());
+      }
       Action::FreezePanes => {
         let frozen = self.book.sheets[self.active_sheet].freeze != CellAddr::default();
         if frozen {
@@ -2524,6 +2593,188 @@ impl App {
       loc,
     );
     self.message = Some("Cells unmerged".into());
+  }
+
+  // ---- format painter
+
+  /// Whether the format painter waits for its target.
+  pub fn painting(&self) -> bool {
+    self.painter.is_some() && self.mode == Mode::Navigate
+  }
+
+  /// Take the selection's formats (as shown: cell, range and sheet levels) for the format
+  /// painter.
+  fn take_painter(&mut self) {
+    let (lo, hi) = self.selection();
+    let sheet = self.active_sheet;
+    let cells = self
+      .selected_cells()
+      .map(|a| ClipCell {
+        raw: String::new(),
+        format: self.book.effective_format(sheet, a),
+      })
+      .collect();
+    self.painter = Some(Clipboard {
+      origin: lo,
+      width: hi.col - lo.col + 1,
+      height: hi.row - lo.row + 1,
+      cells,
+      cut: None,
+    });
+    self.anchor = None;
+    self.message = Some(format!(
+      "Format painter: select the target ({} applies, {} cancels)",
+      self.hint(Action::EditCell).unwrap_or_default(),
+      self.hint(Action::ClearSelection).unwrap_or_default()
+    ));
+  }
+
+  /// Apply the format painter to the selection (or the cursor cell) as one undo step: the
+  /// taken block from its top-left, repeated over a larger selection (like common spreadsheets).
+  fn apply_painter(&mut self) {
+    let Some(p) = self.painter.take() else { return };
+    let loc = self.location();
+    let sheet = self.active_sheet;
+    let (lo, hi) = self.selection();
+    let sel = (hi.col - lo.col + 1, hi.row - lo.row + 1);
+    let (w, h) = if sel == (1, 1) {
+      (p.width, p.height)
+    } else {
+      sel
+    };
+    let mut ops = Vec::new();
+    for r in 0..h {
+      for c in 0..w {
+        let cell = &p.cells[((r % p.height) * p.width + c % p.width) as usize];
+        let addr = CellAddr::new(lo.col + c, lo.row + r);
+        self.set_visible_format_op(&mut ops, sheet, addr, cell.format);
+      }
+    }
+    self.history.record(ops, loc);
+    self.select_pasted(lo, w, h);
+    self.message = Some("Formats painted".into());
+  }
+
+  // ---- split panes
+
+  /// Split the window at the cursor (above and left of it, like common spreadsheets; in the first shown
+  /// row only left/right, in the first shown column only top/bottom, at the top-left in
+  /// the middle both), or remove the split.
+  fn toggle_split(&mut self) {
+    if self.split.take().is_some() {
+      self.message = Some("Split removed".into());
+      return;
+    }
+    if self.book.sheets[self.active_sheet].freeze != CellAddr::default() {
+      self.message =
+        Some("Unfreeze the panes first (split and frozen panes exclude each other)".into());
+      return;
+    }
+    let area = self.table_area;
+    let l = &self.table_layout;
+    let y = l
+      .rows
+      .iter()
+      .find(|(r, _)| *r == self.cursor.row)
+      .map(|(_, y)| *y);
+    let x = l
+      .cols
+      .iter()
+      .find(|(c, _, _)| *c == self.cursor.col)
+      .map(|(_, x, _)| *x);
+    let first_row = l.rows.first().map(|(r, _)| *r);
+    let first_col = l.cols.first().map(|(c, _, _)| *c);
+    let mut top = y
+      .filter(|_| Some(self.cursor.row) != first_row)
+      .map(|y| y - area.y);
+    let mut left = x
+      .filter(|_| Some(self.cursor.col) != first_col)
+      .map(|x| x - area.x);
+    let mut cursor_row = self.cursor.row;
+    let mut cursor_col = self.cursor.col;
+    if top.is_none() && left.is_none() {
+      // At the view's top-left: split in the middle.
+      top = Some(area.height / 2);
+      left = Some(area.width / 2);
+      cursor_row = l
+        .rows
+        .iter()
+        .find(|(_, y)| *y > area.y + area.height / 2)
+        .map_or(self.scroll.row, |(r, _)| *r);
+      cursor_col = l
+        .cols
+        .iter()
+        .find(|(_, x, _)| *x >= area.x + area.width / 2 + crate::ui::ROW_HDR_WIDTH)
+        .map_or(self.scroll.col, |(c, _, _)| *c);
+    }
+    let top = top.filter(|t| *t >= 2 && *t + 2 <= area.height);
+    let left =
+      left.filter(|w| *w > crate::ui::ROW_HDR_WIDTH && *w + crate::ui::ROW_HDR_WIDTH < area.width);
+    if top.is_none() && left.is_none() {
+      self.message = Some("The window is too small to split".into());
+      return;
+    }
+    let active = (usize::from(top.is_some()), usize::from(left.is_some()));
+    let rows = [
+      self.scroll.row,
+      if top.is_some() {
+        cursor_row
+      } else {
+        self.scroll.row
+      },
+    ];
+    let cols = [
+      self.scroll.col,
+      if left.is_some() {
+        cursor_col
+      } else {
+        self.scroll.col
+      },
+    ];
+    self.split = Some(Split {
+      top,
+      left,
+      active,
+      rows,
+      cols,
+      cursors: Default::default(),
+    });
+    self.scroll = CellAddr::new(cols[active.1], rows[active.0]);
+    if (cursor_col, cursor_row) != (self.cursor.col, self.cursor.row) {
+      self.cursor = CellAddr::new(cursor_col, cursor_row);
+      self.anchor = None;
+    }
+    self.message = Some(format!(
+      "Split; {} switches panes",
+      self.hint(Action::NextPane).unwrap_or_default()
+    ));
+  }
+
+  /// Make `pane` the active one: the current pane keeps its cursor and scroll, the new one
+  /// gets its own back (or its top-left cell).
+  fn activate_pane(&mut self, pane: (usize, usize)) {
+    let Some(mut s) = self.split else { return };
+    let (r, c) = s.active;
+    s.rows[r] = self.scroll.row;
+    s.cols[c] = self.scroll.col;
+    s.cursors[r][c] = Some(self.cursor);
+    s.active = pane;
+    self.scroll = CellAddr::new(s.cols[pane.1], s.rows[pane.0]);
+    self.cursor = s.cursors[pane.0][pane.1].unwrap_or(self.scroll);
+    self.anchor = None;
+    self.split = Some(s);
+  }
+
+  /// F6 / Shift+F6: the next / previous pane.
+  fn cycle_pane(&mut self, step: isize) {
+    let Some(s) = self.split else {
+      self.message = Some("The window is not split".into());
+      return;
+    };
+    let panes = s.panes();
+    let i = panes.iter().position(|p| *p == s.active).unwrap_or(0);
+    let next = panes[(i as isize + step).rem_euclid(panes.len() as isize) as usize];
+    self.activate_pane(next);
   }
 
   // ---- outline groups
@@ -5266,35 +5517,44 @@ impl App {
     }
   }
 
-  /// Move to the next (or previous) cell of the active sheet whose content or displayed value
-  /// contains the search text (case-insensitive), row by row, wrapping around. `include` also
-  /// accepts the cursor cell itself (a new search starts there).
+  /// Move to the next (or previous) cell of the workbook whose content or displayed value
+  /// contains the search text (case-insensitive): row by row, then the next sheet (in tab
+  /// order), wrapping around. Spilled values count. `include` also accepts the cursor cell
+  /// itself (a new search starts there).
   fn find(&mut self, forward: bool, include: bool) {
     let q = self.find_query.to_lowercase();
     if q.is_empty() {
       self.message = Some("Nothing to find (Find… sets the search text)".into());
       return;
     }
-    let sheet = self.active_sheet;
-    let mut hits: Vec<CellAddr> = self.book.sheets[sheet]
-      .cells
-      .iter()
-      .filter(|(a, c)| {
-        let f = self.book.display_format(sheet, **a);
-        c.raw.to_lowercase().contains(&q)
-          || display_value(&c.value, &f, &self.numbers)
-            .to_lowercase()
-            .contains(&q)
-      })
-      .map(|(a, _)| *a)
-      .collect();
+    let mut hits: Vec<(usize, CellAddr)> = Vec::new();
+    for sheet in 0..self.book.sheets.len() {
+      let s = &self.book.sheets[sheet];
+      let shown = |a: CellAddr, v: &Value| {
+        let f = self.book.display_format(sheet, a);
+        display_value(v, &f, &self.numbers)
+          .to_lowercase()
+          .contains(&q)
+      };
+      for (a, c) in &s.cells {
+        if c.raw.to_lowercase().contains(&q) || shown(*a, &c.value) {
+          hits.push((sheet, *a));
+        }
+      }
+      for (a, (_, v)) in &s.spills {
+        if shown(*a, v) {
+          hits.push((sheet, *a));
+        }
+      }
+    }
     if hits.is_empty() {
       self.message = Some(format!("\"{}\" not found", self.find_query));
       return;
     }
-    hits.sort_by_key(|a| (a.row, a.col));
-    let key = |a: &CellAddr| (a.row, a.col);
-    let cur = key(&self.cursor);
+    let key = |h: &(usize, CellAddr)| (h.0, h.1.row, h.1.col);
+    hits.sort_by_key(key);
+    hits.dedup();
+    let cur = (self.active_sheet, self.cursor.row, self.cursor.col);
     let i = if forward {
       hits
         .iter()
@@ -5306,10 +5566,19 @@ impl App {
         .rposition(|a| if include { key(a) <= cur } else { key(a) < cur })
         .unwrap_or(hits.len() - 1)
     };
+    let (sheet, addr) = hits[i];
+    if sheet != self.active_sheet {
+      self.switch_sheet(sheet);
+    }
     self.anchor = None;
-    self.cursor = hits[i];
+    self.cursor = addr;
+    let on = if self.book.sheets.len() > 1 {
+      format!(" ({})", self.book.sheets[sheet].name)
+    } else {
+      String::new()
+    };
     self.message = Some(format!(
-      "\"{}\": {} of {}",
+      "\"{}\": {} of {}{on}",
       self.find_query,
       i + 1,
       hits.len()
@@ -5652,6 +5921,15 @@ impl App {
           self.expand_before(false, col);
           return;
         }
+        // A click into another pane makes it the active one.
+        if let Some(&(pane, _)) = self
+          .pane_rects
+          .iter()
+          .find(|(_, r)| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+          && self.split.is_some_and(|s| s.active != pane)
+        {
+          self.activate_pane(pane);
+        }
         let Some((addr, vx)) = self.hit(x, y) else {
           return;
         };
@@ -5700,6 +5978,12 @@ impl App {
         }
       }
       MouseEventKind::Up(MouseButton::Left) => {
+        // The format painter applies to the clicked or dragged cells.
+        if matches!(self.drag, Some(Drag::Select { .. })) && self.painter.is_some() {
+          self.drag = None;
+          self.apply_painter();
+          return;
+        }
         // A drag that started chart mode is one undo step and ends it again.
         if let Some(
           Drag::Move {
@@ -6655,6 +6939,10 @@ impl App {
     // The active sheet may just have been removed by undo, so look it up defensively.
     if let Some(s) = self.book.sheets.get(self.active_sheet) {
       self.views.insert(s.id, (self.cursor, self.scroll));
+      match self.split.take() {
+        Some(sp) => self.splits.insert(s.id, sp),
+        None => self.splits.remove(&s.id),
+      };
     }
     self.enter_sheet(index);
   }
@@ -6670,6 +6958,7 @@ impl App {
       .unwrap_or_default();
     self.cursor = cursor;
     self.scroll = scroll;
+    self.split = self.splits.get(&self.active_id()).copied();
   }
 
   /// Fit the active sheet's automatic row heights (wrapped text) after every change: they
@@ -6865,6 +7154,195 @@ mod tests {
     press(&mut app, "ctrl+z");
     assert!(app.book.format(0, addr("B2")).is_empty(), "one undo step");
     assert_eq!(app.book.format(0, addr("A1")).bold, Some(true));
+  }
+
+  #[test]
+  fn format_painter() {
+    let mut app = app();
+    let red_bold = Format {
+      bold: Some(true),
+      fg: Some(crate::format::Color::Ansi(1)),
+      ..Default::default()
+    };
+    let italic = Format {
+      italic: Some(true),
+      ..Default::default()
+    };
+    app.book.set_format(0, addr("A1"), red_bold);
+    app.book.set_format(0, addr("A2"), italic);
+    app.book.set_cell(0, addr("D1"), "x");
+    // Take A1:A2, apply at C1 with Enter: the block's size.
+    app.anchor = Some(addr("A2"));
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space v p");
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Format painter")
+    );
+    assert!(crate::ui::tests_screen(&mut app, 60, 8)[7].starts_with(" PAINTER │"));
+    app.cursor = addr("C1");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "enter paints instead of editing");
+    assert_eq!(app.book.format(0, addr("C1")), red_bold);
+    assert_eq!(app.book.format(0, addr("C2")), italic);
+    assert_eq!(
+      (app.cursor, app.anchor),
+      (addr("C1"), Some(addr("C2"))),
+      "painted area selected"
+    );
+    // Used once: enter edits again.
+    press(&mut app, "esc");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Edit);
+    press(&mut app, "esc");
+    // A larger selection repeats the block; contents stay; one undo step.
+    app.anchor = Some(addr("A2"));
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space v p");
+    app.anchor = Some(addr("E4"));
+    app.cursor = addr("D1");
+    press(&mut app, "enter");
+    assert_eq!(app.book.format(0, addr("E3")), red_bold);
+    assert_eq!(app.book.format(0, addr("E4")), italic);
+    assert_eq!(app.book.raw(0, addr("D1")), "x");
+    press(&mut app, "ctrl+z");
+    assert_eq!(app.book.format(0, addr("E3")), Format::default());
+    // Esc cancels.
+    app.anchor = None;
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space v p esc");
+    app.cursor = addr("F1");
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Edit);
+    press(&mut app, "esc");
+    // With the mouse: the click (press and release) paints.
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space v p");
+    crate::ui::tests_screen(&mut app, 60, 12);
+    let (x, y) = {
+      let l = &app.table_layout;
+      let &(_, x, _) = l.cols.iter().find(|c| c.0 == 1).unwrap();
+      let &(_, y) = l.rows.iter().find(|r| r.0 == 5).unwrap();
+      (x, y)
+    };
+    use ratatui::crossterm::event::{MouseButton as B, MouseEventKind as K};
+    app.handle_mouse(K::Down(B::Left), x, y);
+    app.handle_mouse(K::Up(B::Left), x, y);
+    assert_eq!(app.book.format(0, addr("B6")), red_bold);
+  }
+
+  #[test]
+  fn find_searches_all_sheets() {
+    let mut app = app();
+    app.book.set_cell(0, addr("B2"), "apple pie");
+    press(&mut app, "shift+f11");
+    app.book.set_cell(1, addr("A1"), "Apple");
+    app.book.set_cell(1, addr("C3"), "=SEQUENCE(2)");
+    app.book.set_cell(1, addr("A9"), "pineapple");
+    app.switch_sheet(0);
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+f");
+    chars(&mut app, "apple");
+    press(&mut app, "enter");
+    assert_eq!((app.active_sheet, app.cursor), (0, addr("B2")));
+    assert_eq!(app.message.as_deref(), Some("\"apple\": 1 of 3 (Sheet1)"));
+    press(&mut app, "f3");
+    assert_eq!(
+      (app.active_sheet, app.cursor),
+      (1, addr("A1")),
+      "next sheet"
+    );
+    assert_eq!(app.message.as_deref(), Some("\"apple\": 2 of 3 (Sheet2)"));
+    press(&mut app, "f3 f3");
+    assert_eq!(
+      (app.active_sheet, app.cursor),
+      (0, addr("B2")),
+      "wraps to the first sheet"
+    );
+    press(&mut app, "shift+f3");
+    assert_eq!((app.active_sheet, app.cursor), (1, addr("A9")));
+    // The formula text matches in C3, the spilled value 2 in C4.
+    app.find_query = "2".into();
+    app.cursor = addr("A1");
+    press(&mut app, "f3");
+    assert_eq!((app.active_sheet, app.cursor), (1, addr("C3")));
+    press(&mut app, "f3");
+    assert_eq!(
+      (app.active_sheet, app.cursor),
+      (1, addr("C4")),
+      "spilled values count"
+    );
+  }
+
+  #[test]
+  fn split_panes() {
+    let mut app = app();
+    for r in 0..60 {
+      app
+        .book
+        .set_cell(0, CellAddr::new(0, r), &(r + 1).to_string());
+    }
+    crate::ui::tests_screen(&mut app, 60, 20);
+    // Split at C6: top panes show rows 1-5, left panes columns A-B.
+    app.cursor = addr("C6");
+    press(&mut app, "ctrl+space s s");
+    let sp = app.split.unwrap();
+    assert_eq!(
+      (sp.active, sp.rows, sp.cols),
+      ((1, 1), [0, 5], [0, 2]),
+      "{sp:?}"
+    );
+    let lines = crate::ui::tests_screen(&mut app, 60, 20);
+    // The top panes end after row 5, the bottom ones start with their own header.
+    assert!(lines[7].starts_with("   5 "), "{lines:#?}");
+    assert!(
+      lines[8].contains("A") && lines[8].contains("C"),
+      "{lines:#?}"
+    );
+    assert_eq!(app.pane_rects.len(), 4);
+    // Moving down far scrolls only the bottom panes; the top still starts at row 1.
+    for _ in 0..30 {
+      press(&mut app, "down");
+    }
+    let lines = crate::ui::tests_screen(&mut app, 60, 20);
+    assert!(lines[3].starts_with("   1 "), "{lines:#?}");
+    assert!(app.split.unwrap().rows[1] > 5);
+    // F6 cycles: bottom-right -> top-left, keeping each pane's cursor.
+    let bottom_cursor = app.cursor;
+    press(&mut app, "f6");
+    assert_eq!(app.split.unwrap().active, (0, 0));
+    assert_eq!(app.cursor, addr("A1"), "a pane starts at its top-left");
+    press(&mut app, "shift+f6");
+    assert_eq!(app.cursor, bottom_cursor);
+    // A click into the top-left pane activates it and moves there.
+    crate::ui::tests_screen(&mut app, 60, 20);
+    let (_, r) = app
+      .pane_rects
+      .iter()
+      .find(|(p, _)| *p == (0, 0))
+      .copied()
+      .unwrap();
+    use ratatui::crossterm::event::{MouseButton as B, MouseEventKind as K};
+    app.handle_mouse(K::Down(B::Left), r.x + 7, r.y + 2);
+    app.handle_mouse(K::Up(B::Left), r.x + 7, r.y + 2);
+    assert_eq!(app.split.unwrap().active, (0, 0));
+    assert_eq!(app.cursor, addr("A2"));
+    // Freezing is refused while split; the split stays with its sheet.
+    press(&mut app, "ctrl+space s f");
+    assert!(app.message.as_deref().unwrap().contains("Remove the split"));
+    press(&mut app, "shift+f11");
+    assert!(app.split.is_none(), "the new sheet is not split");
+    press(&mut app, "ctrl+pageup");
+    assert!(app.split.is_some());
+    // Unsplit; splitting a frozen sheet is refused.
+    press(&mut app, "ctrl+space s s");
+    assert!(app.split.is_none());
+    app.cursor = addr("B2");
+    press(&mut app, "ctrl+space s f ctrl+space s s");
+    assert!(app.split.is_none() && app.message.as_deref().unwrap().contains("Unfreeze"));
   }
 
   #[test]

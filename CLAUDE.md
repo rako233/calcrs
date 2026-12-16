@@ -80,6 +80,8 @@ From top to bottom:
   - `numfmt`: number format codes (interned `Code`, rendering, `TEXT`)
   - `pivot`: pivot tables (definition, output cells and formulas)
   - `formula/arrays`: the dynamic-array functions (`SEQUENCE`, `SORT`, `FILTER`, ...)
+  - `formula/stats`, `formula/finance`: the fifth function set (statistics with
+    distributions; finance)
   - `table`: tables (`Table`, structured reference resolution)
   - `solver`: goal seek (secant/bisection) and the solver (Nelder–Mead)
 - `assets/themes/`: bundled themes `dark.yaml`, `light.yaml` (dark blue text on white, white on gray headers) and
@@ -270,6 +272,33 @@ Fourth function set (decided 2026-12-15):
   (time), `WEEKNUM` (types 1, 2, 11..17, 21), `ISOWEEKNUM`.
 - Text: `CHAR`/`CODE` (Windows-1252 like common spreadsheets), `UNICHAR`/`UNICODE`, `CLEAN`.
 - Finance: `RATE` (Newton, `#NUM!` without convergence), `NPER`, `IRR`, `XNPV` (days/365).
+
+Fifth function set (decided 2026-12-16; `formula/stats.rs`, `formula/finance.rs`; checked
+against the example values of the published documentation):
+
+- Statistics: `PERCENTILE`(`.INC`), `PERCENTILE.EXC` (position (n+1)k-1, `#NUM!` outside),
+  `QUARTILE`(`.INC`) 0..4, `QUARTILE.EXC` 1..3, `PERCENTRANK`(`.INC`/`.EXC`) (rank
+  below/(n-1) resp. (below+1)/(n+1), interpolated between data values, truncated to
+  `significance` digits, `#N/A` outside the data), `MODE`/`MODE.SNGL` (first on ties,
+  `#N/A` without repeats), `GEOMEAN`, `HARMEAN` (> 0), `AVEDEV`, `DEVSQ`, `SKEW`, `SKEW.P`,
+  `KURT`, `COVARIANCE.P`/`COVAR`, `COVARIANCE.S` (pairs like `CORREL`), `STANDARDIZE`,
+  `GAMMA`, `GAMMALN`(`.PRECISE`).
+- Distributions (`cumulative` TRUE = distribution function, FALSE = density/probability;
+  the old names without dots as aliases): `NORM.DIST`, `NORM.S.DIST` (`NORMSDIST` one
+  argument), `NORM.INV`, `NORM.S.INV`, `T.DIST`, `T.DIST.2T`, `T.DIST.RT`, `TDIST`, `T.INV`,
+  `T.INV.2T`/`TINV`, `T.TEST`/`TTEST` (types 1 paired, 2 pooled, 3 Welch with fractional
+  df), `CHISQ.DIST`, `CHISQ.DIST.RT`/`CHIDIST`, `CHISQ.INV`, `CHISQ.INV.RT`/`CHIINV`,
+  `BINOM.DIST`, `BINOM.INV`/`CRITBINOM`, `POISSON.DIST`, `EXPON.DIST`,
+  `CONFIDENCE.NORM`/`CONFIDENCE`, `CONFIDENCE.T`. Numerics: Lanczos ln Γ, incomplete gamma
+  (series / continued fraction) for normal and chi-squared, incomplete beta (continued
+  fraction) for t; `NORM.S.INV` by Acklam's approximation plus two Halley steps, the other
+  inverses by bracketing and bisection. Degrees of freedom and counts are truncated;
+  invalid parameters `#NUM!`.
+- Finance: `IPMT`, `PPMT` (numpy-financial's formulas, = common spreadsheets), `CUMIPMT`, `CUMPRINC`
+  (the usual argument checks, type required), `SLN`, `SYD`, `DB` (rate rounded to 3
+  decimals, first year prorated by `month`, period up to life+1), `DDB` (closed form,
+  never below salvage), `XIRR` (Newton, then bisection over a sign change), `MIRR`,
+  `EFFECT`, `NOMINAL`, `RRI`, `PDURATION`, `FVSCHEDULE`.
 
 Functions are registered in a table (name -> arity + implementation), so new functions can be
 added without touching the parser. Each also has an argument list in `SIGNATURES` (checked
@@ -874,7 +903,8 @@ layer. Current actions:
   `refresh_links`, `group_rows`, `group_columns`, `ungroup_rows`, `ungroup_columns`,
   `collapse_group`, `expand_group`,
   `new_conditional_rule`, `new_chart`, `select_chart`, `edit_chart`, `delete_chart`,
-  `copy_chart`, `paste_chart`, `duplicate_chart`, `export_chart`,
+  `copy_chart`, `paste_chart`, `duplicate_chart`, `export_chart`, `format_painter`,
+  `split_panes`, `next_pane`, `prev_pane`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
@@ -892,7 +922,7 @@ layer. Current actions:
 Default bindings: Navigate: `ctrl+q` quit, `ctrl+n` new file, `ctrl+s` save, `f12` save as, `ctrl+o` open, `ctrl+z` /
 `ctrl+y` undo/redo, `shift+f11` new sheet, `ctrl+pageup/pagedown` switch sheet,
 `ctrl+shift+pageup/pagedown` move sheet, arrows, `tab` /
-`backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell, `ctrl+g` go to, `ctrl+f` find, `f3` / `shift+f3` find next / previous,
+`backtab` move right/left, `pageup/pagedown`, `home` row start, `ctrl+home` first cell, `ctrl+g` go to, `ctrl+f` find, `f3` / `shift+f3` find next / previous, `f6` / `shift+f6` next / previous pane,
 `ctrl+d` / `ctrl+r` fill down / right,
 `shift+arrows` select, `esc` clear selection, `enter`/`f2` edit, `delete` clear, `ctrl+c/x/v` copy/cut/paste, `ctrl+b` bold, `ctrl+u` underline, `f10` and `alt+f/e/s/o/d` menus, `shift+f10` context menu. Menu: arrows, `enter`
 select, `esc`/`f10` close. Leader (navigate): `b` bold, `i` italic, `u` underline, `x` clear
@@ -912,7 +942,7 @@ convert to range, `d g` / `d o` goal seek / solver, `d c` calculation options, `
 refresh links, `z g` / `z G` / `z x` / `z X` / `z -` / `z +` group rows / group columns /
 ungroup rows / ungroup columns / collapse / expand, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
-freeze panes / top row / first column, `p n` / `p s` / `p e` / `p d` new / select / edit /
+freeze panes / top row / first column, `s s` split panes, `v p` format painter, `p n` / `p s` / `p e` / `p d` new / select / edit /
 delete chart, `p c` / `p v` / `p u` / `p p` copy / paste / duplicate / export chart, `:`
 command line. Chart: arrows move, `shift+left/right` narrower/wider, `shift+up/down`
 shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` delete,
@@ -1001,9 +1031,11 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
   case-insensitive). Parsed with the formula parser; errors are shown in the status line.
 - **Find** (`ctrl+f`, Edit › Find…): prompt (pre-filled with the last search) for text that
   is searched case-insensitively in each cell's content (formula source) and its displayed
-  value, on the active sheet. Order is row by row, wrapping; a new search may stop at the
-  cursor cell itself. `f3` / `shift+f3` (Find next / previous) repeat it. The status line
-  shows `"text": 2 of 5` or that nothing was found.
+  value, **in all sheets** (decided 2026-12-16; spilled values too). Order is row by row,
+  then the next sheet in tab order, wrapping; a new search may stop at the cursor cell
+  itself. `f3` / `shift+f3` (Find next / previous) repeat it, switching sheets. The status
+  line shows `"text": 2 of 5 (Sheet2)` (sheet name only with several sheets) or that
+  nothing was found.
 - **Fill down / right** (`ctrl+d` / `ctrl+r`, Edit menu): the first row (column) of the
   selection is copied into the rest of it; with one row (column) selected, the row above
   (column left) is the source. Content with formulas shifted like copies, plus the cell
@@ -1024,6 +1056,31 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
   - otherwise (also when a start value is a formula) the start values repeat, formulas
     shifted like copies. Cell formats repeat with the values. One undo step; nothing to
     fill gives a hint.
+
+### Split panes
+
+Decided 2026-12-16, like the usual Split. `App.split: Option<Split>` (`top`/`left`: screen
+lines/columns of the top/left panes including their headers, `None` = no such split;
+`active` pane (row, col); `rows[2]` first rows of top/bottom panes, `cols[2]` first
+columns of left/right panes; `cursors` per pane). View state per sheet (`App.splits` by
+id, swapped in `switch_sheet`/`enter_sheet`); not saved, no undo.
+
+- `split_panes` (`<leader> s s`, Sheet › Split/unsplit panes) toggles: the split goes
+  above and left of the cursor cell (first shown row: only left/right; first shown column:
+  only top/bottom; top-left cell: both in the middle, the cursor moves into the bottom-right
+  pane); too small a window is refused. Splitting a frozen sheet and freezing a split one
+  are refused (message).
+- `next_pane` / `prev_pane` (`f6` / `shift+f6`, Sheet menu) cycle top-left, top-right,
+  bottom-left, bottom-right; the left pane keeps its cursor (`cursors`), the new one gets
+  its own back or its top-left cell. `App::scroll` always holds the active pane's scroll.
+- Drawing (`ui::draw_panes`): each pane is a whole table (`draw_table` with its own
+  header and row numbers); the active pane first with `follow` (keeps the cursor visible),
+  then the others (`follow` false) with the shared rows/columns; page size from the active
+  pane; `▪` in the active pane's corner. The layouts are joined (cols by x, rows by y):
+  panes side by side share rows and panes above each other share columns, so every pair is
+  a cell on screen and mouse hits, borders, notes, filter marks and charts work unchanged
+  (`line_in_row` in charts also checks that the lines are adjacent).
+- Mouse: a click into another pane (`App.pane_rects`) activates it first.
 
 ### Frozen panes
 
@@ -1076,7 +1133,8 @@ bar) for the selection or the clicked cell, mode `Mode::Context { item, x, y }` 
   the cursor moves to the clicked cell and the selection is cleared, like common spreadsheets), or the
   action `context_menu` (`shift+f10`, `<leader> .`) at the cursor cell's screen position
   (from `TableLayout`).
-- Items, each a navigate action: Cut, Copy, Paste, Paste format only | Bold, Italic,
+- Items, each a navigate action: Cut, Copy, Paste, Paste format only, Format painter |
+  Bold, Italic,
   Underline, Wrap text, Merge and center, Unmerge cells | Border outline, Borders all, Border bottom, No borders | Format…,
   Clear formatting, Add conditional rule… | Insert rows, Insert columns, Delete rows,
   Delete columns | Edit note…. Accelerators unique (checked with the bar menus); items
@@ -1097,6 +1155,18 @@ bar) for the selection or the clicked cell, mode `Mode::Context { item, x, y }` 
   one undo step (the chart session); in chart mode (keyboard) it stays selected and the
   session continues. A click beside the chart in chart mode ends chart mode and moves the
   cursor there. The view does not follow the chart while dragging.
+
+### Format painter
+
+Decided 2026-12-16, like the usual one (single use). `format_painter` (`<leader> v p`, Edit
+menu, context menu) keeps the selection's effective formats (cell, range, sheet levels;
+`App.painter`, a format-only `Clipboard`, the clipboard itself is untouched) and clears the
+selection. While armed (status label `PAINTER` with a hint, `App::painting`), in navigate
+mode `edit_cell` (`enter`) applies it to the selection or cursor cell and
+`clear_selection` (`esc`) cancels; with the mouse, the release of a click or a selecting
+drag applies it. Applying (`apply_painter`): from the target's top-left, the block in its
+own size, or repeated over a larger selection; formats stored without inherited attributes
+(`set_visible_format_op`, like paste format); one undo step; the area is selected.
 
 ### Selection
 
@@ -1835,12 +1905,13 @@ Concept (2026-12-09), implemented.
 
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Import…, Export…, Export CSV…,
   Print to PDF…, Command…, Settings…, Quit), **Edit** (Undo, Redo, Cut, Copy,
-  Paste, Paste content only, Paste format only, Insert rows, Insert columns, Delete rows,
+  Paste, Paste content only, Paste format only, Format painter, Insert rows, Insert
+  columns, Delete rows,
   Delete columns, Edit cell, Clear contents, Fill down, Fill right, Fill down by series, Fill
   right by series, Find…, Replace…, Find next, Find previous, Go to…, Go to first cell,
   Edit note…, Delete note), **Sheet** (New sheet, Rename sheet…, Delete sheet, Move left,
   Move right, Next sheet, Previous sheet, Freeze/unfreeze panes, Freeze top row, Freeze
-  first column), **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
+  first column, Split/unsplit panes, Next pane, Previous pane), **Format** (Bold, Italic, Underline, Clear formatting, Format…, Ranges…,
   Add conditional rule…, Conditional formats…, Column wider, Column narrower, Fit column
   width, Wrap text, Merge cells, Merge and center, Unmerge cells, Row taller, Row shorter,
   Auto row height, Border outline, Borders all,

@@ -28,7 +28,7 @@ selection, they work on the whole selection; clicked elsewhere, the cursor moves
 cell first (like common spreadsheets). Without the mouse: `Shift+F10` or `<leader> .` opens it at the
 cursor.
 
-Cut, Copy, Paste, Paste format only · Bold, Italic, Underline, Wrap text, Merge and
+Cut, Copy, Paste, Paste format only, Format painter · Bold, Italic, Underline, Wrap text, Merge and
 center, Unmerge cells · Border outline,
 Borders all, Border bottom, No borders · Format…, Clear formatting, Add conditional rule… ·
 Insert rows, Insert columns, Delete rows, Delete columns · Edit note…
@@ -84,6 +84,7 @@ existing entry), `Backspace` drops it, typing on narrows it.
 | `Ctrl+V` | paste content and format at the cursor |
 | `<leader> v c` | paste content only |
 | `<leader> v f` | paste format only |
+| `<leader> v p` | **format painter**: take the selection's formats, then apply them to the next cell or selection |
 
 - Formulas are adjusted like in common spreadsheets: `=A1*2` copied one row down becomes `=A2*2`; parts
   with `$` stay (`=$A$1`).
@@ -96,6 +97,21 @@ existing entry), `Backspace` drops it, typing on narrows it.
 - Pasting text from outside (`Ctrl+Shift+V`, or `Shift`+middle click while the mouse is on) fills cells
   from the cursor on: tabs separate columns, lines separate rows. Each field is read like
   typed input.
+
+### Format painter
+
+Edit › Format painter (`<leader> v p`, also in the context menu) copies formats without
+touching the clipboard or any content:
+
+1. Select the cells whose look you want (one cell or a block) and start the format painter.
+   The status line says `PAINTER`.
+2. Move to the target and press `Enter` (or select a range first), or click the target
+   cell / drag over the target range with the mouse.
+
+The formats are applied once, as one undo step; the painted area is selected. A block is
+applied from the target's top-left in its own size, or repeated over a larger selected
+range. `Esc` cancels. The formats are those you see (cell, range and sheet levels),
+stored as cell formats, like *Paste format only*.
 
 ## Fill
 
@@ -126,8 +142,11 @@ Select the start values *and* the empty cells to fill, then use the command.
 ## Find
 
 - `Ctrl+F` asks for a text and jumps to the first cell containing it (in the content or the
-  shown value, not case-sensitive), searching row by row from the cursor.
-- `F3` / `Shift+F3` find the next / previous match. The status line shows `"text": 2 of 5`.
+  shown value, not case-sensitive), searching row by row from the cursor and then **through
+  the following sheets** of the workbook, wrapping around to the first.
+- `F3` / `Shift+F3` find the next / previous match, switching sheets as needed. The status
+  line shows `"text": 2 of 5 (Sheet2)` (the sheet name only when there are several).
+- Spilled values of array formulas are found too.
 
 ## Find and replace
 
@@ -230,6 +249,24 @@ Keep header rows or columns on screen while scrolling:
 | `<leader> s t` | freeze the top row |
 | `<leader> s c` | freeze the first column |
 | `<leader> s f` | freeze everything above and left of the cursor; again to unfreeze |
+
+## Split panes
+
+Sheet › Split/unsplit panes (`<leader> s s`) divides the window into two or four panes
+that scroll on their own, like the usual Split: to compare distant parts of a sheet.
+
+- The split goes above and left of the cursor cell. With the cursor in the first shown row
+  the window is split left/right only, in the first shown column top/bottom only; at the
+  top-left cell it is split in the middle both ways. The same command removes the split.
+- Each pane shows its own column letters and row numbers. Panes side by side scroll their
+  rows together, panes above each other their columns (like common spreadsheets).
+- One pane is active (marked `▪` in its corner); the cursor moves and scrolls in it. `F6` /
+  `Shift+F6` (Sheet › Next pane / Previous pane) switch panes, a click into a pane activates
+  it. Each pane remembers its own cursor.
+- Splitting and freezing exclude each other: unfreeze before splitting, unsplit before
+  freezing.
+- The split belongs to the sheet's view: every sheet has its own; it is not saved in the
+  file and not undone.
 
 ## Undo and redo
 

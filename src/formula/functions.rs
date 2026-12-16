@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 
 use super::eval::{Arg, Ctx, Grid};
 use super::parser::Expr;
+use super::{finance, stats};
 use crate::address::CellAddr;
 use crate::date;
 use crate::value::{ErrorKind, Value, compare};
@@ -149,6 +150,81 @@ static FUNCTIONS: &[Def] = &[
   def("NPER",    3, Some(5), nper),
   def("IRR",     1, Some(2), irr),
   def("XNPV",    3, Some(3), xnpv),
+  // Fifth set: statistics and finance (`stats.rs`, `finance.rs`)
+  def("PERCENTILE", 2, Some(2), stats::percentile),
+  def("PERCENTILE.INC", 2, Some(2), stats::percentile),
+  def("PERCENTILE.EXC", 2, Some(2), stats::percentile_x),
+  def("QUARTILE", 2, Some(2), stats::quartile),
+  def("QUARTILE.INC", 2, Some(2), stats::quartile),
+  def("QUARTILE.EXC", 2, Some(2), stats::quartile_x),
+  def("PERCENTRANK", 2, Some(3), stats::percentrank),
+  def("PERCENTRANK.INC", 2, Some(3), stats::percentrank),
+  def("PERCENTRANK.EXC", 2, Some(3), stats::percentrank_x),
+  def("MODE", 1, N, stats::mode),
+  def("MODE.SNGL", 1, N, stats::mode),
+  def("GEOMEAN", 1, N, stats::geomean),
+  def("HARMEAN", 1, N, stats::harmean),
+  def("AVEDEV", 1, N, stats::avedev),
+  def("DEVSQ", 1, N, stats::devsq),
+  def("SKEW", 1, N, stats::skew),
+  def("SKEW.P", 1, N, stats::skew_p),
+  def("KURT", 1, N, stats::kurt),
+  def("COVARIANCE.P", 2, Some(2), stats::covariance_p),
+  def("COVAR", 2, Some(2), stats::covariance_p),
+  def("COVARIANCE.S", 2, Some(2), stats::covariance_s),
+  def("STANDARDIZE", 3, Some(3), stats::standardize),
+  def("GAMMALN", 1, Some(1), stats::gammaln),
+  def("GAMMALN.PRECISE", 1, Some(1), stats::gammaln),
+  def("GAMMA", 1, Some(1), stats::gamma),
+  def("NORM.DIST", 4, Some(4), stats::norm_dist),
+  def("NORMDIST", 4, Some(4), stats::norm_dist),
+  def("NORM.S.DIST", 2, Some(2), stats::norm_s_dist),
+  def("NORMSDIST", 1, Some(1), stats::norm_s_dist),
+  def("NORM.INV", 3, Some(3), stats::norm_inv_fn),
+  def("NORMINV", 3, Some(3), stats::norm_inv_fn),
+  def("NORM.S.INV", 1, Some(1), stats::norm_s_inv),
+  def("NORMSINV", 1, Some(1), stats::norm_s_inv),
+  def("CONFIDENCE.NORM", 3, Some(3), stats::confidence_norm),
+  def("CONFIDENCE", 3, Some(3), stats::confidence_norm),
+  def("CONFIDENCE.T", 3, Some(3), stats::confidence_t),
+  def("T.DIST", 3, Some(3), stats::t_dist),
+  def("T.DIST.2T", 2, Some(2), stats::t_dist_2t),
+  def("T.DIST.RT", 2, Some(2), stats::t_dist_rt),
+  def("TDIST", 3, Some(3), stats::tdist),
+  def("T.INV", 2, Some(2), stats::t_inv),
+  def("T.INV.2T", 2, Some(2), stats::t_inv_2t_fn),
+  def("TINV", 2, Some(2), stats::t_inv_2t_fn),
+  def("T.TEST", 4, Some(4), stats::t_test),
+  def("TTEST", 4, Some(4), stats::t_test),
+  def("CHISQ.DIST", 3, Some(3), stats::chisq_dist),
+  def("CHISQ.DIST.RT", 2, Some(2), stats::chisq_dist_rt),
+  def("CHIDIST", 2, Some(2), stats::chisq_dist_rt),
+  def("CHISQ.INV", 2, Some(2), stats::chisq_inv),
+  def("CHISQ.INV.RT", 2, Some(2), stats::chisq_inv_rt),
+  def("CHIINV", 2, Some(2), stats::chisq_inv_rt),
+  def("BINOM.DIST", 4, Some(4), stats::binom_dist),
+  def("BINOMDIST", 4, Some(4), stats::binom_dist),
+  def("BINOM.INV", 3, Some(3), stats::binom_inv),
+  def("CRITBINOM", 3, Some(3), stats::binom_inv),
+  def("POISSON.DIST", 3, Some(3), stats::poisson_dist),
+  def("POISSON", 3, Some(3), stats::poisson_dist),
+  def("EXPON.DIST", 3, Some(3), stats::expon_dist),
+  def("EXPONDIST", 3, Some(3), stats::expon_dist),
+  def("IPMT", 4, Some(6), finance::ipmt),
+  def("PPMT", 4, Some(6), finance::ppmt),
+  def("CUMIPMT", 6, Some(6), finance::cumipmt),
+  def("CUMPRINC", 6, Some(6), finance::cumprinc),
+  def("SLN", 3, Some(3), finance::sln),
+  def("SYD", 4, Some(4), finance::syd),
+  def("DB", 4, Some(5), finance::db),
+  def("DDB", 4, Some(5), finance::ddb),
+  def("XIRR", 2, Some(3), finance::xirr),
+  def("MIRR", 3, Some(3), finance::mirr),
+  def("EFFECT", 2, Some(2), finance::effect),
+  def("NOMINAL", 2, Some(2), finance::nominal),
+  def("RRI", 3, Some(3), finance::rri),
+  def("PDURATION", 3, Some(3), finance::pduration),
+  def("FVSCHEDULE", 2, Some(2), finance::fvschedule),
   // References
   def("OFFSET",   3, Some(5), offset),
   def("INDIRECT", 1, Some(2), indirect),
@@ -314,6 +390,80 @@ static SIGNATURES: &[(&str, &str)] = &[
   ("NPER", "rate, payment, present_value, [future_value], [type]"),
   ("IRR", "values, [guess]"),
   ("XNPV", "rate, values, dates"),
+  ("PERCENTILE", "array, k"),
+  ("PERCENTILE.INC", "array, k"),
+  ("PERCENTILE.EXC", "array, k"),
+  ("QUARTILE", "array, quart"),
+  ("QUARTILE.INC", "array, quart"),
+  ("QUARTILE.EXC", "array, quart"),
+  ("PERCENTRANK", "array, x, [significance]"),
+  ("PERCENTRANK.INC", "array, x, [significance]"),
+  ("PERCENTRANK.EXC", "array, x, [significance]"),
+  ("MODE", "number1, [number2], ..."),
+  ("MODE.SNGL", "number1, [number2], ..."),
+  ("GEOMEAN", "number1, [number2], ..."),
+  ("HARMEAN", "number1, [number2], ..."),
+  ("AVEDEV", "number1, [number2], ..."),
+  ("DEVSQ", "number1, [number2], ..."),
+  ("SKEW", "number1, [number2], ..."),
+  ("SKEW.P", "number1, [number2], ..."),
+  ("KURT", "number1, [number2], ..."),
+  ("COVARIANCE.P", "array1, array2"),
+  ("COVAR", "array1, array2"),
+  ("COVARIANCE.S", "array1, array2"),
+  ("STANDARDIZE", "x, mean, standard_dev"),
+  ("GAMMALN", "x"),
+  ("GAMMALN.PRECISE", "x"),
+  ("GAMMA", "x"),
+  ("NORM.DIST", "x, mean, standard_dev, cumulative"),
+  ("NORMDIST", "x, mean, standard_dev, cumulative"),
+  ("NORM.S.DIST", "z, cumulative"),
+  ("NORMSDIST", "z"),
+  ("NORM.INV", "probability, mean, standard_dev"),
+  ("NORMINV", "probability, mean, standard_dev"),
+  ("NORM.S.INV", "probability"),
+  ("NORMSINV", "probability"),
+  ("CONFIDENCE.NORM", "alpha, standard_dev, size"),
+  ("CONFIDENCE", "alpha, standard_dev, size"),
+  ("CONFIDENCE.T", "alpha, standard_dev, size"),
+  ("T.DIST", "x, deg_freedom, cumulative"),
+  ("T.DIST.2T", "x, deg_freedom"),
+  ("T.DIST.RT", "x, deg_freedom"),
+  ("TDIST", "x, deg_freedom, tails"),
+  ("T.INV", "probability, deg_freedom"),
+  ("T.INV.2T", "probability, deg_freedom"),
+  ("TINV", "probability, deg_freedom"),
+  ("T.TEST", "array1, array2, tails, type"),
+  ("TTEST", "array1, array2, tails, type"),
+  ("CHISQ.DIST", "x, deg_freedom, cumulative"),
+  ("CHISQ.DIST.RT", "x, deg_freedom"),
+  ("CHIDIST", "x, deg_freedom"),
+  ("CHISQ.INV", "probability, deg_freedom"),
+  ("CHISQ.INV.RT", "probability, deg_freedom"),
+  ("CHIINV", "probability, deg_freedom"),
+  ("BINOM.DIST", "number_s, trials, probability_s, cumulative"),
+  ("BINOMDIST", "number_s, trials, probability_s, cumulative"),
+  ("BINOM.INV", "trials, probability_s, alpha"),
+  ("CRITBINOM", "trials, probability_s, alpha"),
+  ("POISSON.DIST", "x, mean, cumulative"),
+  ("POISSON", "x, mean, cumulative"),
+  ("EXPON.DIST", "x, lambda, cumulative"),
+  ("EXPONDIST", "x, lambda, cumulative"),
+  ("IPMT", "rate, per, nper, pv, [fv], [type]"),
+  ("PPMT", "rate, per, nper, pv, [fv], [type]"),
+  ("CUMIPMT", "rate, nper, pv, start_period, end_period, type"),
+  ("CUMPRINC", "rate, nper, pv, start_period, end_period, type"),
+  ("SLN", "cost, salvage, life"),
+  ("SYD", "cost, salvage, life, per"),
+  ("DB", "cost, salvage, life, period, [month]"),
+  ("DDB", "cost, salvage, life, period, [factor]"),
+  ("XIRR", "values, dates, [guess]"),
+  ("MIRR", "values, finance_rate, reinvest_rate"),
+  ("EFFECT", "nominal_rate, npery"),
+  ("NOMINAL", "effect_rate, npery"),
+  ("RRI", "nper, pv, fv"),
+  ("PDURATION", "rate, pv, fv"),
+  ("FVSCHEDULE", "principal, schedule"),
   ("OFFSET", "reference, rows, columns, [height], [width]"),
   ("INDIRECT", "reference_text, [a1]"),
   ("CHOOSE", "index, value1, [value2], ..."),
@@ -539,7 +689,7 @@ pub fn call(ctx: &Ctx, name: &str, args: &[Expr]) -> Value {
 
 // ---- helpers
 
-fn num(ctx: &Ctx, e: &Expr) -> Result<f64, ErrorKind> {
+pub(super) fn num(ctx: &Ctx, e: &Expr) -> Result<f64, ErrorKind> {
   ctx.eval(e).as_number()
 }
 
@@ -564,7 +714,7 @@ fn count_arg(ctx: &Ctx, args: &[Expr], i: usize, default: usize) -> Result<usize
 
 /// Numbers for aggregate functions: values from references count only if they are numbers
 /// (text, booleans, empty are skipped); direct values are converted. Errors propagate.
-fn numbers(ctx: &Ctx, args: &[Expr]) -> Result<Vec<f64>, ErrorKind> {
+pub(super) fn numbers(ctx: &Ctx, args: &[Expr]) -> Result<Vec<f64>, ErrorKind> {
   let mut out = Vec::new();
   for a in args {
     match ctx.eval_arg(a) {
@@ -1042,7 +1192,12 @@ fn needle(ctx: &Ctx, e: &Expr) -> Result<Value, ErrorKind> {
   }
 }
 
-fn bool_arg(ctx: &Ctx, args: &[Expr], i: usize, default: bool) -> Result<bool, ErrorKind> {
+pub(super) fn bool_arg(
+  ctx: &Ctx,
+  args: &[Expr],
+  i: usize,
+  default: bool,
+) -> Result<bool, ErrorKind> {
   match args.get(i) {
     Some(e) => ctx.eval(e).as_bool(),
     None => Ok(default),
@@ -1415,7 +1570,7 @@ fn log10(ctx: &Ctx, args: &[Expr]) -> R {
 
 // ---- added functions: statistics
 
-fn sorted_numbers(ctx: &Ctx, args: &[Expr]) -> Result<Vec<f64>, ErrorKind> {
+pub(super) fn sorted_numbers(ctx: &Ctx, args: &[Expr]) -> Result<Vec<f64>, ErrorKind> {
   let mut v = numbers(ctx, args)?;
   v.sort_by(f64::total_cmp);
   Ok(v)
@@ -2145,7 +2300,7 @@ fn sumsq(ctx: &Ctx, args: &[Expr]) -> R {
 }
 
 /// Pairs (y, x) of two equally long ranges where both are numbers.
-fn pairs(ctx: &Ctx, ys: &Expr, xs: &Expr) -> Result<Vec<(f64, f64)>, ErrorKind> {
+pub(super) fn pairs(ctx: &Ctx, ys: &Expr, xs: &Expr) -> Result<Vec<(f64, f64)>, ErrorKind> {
   let (y, x) = (ctx.grid(ys)?, ctx.grid(xs)?);
   if y.values.len() != x.values.len() {
     return Err(ErrorKind::NA);
