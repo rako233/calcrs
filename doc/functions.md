@@ -101,6 +101,8 @@ Functions of one number work element by element on arrays: `=SIN(A1:A10)` spills
 | `CORREL(array1, array2)` | correlation coefficient of the pairs where both are numbers |
 | `SLOPE(known_ys, known_xs)`, `INTERCEPT(...)`, `RSQ(...)` | slope, intercept and R² of the least squares line |
 | `FORECAST(x, known_ys, known_xs)`, `FORECAST.LINEAR(...)` | the line's value at `x` |
+| `TREND(known_ys, [known_xs], [new_xs], [const])` | values on the least squares line at `new_xs` (default: the known x), spilling in the shape of `new_xs`; known x default 1, 2, 3, …; `const` FALSE: the line goes through 0 — `=TREND(B2:B5, A2:A5, A6:A8)` extrapolates three values |
+| `GROWTH(known_ys, [known_xs], [new_xs], [const])` | the same with the exponential curve y = b·mˣ (all y > 0, else `#NUM!`); `const` FALSE: b = 1 |
 | `COUNTBLANK(range)` | empty cells (and empty texts `""`) |
 | `PERCENTILE(array, k)`, `PERCENTILE.INC(...)` | the k-th percentile (0 ≤ k ≤ 1), interpolated |
 | `PERCENTILE.EXC(array, k)` | the same without the ends (`#NUM!` when k is too close to 0 or 1 for the data) |

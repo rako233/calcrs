@@ -76,12 +76,16 @@ sheets:
       B32: { value: '''RSQ: R squared of the least squares line.' }
       A33: { value: 'FORECAST.LINEAR' }
       B33: { value: '''FORECAST.LINEAR / FORECAST: The value of the least squares line at x.' }
-      A34: { value: 'STANDARDIZE' }
-      B34: { value: '''STANDARDIZE: (x - mean) / standard deviation: how many deviations x is from the mean.' }
-      A35: { value: 'GAMMA' }
-      B35: { value: '''GAMMA: The gamma function: GAMMA(n) = (n - 1)!' }
-      A36: { value: 'GAMMALN' }
-      B36: { value: '''GAMMALN / GAMMALN.PRECISE / LGAMMA: The natural logarithm of the gamma function (LGAMMA: Python''s name).' }
+      A34: { value: 'TREND' }
+      B34: { value: '''TREND: Values on the least squares line through known points, at new x values (spills).' }
+      A35: { value: 'GROWTH' }
+      B35: { value: '''GROWTH: Values on the exponential curve through known points, at new x values (spills).' }
+      A36: { value: 'STANDARDIZE' }
+      B36: { value: '''STANDARDIZE: (x - mean) / standard deviation: how many deviations x is from the mean.' }
+      A37: { value: 'GAMMA' }
+      B37: { value: '''GAMMA: The gamma function: GAMMA(n) = (n - 1)!' }
+      A38: { value: 'GAMMALN' }
+      B38: { value: '''GAMMALN / GAMMALN.PRECISE / LGAMMA: The natural logarithm of the gamma function (LGAMMA: Python''s name).' }
   - name: 'MEDIAN'
     column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
     cells:
@@ -988,6 +992,63 @@ sheets:
       I12: { value: '10' }
       H13: { value: '70' }
       I13: { value: '4' }
+  - name: 'TREND'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''TREND', style: title }
+      A2: { value: '''TREND(known_ys, [known_xs], [new_xs], [const])', style: code }
+      A3: { value: '''Values on the least squares line through known points, at new x values (spills).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      H5: { value: 'x', style: header }
+      I5: { value: 'y', style: header }
+      J5: { value: 'new x', style: header }
+      A6: { value: '''=TREND(I6:I9, H6:H9, J6:J8)' }
+      B6: { value: '''y at x = 5, 6, 7', style: note }
+      C6: { value: '=TREND(I6:I9, H6:H9, J6:J8)' }
+      H6: { value: '1' }
+      I6: { value: '3' }
+      J6: { value: '5' }
+      H7: { value: '2' }
+      I7: { value: '5' }
+      J7: { value: '6' }
+      H8: { value: '3' }
+      I8: { value: '7.5' }
+      J8: { value: '7' }
+      A9: { value: '''=TREND(I6:I9)' }
+      B9: { value: '''without x (1, 2, 3, ...): the fitted values', style: note }
+      C9: { value: '=TREND(I6:I9)' }
+      H9: { value: '4' }
+      I9: { value: '9' }
+  - name: 'GROWTH'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''GROWTH', style: title }
+      A2: { value: '''GROWTH(known_ys, [known_xs], [new_xs], [const])', style: code }
+      A3: { value: '''Values on the exponential curve through known points, at new x values (spills).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      H5: { value: 'x', style: header }
+      I5: { value: 'y', style: header }
+      J5: { value: 'new x', style: header }
+      A6: { value: '''=GROWTH(I6:I9, H6:H9, J6:J7)' }
+      B6: { value: '''doubling goes on: 32, 64', style: note }
+      C6: { value: '=GROWTH(I6:I9, H6:H9, J6:J7)' }
+      H6: { value: '1' }
+      I6: { value: '2' }
+      J6: { value: '5' }
+      H7: { value: '2' }
+      I7: { value: '4' }
+      J7: { value: '6' }
+      A8: { value: '''=GROWTH(I6:I9, H6:H9, 4.5)' }
+      B8: { value: '''between the points: 22.6', style: note }
+      C8: { value: '=GROWTH(I6:I9, H6:H9, 4.5)' }
+      H8: { value: '3' }
+      I8: { value: '8' }
+      H9: { value: '4' }
+      I9: { value: '16' }
   - name: 'STANDARDIZE'
     column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
     cells:

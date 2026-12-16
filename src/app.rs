@@ -373,6 +373,13 @@ enum Drag {
   Select { start: CellAddr },
   /// Pointing at cells for a formula (edit mode), from `start`.
   Point { start: CellAddr },
+  /// The fill handle of the block `lo`..`hi`, dragged to extend it to `to` (`None`: not
+  /// outside the block yet).
+  Fill {
+    lo: CellAddr,
+    hi: CellAddr,
+    to: Option<(CellAddr, CellAddr)>,
+  },
   /// Moving chart `item`, grabbed `dx` screen columns and `dy` rows from its top-left.
   /// `from_navigate`: the drag started chart mode, so releasing ends it again.
   Move {
@@ -493,6 +500,8 @@ pub struct App {
   pub menu_box: std::cell::Cell<Option<MenuBox>>,
   /// The menu bar: its screen line and each title's x range (start, end exclusive).
   pub menu_titles: std::cell::RefCell<(u16, Vec<(u16, u16)>)>,
+  /// Screen position of the fill handle drawn in the last frame.
+  pub fill_handle: std::cell::Cell<Option<(u16, u16)>>,
   /// The sheet tab line: its screen line and the shown tabs (sheet index, x range;
   /// `usize::MAX` / `usize::MAX - 1` for the `‹` / `›` scroll marks).
   pub sheet_tabs: std::cell::RefCell<(u16, Vec<SheetTab>)>,
@@ -614,6 +623,7 @@ impl App {
       context_box: Default::default(),
       menu_box: Default::default(),
       menu_titles: Default::default(),
+      fill_handle: Default::default(),
       sheet_tabs: Default::default(),
       find_query: String::new(),
       views: HashMap::new(),
@@ -6125,53 +6135,152 @@ impl App {
     let loc = self.location();
     let mut ops = Vec::new();
     for x in across {
-      let seeds: Vec<(String, Format)> = (start..=end)
+      let seeds: Vec<CellAddr> = (start..=end)
         .map(|along| at(along, x))
-        .map(|a| {
-          (
-            self.book.raw(sheet, a).to_string(),
-            self.book.format(sheet, a),
-          )
-        })
-        .take_while(|(raw, _)| !raw.is_empty())
+        .take_while(|a| !self.book.raw(sheet, *a).is_empty())
         .collect();
-      let n = seeds.len();
-      let count = (end - start + 1) as usize - n;
-      if n == 0 || count == 0 {
-        continue;
-      }
-      let raws: Vec<&str> = seeds.iter().map(|(r, _)| r.as_str()).collect();
-      let series = if raws.iter().any(|r| r.starts_with('=')) {
-        None
-      } else {
-        series::extend(&raws, count)
-      };
-      for k in 0..count {
-        let along = start + (n + k) as u32;
-        let (raw, format) = &seeds[k % n];
-        let new = match &series {
-          Some(values) => values[k].clone(),
-          None => match raw.strip_prefix('=') {
-            Some(f) => {
-              let d = (n + k - k % n) as i64;
-              let (dc, dr) = match axis {
-                Axis::Row => (0, d),
-                Axis::Col => (d, 0),
-              };
-              format!("={}", shift_references(f, dc, dr))
-            }
-            None => raw.clone(),
-          },
-        };
-        self.set_cell_op(&mut ops, sheet, at(along, x), &new);
-        self.set_format_op(&mut ops, sheet, at(along, x), *format);
-      }
+      let targets: Vec<CellAddr> = (start + seeds.len() as u32..=end)
+        .map(|along| at(along, x))
+        .collect();
+      self.fill_cells(&mut ops, sheet, &seeds, &targets);
     }
     if ops.is_empty() {
       self.message = Some("Select the start values and the cells to fill".into());
       return;
     }
     self.history.record(ops, loc);
+  }
+
+  /// Continue the values of `seeds` (cells in order along a row or column) into `targets`
+  /// (in the same direction): `series::extend` when the seeds form a series, otherwise the
+  /// seeds repeat, formulas shifted like copies (by the distance from their seed). Formats
+  /// repeat with the values.
+  fn fill_cells(
+    &mut self,
+    ops: &mut Vec<Op>,
+    sheet: usize,
+    seeds: &[CellAddr],
+    targets: &[CellAddr],
+  ) {
+    let n = seeds.len();
+    if n == 0 || targets.is_empty() {
+      return;
+    }
+    let data: Vec<(String, Format)> = seeds
+      .iter()
+      .map(|a| {
+        (
+          self.book.raw(sheet, *a).to_string(),
+          self.book.format(sheet, *a),
+        )
+      })
+      .collect();
+    let raws: Vec<&str> = data.iter().map(|(r, _)| r.as_str()).collect();
+    let series = if raws.iter().any(|r| r.starts_with('=') || r.is_empty()) {
+      None
+    } else {
+      series::extend(&raws, targets.len())
+    };
+    for (k, &t) in targets.iter().enumerate() {
+      let (raw, format) = &data[k % n];
+      let seed = seeds[k % n];
+      let new = match &series {
+        Some(values) => values[k].clone(),
+        None => match raw.strip_prefix('=') {
+          Some(f) => {
+            let dc = t.col as i64 - seed.col as i64;
+            let dr = t.row as i64 - seed.row as i64;
+            format!("={}", shift_references(f, dc, dr))
+          }
+          None => raw.clone(),
+        },
+      };
+      self.set_cell_op(ops, sheet, t, &new);
+      self.set_format_op(ops, sheet, t, *format);
+    }
+  }
+
+  /// The block `lo`..`hi` extended by dragging its fill handle to `target`: down, up, right
+  /// or left, whichever way the target is furthest outside; `None` inside the block.
+  fn fill_extent(lo: CellAddr, hi: CellAddr, t: CellAddr) -> Option<(CellAddr, CellAddr)> {
+    let down = t.row.saturating_sub(hi.row);
+    let up = lo.row.saturating_sub(t.row);
+    let right = t.col.saturating_sub(hi.col);
+    let left = lo.col.saturating_sub(t.col);
+    let most = down.max(up).max(right).max(left);
+    if most == 0 {
+      None
+    } else if most == down {
+      Some((lo, CellAddr::new(hi.col, t.row)))
+    } else if most == up {
+      Some((CellAddr::new(lo.col, t.row), hi))
+    } else if most == right {
+      Some((lo, CellAddr::new(t.col, hi.row)))
+    } else {
+      Some((CellAddr::new(t.col, lo.row), hi))
+    }
+  }
+
+  /// Fill the extension of `lo`..`hi` to `to` by series (the fill handle): down/right the
+  /// block's cells are the start values in order, up/left in reverse order (the series
+  /// continues backwards). One undo step; the whole area is selected.
+  fn fill_handle_drop(&mut self, lo: CellAddr, hi: CellAddr, to: (CellAddr, CellAddr)) {
+    let sheet = self.active_sheet;
+    let loc = self.location();
+    let mut ops = Vec::new();
+    let (tlo, thi) = to;
+    if thi.row > hi.row || tlo.row < lo.row {
+      for c in lo.col..=hi.col {
+        let (seeds, targets): (Vec<CellAddr>, Vec<CellAddr>) = if thi.row > hi.row {
+          (
+            (lo.row..=hi.row).map(|r| CellAddr::new(c, r)).collect(),
+            (hi.row + 1..=thi.row)
+              .map(|r| CellAddr::new(c, r))
+              .collect(),
+          )
+        } else {
+          (
+            (lo.row..=hi.row)
+              .rev()
+              .map(|r| CellAddr::new(c, r))
+              .collect(),
+            (tlo.row..lo.row)
+              .rev()
+              .map(|r| CellAddr::new(c, r))
+              .collect(),
+          )
+        };
+        self.fill_cells(&mut ops, sheet, &seeds, &targets);
+      }
+    } else {
+      for r in lo.row..=hi.row {
+        let (seeds, targets): (Vec<CellAddr>, Vec<CellAddr>) = if thi.col > hi.col {
+          (
+            (lo.col..=hi.col).map(|c| CellAddr::new(c, r)).collect(),
+            (hi.col + 1..=thi.col)
+              .map(|c| CellAddr::new(c, r))
+              .collect(),
+          )
+        } else {
+          (
+            (lo.col..=hi.col)
+              .rev()
+              .map(|c| CellAddr::new(c, r))
+              .collect(),
+            (tlo.col..lo.col)
+              .rev()
+              .map(|c| CellAddr::new(c, r))
+              .collect(),
+          )
+        };
+        self.fill_cells(&mut ops, sheet, &seeds, &targets);
+      }
+    }
+    if !ops.is_empty() {
+      self.history.record(ops, loc);
+    }
+    self.cursor = tlo;
+    self.anchor = (tlo != thi).then_some(thi);
   }
 
   /// Open the setup dialog with the settings of `config.yaml`.
@@ -6430,6 +6539,12 @@ impl App {
           self.expand_before(false, col);
           return;
         }
+        // The fill handle at the selection's bottom-right corner.
+        if self.mode == Mode::Navigate && self.fill_handle.get() == Some((x, y)) {
+          let (lo, hi) = self.selection();
+          self.drag = Some(Drag::Fill { lo, hi, to: None });
+          return;
+        }
         // A click into another pane makes it the active one.
         if let Some(&(pane, _)) = self
           .pane_rects
@@ -6470,6 +6585,14 @@ impl App {
           }
           // Only in edit mode (`edit_mouse`).
           Drag::Point { .. } => {}
+          // The fill handle: the selection shows the extended block.
+          Drag::Fill { lo, hi, .. } => {
+            let to = Self::fill_extent(lo, hi, addr);
+            self.drag = Some(Drag::Fill { lo, hi, to });
+            let (a, b) = to.unwrap_or((lo, hi));
+            self.cursor = a;
+            self.anchor = (a != b).then_some(b);
+          }
           Drag::Move { item, dx, dy, .. } => {
             let col = self.book.col_at_x(sheet, vx.saturating_sub(dx));
             if let Some(c) = self.book.sheets[sheet].charts.get_mut(item) {
@@ -6489,6 +6612,18 @@ impl App {
         }
       }
       MouseEventKind::Up(MouseButton::Left) => {
+        // The fill handle: fill the extension by series.
+        if let Some(Drag::Fill { lo, hi, to }) = self.drag {
+          self.drag = None;
+          match to {
+            Some(to) => self.fill_handle_drop(lo, hi, to),
+            None => {
+              self.cursor = lo;
+              self.anchor = (lo != hi).then_some(hi);
+            }
+          }
+          return;
+        }
         // The format painter applies to the clicked or dragged cells.
         if matches!(self.drag, Some(Drag::Select { .. })) && self.painter.is_some() {
           self.drag = None;
@@ -8094,6 +8229,74 @@ mod tests {
     for k in chart::ChartKind::ALL {
       assert_eq!(kinds.iter().filter(|x| **x == k).count(), 1, "{k:?} once");
     }
+  }
+
+  #[test]
+  fn fill_handle() {
+    use ratatui::crossterm::event::{MouseButton as B, MouseEventKind as K};
+    let mut app = app();
+    fill(&mut app, "A", &["1", "3", "x"]);
+    let cell = |app: &App, a: &str| {
+      let a = addr(a);
+      let l = &app.table_layout;
+      let &(_, x, _) = l.cols.iter().find(|c| c.0 == a.col).unwrap();
+      let &(_, y) = l.rows.iter().find(|r| r.0 == a.row).unwrap();
+      (x + 1, y)
+    };
+    let drag = |app: &mut App, to: &str| {
+      crate::ui::tests_screen(app, 80, 24);
+      let (hx, hy) = app.fill_handle.get().expect("handle drawn");
+      app.handle_mouse(K::Down(B::Left), hx, hy);
+      let (x, y) = cell(app, to);
+      app.handle_mouse(K::Drag(B::Left), x, y);
+      app.handle_mouse(K::Up(B::Left), x, y);
+    };
+    // Down: 1, 3 continue; A3's "x" is overwritten, not a start value.
+    app.cursor = addr("A1");
+    press(&mut app, "shift+down");
+    let lines = crate::ui::tests_screen(&mut app, 80, 24);
+    assert!(
+      lines[4].contains('▗'),
+      "the handle at A2's corner: {:?}",
+      lines[4]
+    );
+    drag(&mut app, "A5");
+    let raw = |app: &App, a: &str| app.book.raw(0, addr(a)).to_string();
+    assert_eq!(
+      [raw(&app, "A3"), raw(&app, "A4"), raw(&app, "A5")],
+      ["5", "7", "9"]
+    );
+    assert_eq!(
+      (app.cursor, app.anchor),
+      (addr("A1"), Some(addr("A5"))),
+      "all selected"
+    );
+    press(&mut app, "ctrl+z");
+    assert_eq!(
+      [raw(&app, "A3"), raw(&app, "A4")],
+      ["x", ""],
+      "one undo step"
+    );
+    // Up: the series continues backwards.
+    app.book.set_cell(0, addr("C10"), "10");
+    app.book.set_cell(0, addr("C11"), "20");
+    app.anchor = Some(addr("C11"));
+    app.cursor = addr("C10");
+    drag(&mut app, "C8");
+    assert_eq!([raw(&app, "C9"), raw(&app, "C8")], ["0", "-10"]);
+    // Right from one cell: numbered text counts on; formulas are shifted.
+    app.book.set_cell(0, addr("E1"), "Item 1");
+    app.book.set_cell(0, addr("E2"), "=A2*2");
+    app.anchor = Some(addr("E2"));
+    app.cursor = addr("E1");
+    drag(&mut app, "G2");
+    assert_eq!([raw(&app, "F1"), raw(&app, "G1")], ["Item 2", "Item 3"]);
+    assert_eq!([raw(&app, "F2"), raw(&app, "G2")], ["=B2*2", "=C2*2"]);
+    // Released inside the block: nothing happens.
+    app.anchor = None;
+    app.cursor = addr("A1");
+    drag(&mut app, "A1");
+    assert_eq!(raw(&app, "A2"), "3");
   }
 
   #[test]

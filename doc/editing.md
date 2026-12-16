@@ -161,6 +161,20 @@ Fill by series continues the values at the start of each column (row) of the sel
 
 Select the start values *and* the empty cells to fill, then use the command.
 
+### Fill handle
+
+With the mouse, the selection (or the cursor cell) has a small `▗` in its bottom-right
+corner, the **fill handle**. Drag it:
+
+- **down or right** — the selection grows while you drag; on release the new cells continue
+  the selected ones like *Fill series* (`1, 3` → `5, 7, 9`; dates; `Item 1` → `Item 2`;
+  formulas are shifted like copies);
+- **up or left** — the series continues backwards (`10, 20` dragged up → `0, -10`).
+
+The selected cells are exactly the start values: cells already filled in the dragged area
+are overwritten. One undo step; the whole area is selected afterwards. Released inside the
+selection, nothing happens.
+
 ## Find
 
 - `Ctrl+F` asks for a text and jumps to the first cell containing it (in the content or the

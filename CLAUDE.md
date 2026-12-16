@@ -384,6 +384,12 @@ Python's `math` module, checked against Python's values (test `math_functions_ma
 - Examples: `examples/functions-trigonometry.sheet.yaml` and more sheets in
   `functions-math.sheet.yaml` (aliases share their function's sheet).
 
+Extrapolation (decided 2026-12-16): `TREND`, `GROWTH` (`known_ys, [known_xs], [new_xs],
+[const]`; array functions in `arrays.rs`): least squares line y = m·x + b, GROWTH on ln y
+(y = b·m^x, y <= 0 `#NUM!`); known x default 1..n, new x default the known x, result in
+the shape of new x (spills); `const` FALSE forces b = 0 (GROWTH b = 1); different sizes
+`#REF!`, non-numbers `#VALUE!`; one variable only (no multiple regression).
+
 Functions are registered in a table (name -> arity + implementation), so new functions can be
 added without touching the parser. Each also has an argument list in `SIGNATURES` (checked
 by a test) for the formula help.
@@ -1171,6 +1177,18 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
   - otherwise (also when a start value is a formula) the start values repeat, formulas
     shifted like copies. Cell formats repeat with the values. One undo step; nothing to
     fill gives a hint.
+  The per-line work is `App::fill_cells(seeds, targets)` (seeds and targets in fill
+  direction; formulas shifted by the distance from their seed).
+- **Fill handle** (decided 2026-12-16, like common spreadsheets): with the mouse on, in
+  navigate mode, `▗` in the last character of the selection's (or cursor cell's; a merged
+  area's) bottom-right cell on its last line, style `cell_cursor` (`ui::draw_fill_handle`,
+  position in `App.fill_handle`). Pressing it starts `Drag::Fill`; while dragging the
+  selection shows the block extended down, up, right or left, whichever way the mouse cell
+  is furthest outside (`fill_extent`). On release `fill_handle_drop` fills the new cells
+  per column/row with `fill_cells`: the block's cells are the seeds (down/right in order,
+  up/left reversed, so series continue backwards); filled cells in the new area are
+  overwritten, not seeds. One undo step; the whole area is selected. Released inside the
+  block: the selection is restored.
 
 ### Split panes
 
