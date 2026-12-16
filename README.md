@@ -66,10 +66,12 @@ You need a Rust toolchain that supports edition 2024 (Rust 1.85 or newer).
 ```sh
 git clone https://github.com/rako233/calcrs.git
 cd calcrs
-cargo install --path .
+cargo install --path . --locked
 ```
 
 This installs the `calcrs` binary into `~/.cargo/bin`, which must be in your `PATH`.
+`--locked` builds with exactly the dependency versions in `Cargo.lock` (the ones calcrs is
+tested with).
 
 ## Usage
 

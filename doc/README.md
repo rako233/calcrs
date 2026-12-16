@@ -35,7 +35,7 @@ one file per theme) in `examples/functions-*.sheet.yaml`.
 ## Quick start
 
 ```sh
-cargo install --path .        # from the source folder; installs `calcrs` into ~/.cargo/bin
+cargo install --path . --locked   # from the source folder; installs `calcrs` into ~/.cargo/bin
 calcrs budget.sheet.yaml      # open (or create) a workbook
 ```
 

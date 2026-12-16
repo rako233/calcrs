@@ -5,8 +5,10 @@
 `calcrs` is written in Rust. In the source folder:
 
 ```sh
-cargo install --path .     # puts the binary `calcrs` into ~/.cargo/bin
+cargo install --path . --locked   # puts the binary `calcrs` into ~/.cargo/bin
 ```
+
+`--locked` uses exactly the dependency versions of `Cargo.lock`, the tested ones.
 
 `~/.cargo/bin` must be in your `PATH`. Without installing, `cargo run --release -- [file]`
 runs it from the source folder.
