@@ -7,6 +7,7 @@ mod finance;
 mod functions;
 pub mod help;
 mod lexer;
+mod mathfns;
 mod parser;
 mod refs;
 mod stats;

@@ -5,7 +5,8 @@ Workbooks to open with calcrs, e.g. `calcrs examples/charts.sheet.yaml`.
 | File | Shows |
 |---|---|
 | `charts.sheet.yaml` | every chart type, one per sheet (line, column, bar, area, scatter, bubble, histogram, box, waterfall, pie, doughnut, radar, combo), each next to its data and with typical options: markers, data labels, stacking, a trendline with its equation, a secondary axis |
-| `functions-math.sheet.yaml` | sums, rounding, powers, logarithms |
+| `functions-math.sheet.yaml` | sums, rounding, powers, logarithms, combinatorics and the rest of Python's `math` |
+| `functions-trigonometry.sheet.yaml` | sine, cosine, … and the hyperbolic functions |
 | `functions-statistics.sheet.yaml` | averages, spread, ranks, percentiles, regression |
 | `functions-distributions.sheet.yaml` | normal, t, chi-squared, binomial, Poisson, exponential distributions; tests and confidence intervals |
 | `functions-logic.sheet.yaml` | `IF`, `AND`, `IFS`, `SWITCH`, `IFERROR`, ... |

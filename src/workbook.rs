@@ -2344,6 +2344,97 @@ mod tests {
     val(&wb, "Z1")
   }
 
+  /// The math functions against Python's `math` module (values computed there).
+  #[test]
+  fn math_functions_match_python() {
+    let mut wb = Workbook::new();
+    let at = CellAddr::new(0, 0);
+    for (f, want) in [
+      ("=SIN(1)", 0.8414709848078965),
+      ("=COS(2)", -0.4161468365471424),
+      ("=TAN(0.7)", 0.8422883804630794),
+      ("=ASIN(0.3)", 0.3046926540153975),
+      ("=ACOS(0.3)", 1.2661036727794992),
+      ("=ATAN(3)", 1.2490457723982544),
+      ("=ATAN2(-2, 1)", 2.677945044588987),
+      ("=SINH(2)", 3.6268604078470186),
+      ("=COSH(2)", 3.7621956910836314),
+      ("=TANH(2)", 0.9640275800758169),
+      ("=ASINH(2)", 1.4436354751788103),
+      ("=ACOSH(2)", 1.3169578969248168),
+      ("=ATANH(0.3)", 0.3095196042031117),
+      ("=CBRT(10)", 2.154434690031884),
+      ("=EXP2(0.5)", std::f64::consts::SQRT_2),
+      ("=EXPM1(0.001)", 0.0010005001667083417),
+      ("=LOG1P(0.001)", 0.0009995003330835331),
+      ("=LOG2(10)", std::f64::consts::LOG2_10),
+      ("=ERF(0.3)", 0.3286267594591274),
+      ("=ERFC(2)", 0.004677734981047266),
+      ("=ERF(-1)", -0.8427007929497149),
+      ("=ERFC(-0.5)", 1.5204998778130465),
+      ("=HYPOT(5, 12)", 13.0),
+      ("=COMB(30, 7)", 2035800.0),
+      ("=PERM(10, 4)", 5040.0),
+      ("=FACTORIAL(20)", 2432902008176640000.0),
+      ("=GCD(1071, 462)", 21.0),
+      ("=LCM(21, 6)", 42.0),
+      ("=ISQRT(99999999)", 9999.0),
+      ("=FMOD(7.5, -2)", 1.5),
+      ("=REMAINDER(7.5, 2)", -0.5),
+      ("=COPYSIGN(3, -0.0)", -3.0),
+      ("=LDEXP(3, -2)", 0.75),
+      ("=ULP(1000)", 1.1368683772161603e-13),
+      ("=DEGREES(1)", 57.29577951308232),
+      ("=RADIANS(45)", std::f64::consts::FRAC_PI_4),
+      ("=LGAMMA(4.5)", 2.453736570842443),
+      ("=FSUM(0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1)", 1.0),
+      ("=E()", std::f64::consts::E),
+      ("=TAU()", std::f64::consts::TAU),
+      ("=TRUNC(-2.718, 1)", -2.7),
+      ("=NEXTAFTER(0, 1)", 5e-324),
+    ] {
+      wb.set_cell(0, at, f);
+      let got = wb.value(0, at).as_number().unwrap_or(f64::NAN);
+      let want: f64 = want;
+      let scale = want.abs().max(f64::MIN_POSITIVE);
+      assert!(
+        (got - want).abs() / scale < 1e-12,
+        "{f} = {got}, Python: {want}"
+      );
+    }
+    // Spilled pairs, booleans and domain errors.
+    wb.set_cell(0, at, "=FREXP(-12)");
+    assert_eq!(
+      (
+        wb.value(0, at).display(),
+        wb.value(0, CellAddr::new(1, 0)).display()
+      ),
+      ("-0.75".into(), "4".into())
+    );
+    wb.set_cell(0, at, "=MODF(-2.5)");
+    assert_eq!(
+      (
+        wb.value(0, at).display(),
+        wb.value(0, CellAddr::new(1, 0)).display()
+      ),
+      ("-0.5".into(), "-2".into())
+    );
+    for (f, want) in [
+      ("=ISCLOSE(1, 1.0000000001)", "TRUE"),
+      ("=ISCLOSE(1, 1.1, 0.01)", "FALSE"),
+      ("=ISCLOSE(0, 1E-10, , 1E-9)", "TRUE"),
+      ("=ACOS(1.5)", "#NUM!"),
+      ("=LOG1P(-1)", "#NUM!"),
+      ("=COMBIN(3, 5)", "#NUM!"),
+      ("=GCD(-4, 6)", "#NUM!"),
+      ("=QUOTIENT(1, 0)", "#DIV/0!"),
+      ("=SIN({0, 1})", "0"),
+    ] {
+      wb.set_cell(0, at, f);
+      assert_eq!(wb.value(0, at).display(), want, "{f}");
+    }
+  }
+
   #[test]
   fn text_lookup_and_aggregate_functions() {
     let mut wb = Workbook::new();

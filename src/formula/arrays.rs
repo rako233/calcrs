@@ -28,6 +28,8 @@ pub fn call(ctx: &Ctx, name: &str, args: &[Expr]) -> Grid {
     "TOCOL" => to_line(ctx, args, true),
     "TOROW" => to_line(ctx, args, false),
     "XLOOKUP" => xlookup(ctx, args),
+    "MODF" => super::mathfns::modf(ctx, args),
+    "FREXP" => super::mathfns::frexp(ctx, args),
     "TEXTSPLIT" => textsplit(ctx, args),
     "TEXTBEFORE" => text_around(ctx, args, true),
     "TEXTAFTER" => text_around(ctx, args, false),

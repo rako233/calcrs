@@ -29,7 +29,7 @@ sheets:
       A9: { value: 'COUNT' }
       B9: { value: '''COUNT: How many numbers there are (text, booleans and empty cells in ranges do not count).' }
       A10: { value: 'ABS' }
-      B10: { value: '''ABS: The absolute value (without sign).' }
+      B10: { value: '''ABS / FABS: The absolute value (without sign). FABS is Python''s name.' }
       A11: { value: 'ROUND' }
       B11: { value: '''ROUND: Rounds to a number of digits, halves away from zero (negative digits: tens, hundreds).' }
       A12: { value: 'ROUNDUP' }
@@ -43,13 +43,13 @@ sheets:
       A16: { value: 'SQRT' }
       B16: { value: '''SQRT: The square root.' }
       A17: { value: 'POWER' }
-      B17: { value: '''POWER: A number raised to a power (the same as ^).' }
+      B17: { value: '''POWER / POW: A number raised to a power (the same as ^). POW is Python''s name.' }
       A18: { value: 'PRODUCT' }
-      B18: { value: '''PRODUCT: Multiplies numbers.' }
+      B18: { value: '''PRODUCT / PROD: Multiplies numbers. PROD is Python''s name.' }
       A19: { value: 'SUMPRODUCT' }
-      B19: { value: '''SUMPRODUCT: Multiplies ranges element by element and adds the products.' }
+      B19: { value: '''SUMPRODUCT / SUMPROD: Multiplies ranges element by element and adds the products. SUMPROD is Python''s name.' }
       A20: { value: 'CEILING' }
-      B20: { value: '''CEILING: Rounds up to a multiple (default 1).' }
+      B20: { value: '''CEILING / CEIL: Rounds up to a multiple (default 1). CEIL is Python''s name.' }
       A21: { value: 'FLOOR' }
       B21: { value: '''FLOOR: Rounds down to a multiple (default 1).' }
       A22: { value: 'SIGN' }
@@ -66,6 +66,80 @@ sheets:
       B27: { value: '''LOG10: The logarithm to base 10.' }
       A28: { value: 'SUMSQ' }
       B28: { value: '''SUMSQ: The sum of the squares.' }
+      A29: { value: 'CBRT' }
+      B29: { value: '''CBRT: The cube root (also of negative numbers).' }
+      A30: { value: 'EXP2' }
+      B30: { value: '''EXP2: 2 raised to a power.' }
+      A31: { value: 'EXPM1' }
+      B31: { value: '''EXPM1: e^x - 1, exact also for tiny x.' }
+      A32: { value: 'LOG1P' }
+      B32: { value: '''LOG1P: ln(1 + x), exact also for tiny x.' }
+      A33: { value: 'LOG2' }
+      B33: { value: '''LOG2: The logarithm to base 2.' }
+      A34: { value: 'SQRTPI' }
+      B34: { value: '''SQRTPI: The square root of x times pi.' }
+      A35: { value: 'ISQRT' }
+      B35: { value: '''ISQRT: The integer square root (rounded down, exact).' }
+      A36: { value: 'FMA' }
+      B36: { value: '''FMA: x * y + z, rounded only once.' }
+      A37: { value: 'LDEXP' }
+      B37: { value: '''LDEXP: x * 2^i.' }
+      A38: { value: 'FREXP' }
+      B38: { value: '''FREXP: Mantissa and exponent: x = m * 2^e with 0.5 <= m < 1 (two cells).' }
+      A39: { value: 'MODF' }
+      B39: { value: '''MODF: The fractional and the integer part (two cells).' }
+      A40: { value: 'HYPOT' }
+      B40: { value: '''HYPOT: The length of a vector: the square root of the sum of squares.' }
+      A41: { value: 'DIST' }
+      B41: { value: '''DIST: The distance between two points given as ranges.' }
+      A42: { value: 'FSUM' }
+      B42: { value: '''FSUM: An exactly rounded sum.' }
+      A43: { value: 'FACT' }
+      B43: { value: '''FACT / FACTORIAL: The factorial n! (FACTORIAL: Python''s name).' }
+      A44: { value: 'FACTDOUBLE' }
+      B44: { value: '''FACTDOUBLE: The double factorial n!! = n (n-2) (n-4) ...' }
+      A45: { value: 'COMBIN' }
+      B45: { value: '''COMBIN / COMB: Combinations: ways to choose k of n without order (COMB: Python''s name).' }
+      A46: { value: 'COMBINA' }
+      B46: { value: '''COMBINA: Combinations with repetition.' }
+      A47: { value: 'PERMUT' }
+      B47: { value: '''PERMUT / PERM: Permutations: ordered ways to pick k of n (PERM without k: n!).' }
+      A48: { value: 'PERMUTATIONA' }
+      B48: { value: '''PERMUTATIONA: Permutations with repetition: n^k.' }
+      A49: { value: 'GCD' }
+      B49: { value: '''GCD: The greatest common divisor.' }
+      A50: { value: 'LCM' }
+      B50: { value: '''LCM: The least common multiple.' }
+      A51: { value: 'TRUNC' }
+      B51: { value: '''TRUNC: Cuts off decimals (towards zero).' }
+      A52: { value: 'QUOTIENT' }
+      B52: { value: '''QUOTIENT: The integer part of a division.' }
+      A53: { value: 'MROUND' }
+      B53: { value: '''MROUND: Rounds to the nearest multiple.' }
+      A54: { value: 'EVEN' }
+      B54: { value: '''EVEN: Rounds away from zero to an even integer.' }
+      A55: { value: 'ODD' }
+      B55: { value: '''ODD: Rounds away from zero to an odd integer.' }
+      A56: { value: 'FMOD' }
+      B56: { value: '''FMOD: The remainder with the sign of x (MOD takes the sign of the divisor).' }
+      A57: { value: 'REMAINDER' }
+      B57: { value: '''REMAINDER: The IEEE remainder: x minus the nearest multiple of y.' }
+      A58: { value: 'COPYSIGN' }
+      B58: { value: '''COPYSIGN: x with the sign of y.' }
+      A59: { value: 'NEXTAFTER' }
+      B59: { value: '''NEXTAFTER: The next floating point number after x towards y.' }
+      A60: { value: 'ULP' }
+      B60: { value: '''ULP: The gap to the next floating point number.' }
+      A61: { value: 'ISCLOSE' }
+      B61: { value: '''ISCLOSE: Whether two numbers are equal within a tolerance (default 1e-9 relative).' }
+      A62: { value: 'ERF' }
+      B62: { value: '''ERF / ERF.PRECISE: The error function (ERF with two arguments: between two limits).' }
+      A63: { value: 'ERFC' }
+      B63: { value: '''ERFC / ERFC.PRECISE: The complementary error function 1 - ERF.' }
+      A64: { value: 'E' }
+      B64: { value: '''E: Euler''s number e.' }
+      A65: { value: 'TAU' }
+      B65: { value: '''TAU: 2 pi.' }
   - name: 'SUM'
     column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
     cells:
@@ -177,9 +251,9 @@ sheets:
   - name: 'ABS'
     column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
     cells:
-      A1: { value: '''ABS', style: title }
+      A1: { value: '''ABS / FABS', style: title }
       A2: { value: '''ABS(number)', style: code }
-      A3: { value: '''The absolute value (without sign).' }
+      A3: { value: '''The absolute value (without sign). FABS is Python''s name.' }
       A5: { value: 'Formula', style: header }
       B5: { value: 'What it does', style: header }
       C5: { value: 'Result', style: header }
@@ -192,6 +266,9 @@ sheets:
       B7: { value: '''12.5 - 20 = -7.5, without sign: 7.5', style: note }
       C7: { value: '=ABS(H6-H7)' }
       H7: { value: '20' }
+      A8: { value: '''=FABS(-2)' }
+      B8: { value: '''the Python name: 2', style: note }
+      C8: { value: '=FABS(-2)' }
       H8: { value: '7.5' }
       H9: { value: 'n/a' }
       H10: { value: '10' }
@@ -294,9 +371,9 @@ sheets:
   - name: 'POWER'
     column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
     cells:
-      A1: { value: '''POWER', style: title }
+      A1: { value: '''POWER / POW', style: title }
       A2: { value: '''POWER(number, power)', style: code }
-      A3: { value: '''A number raised to a power (the same as ^).' }
+      A3: { value: '''A number raised to a power (the same as ^). POW is Python''s name.' }
       A5: { value: 'Formula', style: header }
       B5: { value: 'What it does', style: header }
       C5: { value: 'Result', style: header }
@@ -306,12 +383,15 @@ sheets:
       A7: { value: '''=POWER(27, 1/3)' }
       B7: { value: '''cube root: 3', style: note }
       C7: { value: '=POWER(27, 1/3)' }
+      A8: { value: '''=POW(2, 0.5)' }
+      B8: { value: '''the Python name: the square root of 2', style: note }
+      C8: { value: '=POW(2, 0.5)' }
   - name: 'PRODUCT'
     column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
     cells:
-      A1: { value: '''PRODUCT', style: title }
+      A1: { value: '''PRODUCT / PROD', style: title }
       A2: { value: '''PRODUCT(number1, [number2], ...)', style: code }
-      A3: { value: '''Multiplies numbers.' }
+      A3: { value: '''Multiplies numbers. PROD is Python''s name.' }
       A5: { value: 'Formula', style: header }
       B5: { value: 'What it does', style: header }
       C5: { value: 'Result', style: header }
@@ -324,15 +404,18 @@ sheets:
       B7: { value: '''12.5 x 20 = 250', style: note }
       C7: { value: '=PRODUCT(H6:H7)' }
       H7: { value: '20' }
+      A8: { value: '''=PROD(2, 3)' }
+      B8: { value: '''the Python name: 6', style: note }
+      C8: { value: '=PROD(2, 3)' }
       H8: { value: '7.5' }
       H9: { value: 'n/a' }
       H10: { value: '10' }
   - name: 'SUMPRODUCT'
     column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
     cells:
-      A1: { value: '''SUMPRODUCT', style: title }
+      A1: { value: '''SUMPRODUCT / SUMPROD', style: title }
       A2: { value: '''SUMPRODUCT(array1, [array2], ...)', style: code }
-      A3: { value: '''Multiplies ranges element by element and adds the products.' }
+      A3: { value: '''Multiplies ranges element by element and adds the products. SUMPROD is Python''s name.' }
       A5: { value: 'Formula', style: header }
       B5: { value: 'What it does', style: header }
       C5: { value: 'Result', style: header }
@@ -348,14 +431,17 @@ sheets:
       C7: { value: '=SUMPRODUCT((I6:I8>5)*H6:H8)' }
       H7: { value: '4' }
       I7: { value: '3' }
+      A8: { value: '''=SUMPROD(H6:H8, I6:I8)' }
+      B8: { value: '''the Python name: 67', style: note }
+      C8: { value: '=SUMPROD(H6:H8, I6:I8)' }
       H8: { value: '1.2' }
       I8: { value: '25' }
   - name: 'CEILING'
     column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
     cells:
-      A1: { value: '''CEILING', style: title }
+      A1: { value: '''CEILING / CEIL', style: title }
       A2: { value: '''CEILING(number, [significance])', style: code }
-      A3: { value: '''Rounds up to a multiple (default 1).' }
+      A3: { value: '''Rounds up to a multiple (default 1). CEIL is Python''s name.' }
       A5: { value: 'Formula', style: header }
       B5: { value: 'What it does', style: header }
       C5: { value: 'Result', style: header }
@@ -368,6 +454,9 @@ sheets:
       A8: { value: '''=CEILING(1.234, 0.05)' }
       B8: { value: '''1.25', style: note }
       C8: { value: '=CEILING(1.234, 0.05)' }
+      A9: { value: '''=CEIL(7.01)' }
+      B9: { value: '''the Python name: 8', style: note }
+      C9: { value: '=CEIL(7.01)' }
   - name: 'FLOOR'
     column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
     cells:
@@ -482,3 +571,534 @@ sheets:
       A6: { value: '''=SUMSQ(3, 4)' }
       B6: { value: '''9 + 16 = 25', style: note }
       C6: { value: '=SUMSQ(3, 4)' }
+  - name: 'CBRT'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''CBRT', style: title }
+      A2: { value: '''CBRT(number)', style: code }
+      A3: { value: '''The cube root (also of negative numbers).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=CBRT(27)' }
+      B6: { value: '''3', style: note }
+      C6: { value: '=CBRT(27)' }
+      A7: { value: '''=CBRT(-8)' }
+      B7: { value: '''-2', style: note }
+      C7: { value: '=CBRT(-8)' }
+  - name: 'EXP2'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''EXP2', style: title }
+      A2: { value: '''EXP2(number)', style: code }
+      A3: { value: '''2 raised to a power.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=EXP2(10)' }
+      B6: { value: '''1024', style: note }
+      C6: { value: '=EXP2(10)' }
+  - name: 'EXPM1'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''EXPM1', style: title }
+      A2: { value: '''EXPM1(number)', style: code }
+      A3: { value: '''e^x - 1, exact also for tiny x.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=EXPM1(1E-10)' }
+      B6: { value: '''1.00000000005E-10, all digits right', style: note }
+      C6: { value: '=EXPM1(1E-10)' }
+      A7: { value: '''=EXP(1E-10) - 1' }
+      B7: { value: '''the plain way loses digits', style: note }
+      C7: { value: '=EXP(1E-10) - 1' }
+  - name: 'LOG1P'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''LOG1P', style: title }
+      A2: { value: '''LOG1P(number)', style: code }
+      A3: { value: '''ln(1 + x), exact also for tiny x.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=LOG1P(1E-10)' }
+      B6: { value: '''9.9999999995E-11, all digits right', style: note }
+      C6: { value: '=LOG1P(1E-10)' }
+  - name: 'LOG2'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''LOG2', style: title }
+      A2: { value: '''LOG2(number)', style: code }
+      A3: { value: '''The logarithm to base 2.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=LOG2(1024)' }
+      B6: { value: '''10', style: note }
+      C6: { value: '=LOG2(1024)' }
+      A7: { value: '''=LOG2(0)' }
+      B7: { value: '''not defined: #NUM!', style: note }
+      C7: { value: '=LOG2(0)' }
+  - name: 'SQRTPI'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''SQRTPI', style: title }
+      A2: { value: '''SQRTPI(number)', style: code }
+      A3: { value: '''The square root of x times pi.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=SQRTPI(1)' }
+      B6: { value: '''1.7724538509', style: note }
+      C6: { value: '=SQRTPI(1)' }
+  - name: 'ISQRT'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''ISQRT', style: title }
+      A2: { value: '''ISQRT(number)', style: code }
+      A3: { value: '''The integer square root (rounded down, exact).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=ISQRT(10)' }
+      B6: { value: '''3', style: note }
+      C6: { value: '=ISQRT(10)' }
+      A7: { value: '''=ISQRT(-1)' }
+      B7: { value: '''#NUM! for negative numbers', style: note }
+      C7: { value: '=ISQRT(-1)' }
+  - name: 'FMA'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''FMA', style: title }
+      A2: { value: '''FMA(x, y, z)', style: code }
+      A3: { value: '''x * y + z, rounded only once.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=FMA(2, 3, 4)' }
+      B6: { value: '''10', style: note }
+      C6: { value: '=FMA(2, 3, 4)' }
+  - name: 'LDEXP'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''LDEXP', style: title }
+      A2: { value: '''LDEXP(x, i)', style: code }
+      A3: { value: '''x * 2^i.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=LDEXP(0.75, 4)' }
+      B6: { value: '''12', style: note }
+      C6: { value: '=LDEXP(0.75, 4)' }
+  - name: 'FREXP'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''FREXP', style: title }
+      A2: { value: '''FREXP(x)', style: code }
+      A3: { value: '''Mantissa and exponent: x = m * 2^e with 0.5 <= m < 1 (two cells).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=FREXP(8)' }
+      B6: { value: '''0.5 and 4', style: note }
+      C6: { value: '=FREXP(8)' }
+  - name: 'MODF'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''MODF', style: title }
+      A2: { value: '''MODF(x)', style: code }
+      A3: { value: '''The fractional and the integer part (two cells).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=MODF(3.75)' }
+      B6: { value: '''0.75 and 3', style: note }
+      C6: { value: '=MODF(3.75)' }
+  - name: 'HYPOT'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''HYPOT', style: title }
+      A2: { value: '''HYPOT(number1, [number2], ...)', style: code }
+      A3: { value: '''The length of a vector: the square root of the sum of squares.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=HYPOT(3, 4)' }
+      B6: { value: '''5', style: note }
+      C6: { value: '=HYPOT(3, 4)' }
+      A7: { value: '''=HYPOT(1, 2, 2)' }
+      B7: { value: '''3', style: note }
+      C7: { value: '=HYPOT(1, 2, 2)' }
+  - name: 'DIST'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''DIST', style: title }
+      A2: { value: '''DIST(p, q)', style: code }
+      A3: { value: '''The distance between two points given as ranges.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      H5: { value: 'x', style: header }
+      I5: { value: 'y', style: header }
+      A6: { value: '''=DIST(H6:I6, H7:I7)' }
+      B6: { value: '''from (0, 0) to (3, 4): 5', style: note }
+      C6: { value: '=DIST(H6:I6, H7:I7)' }
+      H6: { value: '0' }
+      I6: { value: '0' }
+      H7: { value: '3' }
+      I7: { value: '4' }
+  - name: 'FSUM'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''FSUM', style: title }
+      A2: { value: '''FSUM(number1, [number2], ...)', style: code }
+      A3: { value: '''An exactly rounded sum.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=FSUM(1E+16, 1, -1E+16)' }
+      B6: { value: '''1', style: note }
+      C6: { value: '=FSUM(1E+16, 1, -1E+16)' }
+      A7: { value: '''=SUM(1E+16, 1, -1E+16)' }
+      B7: { value: '''a plain sum loses the 1: 0', style: note }
+      C7: { value: '=SUM(1E+16, 1, -1E+16)' }
+  - name: 'FACT'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''FACT / FACTORIAL', style: title }
+      A2: { value: '''FACT(number)', style: code }
+      A3: { value: '''The factorial n! (FACTORIAL: Python''s name).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=FACT(5)' }
+      B6: { value: '''120', style: note }
+      C6: { value: '=FACT(5)' }
+      A7: { value: '''=FACTORIAL(10)' }
+      B7: { value: '''3628800', style: note }
+      C7: { value: '=FACTORIAL(10)' }
+      A8: { value: '''=FACT(171)' }
+      B8: { value: '''too large: #NUM!', style: note }
+      C8: { value: '=FACT(171)' }
+  - name: 'FACTDOUBLE'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''FACTDOUBLE', style: title }
+      A2: { value: '''FACTDOUBLE(number)', style: code }
+      A3: { value: '''The double factorial n!! = n (n-2) (n-4) ...' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=FACTDOUBLE(7)' }
+      B6: { value: '''7 * 5 * 3 = 105', style: note }
+      C6: { value: '=FACTDOUBLE(7)' }
+      A7: { value: '''=FACTDOUBLE(6)' }
+      B7: { value: '''6 * 4 * 2 = 48', style: note }
+      C7: { value: '=FACTDOUBLE(6)' }
+  - name: 'COMBIN'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''COMBIN / COMB', style: title }
+      A2: { value: '''COMBIN(number, number_chosen)', style: code }
+      A3: { value: '''Combinations: ways to choose k of n without order (COMB: Python''s name).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=COMBIN(49, 6)' }
+      B6: { value: '''lottery: 13983816', style: note }
+      C6: { value: '=COMBIN(49, 6)' }
+      A7: { value: '''=COMB(5, 2)' }
+      B7: { value: '''10', style: note }
+      C7: { value: '=COMB(5, 2)' }
+  - name: 'COMBINA'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''COMBINA', style: title }
+      A2: { value: '''COMBINA(number, number_chosen)', style: code }
+      A3: { value: '''Combinations with repetition.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=COMBINA(4, 3)' }
+      B6: { value: '''20', style: note }
+      C6: { value: '=COMBINA(4, 3)' }
+  - name: 'PERMUT'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''PERMUT / PERM', style: title }
+      A2: { value: '''PERMUT(number, number_chosen)', style: code }
+      A3: { value: '''Permutations: ordered ways to pick k of n (PERM without k: n!).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=PERMUT(10, 3)' }
+      B6: { value: '''720', style: note }
+      C6: { value: '=PERMUT(10, 3)' }
+      A7: { value: '''=PERM(4)' }
+      B7: { value: '''4! = 24', style: note }
+      C7: { value: '=PERM(4)' }
+  - name: 'PERMUTATIONA'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''PERMUTATIONA', style: title }
+      A2: { value: '''PERMUTATIONA(number, number_chosen)', style: code }
+      A3: { value: '''Permutations with repetition: n^k.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=PERMUTATIONA(3, 2)' }
+      B6: { value: '''9', style: note }
+      C6: { value: '=PERMUTATIONA(3, 2)' }
+  - name: 'GCD'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''GCD', style: title }
+      A2: { value: '''GCD(number1, [number2], ...)', style: code }
+      A3: { value: '''The greatest common divisor.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=GCD(24, 36, 60)' }
+      B6: { value: '''12', style: note }
+      C6: { value: '=GCD(24, 36, 60)' }
+  - name: 'LCM'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''LCM', style: title }
+      A2: { value: '''LCM(number1, [number2], ...)', style: code }
+      A3: { value: '''The least common multiple.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=LCM(4, 6, 10)' }
+      B6: { value: '''60', style: note }
+      C6: { value: '=LCM(4, 6, 10)' }
+  - name: 'TRUNC'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''TRUNC', style: title }
+      A2: { value: '''TRUNC(number, [digits])', style: code }
+      A3: { value: '''Cuts off decimals (towards zero).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=TRUNC(8.97)' }
+      B6: { value: '''8', style: note }
+      C6: { value: '=TRUNC(8.97)' }
+      A7: { value: '''=TRUNC(-8.97)' }
+      B7: { value: '''-8 (INT gives -9)', style: note }
+      C7: { value: '=TRUNC(-8.97)' }
+      A8: { value: '''=TRUNC(3.14159, 2)' }
+      B8: { value: '''3.14', style: note }
+      C8: { value: '=TRUNC(3.14159, 2)' }
+  - name: 'QUOTIENT'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''QUOTIENT', style: title }
+      A2: { value: '''QUOTIENT(numerator, denominator)', style: code }
+      A3: { value: '''The integer part of a division.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=QUOTIENT(17, 5)' }
+      B6: { value: '''3', style: note }
+      C6: { value: '=QUOTIENT(17, 5)' }
+      A7: { value: '''=QUOTIENT(-17, 5)' }
+      B7: { value: '''-3', style: note }
+      C7: { value: '=QUOTIENT(-17, 5)' }
+  - name: 'MROUND'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''MROUND', style: title }
+      A2: { value: '''MROUND(number, multiple)', style: code }
+      A3: { value: '''Rounds to the nearest multiple.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=MROUND(10, 3)' }
+      B6: { value: '''9', style: note }
+      C6: { value: '=MROUND(10, 3)' }
+      A7: { value: '''=MROUND(-10, -3)' }
+      B7: { value: '''-9', style: note }
+      C7: { value: '=MROUND(-10, -3)' }
+      A8: { value: '''=MROUND(5, -2)' }
+      B8: { value: '''different signs: #NUM!', style: note }
+      C8: { value: '=MROUND(5, -2)' }
+  - name: 'EVEN'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''EVEN', style: title }
+      A2: { value: '''EVEN(number)', style: code }
+      A3: { value: '''Rounds away from zero to an even integer.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=EVEN(1.5)' }
+      B6: { value: '''2', style: note }
+      C6: { value: '=EVEN(1.5)' }
+      A7: { value: '''=EVEN(3)' }
+      B7: { value: '''4', style: note }
+      C7: { value: '=EVEN(3)' }
+      A8: { value: '''=EVEN(-1)' }
+      B8: { value: '''-2', style: note }
+      C8: { value: '=EVEN(-1)' }
+  - name: 'ODD'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''ODD', style: title }
+      A2: { value: '''ODD(number)', style: code }
+      A3: { value: '''Rounds away from zero to an odd integer.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=ODD(1.5)' }
+      B6: { value: '''3', style: note }
+      C6: { value: '=ODD(1.5)' }
+      A7: { value: '''=ODD(2)' }
+      B7: { value: '''3', style: note }
+      C7: { value: '=ODD(2)' }
+      A8: { value: '''=ODD(0)' }
+      B8: { value: '''1', style: note }
+      C8: { value: '=ODD(0)' }
+  - name: 'FMOD'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''FMOD', style: title }
+      A2: { value: '''FMOD(x, y)', style: code }
+      A3: { value: '''The remainder with the sign of x (MOD takes the sign of the divisor).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=FMOD(-10, 3)' }
+      B6: { value: '''-1', style: note }
+      C6: { value: '=FMOD(-10, 3)' }
+      A7: { value: '''=MOD(-10, 3)' }
+      B7: { value: '''2', style: note }
+      C7: { value: '=MOD(-10, 3)' }
+  - name: 'REMAINDER'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''REMAINDER', style: title }
+      A2: { value: '''REMAINDER(x, y)', style: code }
+      A3: { value: '''The IEEE remainder: x minus the nearest multiple of y.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=REMAINDER(10, 3)' }
+      B6: { value: '''1', style: note }
+      C6: { value: '=REMAINDER(10, 3)' }
+      A7: { value: '''=REMAINDER(11, 3)' }
+      B7: { value: '''-1', style: note }
+      C7: { value: '=REMAINDER(11, 3)' }
+  - name: 'COPYSIGN'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''COPYSIGN', style: title }
+      A2: { value: '''COPYSIGN(x, y)', style: code }
+      A3: { value: '''x with the sign of y.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=COPYSIGN(5, -0.1)' }
+      B6: { value: '''-5', style: note }
+      C6: { value: '=COPYSIGN(5, -0.1)' }
+  - name: 'NEXTAFTER'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''NEXTAFTER', style: title }
+      A2: { value: '''NEXTAFTER(x, y, [steps])', style: code }
+      A3: { value: '''The next floating point number after x towards y.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=NEXTAFTER(1, 2) - 1' }
+      B6: { value: '''the gap above 1: 2.22E-16', style: note }
+      C6: { value: '=NEXTAFTER(1, 2) - 1' }
+  - name: 'ULP'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''ULP', style: title }
+      A2: { value: '''ULP(x)', style: code }
+      A3: { value: '''The gap to the next floating point number.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=ULP(1)' }
+      B6: { value: '''2.22E-16', style: note }
+      C6: { value: '=ULP(1)' }
+  - name: 'ISCLOSE'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''ISCLOSE', style: title }
+      A2: { value: '''ISCLOSE(a, b, [rel_tol], [abs_tol])', style: code }
+      A3: { value: '''Whether two numbers are equal within a tolerance (default 1e-9 relative).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=ISCLOSE(0.1 + 0.2, 0.3)' }
+      B6: { value: '''TRUE', style: note }
+      C6: { value: '=ISCLOSE(0.1 + 0.2, 0.3)' }
+      A7: { value: '''=0.1 + 0.2 = 0.3' }
+      B7: { value: '''exact comparison: FALSE', style: note }
+      C7: { value: '=0.1 + 0.2 = 0.3' }
+  - name: 'ERF'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''ERF / ERF.PRECISE', style: title }
+      A2: { value: '''ERF(lower_limit, [upper_limit])', style: code }
+      A3: { value: '''The error function (ERF with two arguments: between two limits).' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=ERF(1)' }
+      B6: { value: '''0.8427007929', style: note }
+      C6: { value: '=ERF(1)' }
+      A7: { value: '''=ERF(0, 1)' }
+      B7: { value: '''the same', style: note }
+      C7: { value: '=ERF(0, 1)' }
+      A8: { value: '''=ERF.PRECISE(0.5)' }
+      B8: { value: '''0.5204998778', style: note }
+      C8: { value: '=ERF.PRECISE(0.5)' }
+  - name: 'ERFC'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''ERFC / ERFC.PRECISE', style: title }
+      A2: { value: '''ERFC(x)', style: code }
+      A3: { value: '''The complementary error function 1 - ERF.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=ERFC(1)' }
+      B6: { value: '''0.1572992071', style: note }
+      C6: { value: '=ERFC(1)' }
+      A7: { value: '''=ERFC.PRECISE(0)' }
+      B7: { value: '''1', style: note }
+      C7: { value: '=ERFC.PRECISE(0)' }
+  - name: 'E'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''E', style: title }
+      A2: { value: '''E()', style: code }
+      A3: { value: '''Euler''s number e.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=E()' }
+      B6: { value: '''2.7182818285', style: note }
+      C6: { value: '=E()' }
+      A7: { value: '''=LN(E())' }
+      B7: { value: '''1', style: note }
+      C7: { value: '=LN(E())' }
+  - name: 'TAU'
+    column_widths: { A: 38, B: 40, C: 18, D: 2, E: 2, F: 2, G: 2, H: 13, I: 13, J: 12, K: 12 }
+    cells:
+      A1: { value: '''TAU', style: title }
+      A2: { value: '''TAU()', style: code }
+      A3: { value: '''2 pi.' }
+      A5: { value: 'Formula', style: header }
+      B5: { value: 'What it does', style: header }
+      C5: { value: 'Result', style: header }
+      A6: { value: '''=TAU()' }
+      B6: { value: '''6.2831853072', style: note }
+      C6: { value: '=TAU()' }

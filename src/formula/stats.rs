@@ -39,7 +39,7 @@ pub fn ln_gamma(x: f64) -> f64 {
 }
 
 /// Regularized lower incomplete gamma P(a, x).
-fn gamma_p(a: f64, x: f64) -> f64 {
+pub(super) fn gamma_p(a: f64, x: f64) -> f64 {
   if x <= 0.0 {
     return 0.0;
   }
@@ -61,7 +61,7 @@ fn gamma_p(a: f64, x: f64) -> f64 {
 }
 
 /// Regularized upper incomplete gamma Q(a, x) = 1 - P(a, x).
-fn gamma_q(a: f64, x: f64) -> f64 {
+pub(super) fn gamma_q(a: f64, x: f64) -> f64 {
   if x <= 0.0 {
     1.0
   } else if x < a + 1.0 {
