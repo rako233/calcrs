@@ -21,6 +21,28 @@ each a column and ascending/descending. Later keys decide between rows that are 
 earlier ones; `none` switches a key off (`Delete` removes it). `Left`/`Right`/`Space` change,
 `Tab`/arrows move, `Enter` sorts.
 
+## Subtotals
+
+Data › Subtotals… (`<leader> d +`) adds subtotal rows to a list, like Excel:
+
+| Field | Meaning |
+|---|---|
+| At each change in | the column whose value starts a new group (preset with the cursor's column) |
+| Use function | Sum, Count, Average, Max, Min, Product, Count numbers, StdDev, StdDevp, Var, Varp |
+| Replace current subtotals | remove the old subtotal rows first (default on) |
+| Add subtotal to | the columns that get a subtotal (preset with the columns holding numbers) |
+
+The list is the selection or the region around the cursor; its first row is the header.
+Below every run of equal values in the grouping column (sort by it first) a row is
+inserted with `East Total` (`East Count`, …, in bold) and `=SUBTOTAL(9,B2:B3)` in each
+chosen column; at the end a `Grand Total` row over the whole list (the nested subtotals do
+not count twice). Rows are inserted, so everything below moves and formulas follow.
+Outline groups are added: one over all rows, one for each group's details — collapse them
+(`<leader> z -`) to see only the totals.
+
+Data › Remove subtotals (`<leader> d -`) deletes the rows with `SUBTOTAL` formulas of the
+list and its outline groups. Both are one undo step.
+
 ## Remove duplicates
 
 Data › Remove duplicates… (`<leader> d u`) works on the selection, or on the table around
@@ -206,6 +228,21 @@ message saying what is allowed) or *warn* (the value is taken, the status line w
   afterwards discards the changes.
 - Saving is safe: the file is written to a temporary file first and then renamed, so a
   crash never leaves a half-written file.
+- With the setting `backup_on_save` (Settings dialog: Backup on save), the previous version
+  is kept as `<file>.bak`.
+
+### Autosave and recovery
+
+Unsaved changes are saved automatically every few minutes (setting `autosave_minutes`,
+default 5; 0 switches it off) — **not into your workbook**, but into a recovery file in the
+`autosave` folder of the configuration directory (see [Settings](settings.md)). Saving,
+quitting (also when discarding changes) and opening another file remove it, so it only
+stays when calcrs ended unexpectedly (crash, killed terminal, power loss).
+
+When you then open the workbook again (or start calcrs without a file, for unsaved new
+workbooks), the status line says that autosaved changes were found. File › Recover autosave
+(`<leader> e r`) opens them in place of the file's content, still unsaved: save to keep
+them, or quit without saving to drop them.
 
 ## Printing to PDF
 

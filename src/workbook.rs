@@ -2123,7 +2123,8 @@ impl Lookup for Workbook {
   fn is_subtotal(&self, sheet: SheetId, addr: CellAddr) -> bool {
     self.index_of(sheet).is_some_and(|i| {
       let raw = self.raw(i, addr);
-      raw.starts_with('=') && raw.to_ascii_uppercase().contains("SUBTOTAL(")
+      let up = raw.to_ascii_uppercase();
+      raw.starts_with('=') && (up.contains("SUBTOTAL(") || up.contains("AGGREGATE("))
     })
   }
 
@@ -2323,6 +2324,203 @@ mod tests {
       ("Z1", formula),
     ]);
     val(&wb, "Z1")
+  }
+
+  #[test]
+  fn text_lookup_and_aggregate_functions() {
+    let mut wb = Workbook::new();
+    let a = |s: &str| CellAddr::parse(s).unwrap();
+    // `f` in J1; the shown values of `cells` (spilled results included).
+    let mut show = |f: &str, cells: &[&str]| -> Vec<String> {
+      wb.set_cell(0, a("J1"), f);
+      cells.iter().map(|c| wb.value(0, a(c)).display()).collect()
+    };
+    // TEXTSPLIT
+    assert_eq!(
+      show(
+        "=TEXTSPLIT(\"To be or not\",\" \")",
+        &["J1", "K1", "L1", "M1"]
+      ),
+      ["To", "be", "or", "not"]
+    );
+    assert_eq!(
+      show(
+        "=TEXTSPLIT(\"1,2,3;4,5,6\",\",\",\";\")",
+        &["J1", "L1", "J2", "L2"]
+      ),
+      ["1", "3", "4", "6"]
+    );
+    assert_eq!(
+      show("=TEXTSPLIT(\"a,,b\",\",\",,TRUE)", &["J1", "K1", "L1"]),
+      ["a", "b", ""]
+    );
+    assert_eq!(
+      show("=TEXTSPLIT(\"1,2;3\",\",\",\";\",,,\"-\")", &["J2", "K2"]),
+      ["3", "-"]
+    );
+    assert_eq!(show("=TEXTSPLIT(\"1,2;3\",\",\",\";\")", &["K2"]), ["#N/A"]);
+    assert_eq!(
+      show("=TEXTSPLIT(\"aXbxc\",\"x\",,,1)", &["J1", "K1", "L1"]),
+      ["a", "b", "c"]
+    );
+    assert_eq!(show("=TEXTSPLIT(\"a-b+c\",{\"-\",\"+\"})", &["L1"]), ["c"]);
+    assert_eq!(show("=TEXTSPLIT(\"abc\",\"\")", &["J1"]), ["#VALUE!"]);
+    // TEXTBEFORE / TEXTAFTER
+    let red = "\"Red riding hood's, red hood\"";
+    let cases = [
+      (format!("=TEXTBEFORE({red},\"hood\")"), "Red riding "),
+      (
+        format!("=TEXTBEFORE({red},\"hood\",2)"),
+        "Red riding hood's, red ",
+      ),
+      (format!("=TEXTBEFORE({red},\"HOOD\",1,1)"), "Red riding "),
+      (
+        format!("=TEXTBEFORE({red},\"hood\",-1)"),
+        "Red riding hood's, red ",
+      ),
+      (format!("=TEXTBEFORE({red},\"basket\")"), "#N/A"),
+      (
+        format!("=TEXTBEFORE({red},\"basket\",1,0,0,\"none\")"),
+        "none",
+      ),
+      (
+        format!("=TEXTBEFORE({red},\"hood\",3,0,1)"),
+        "Red riding hood's, red hood",
+      ),
+      (format!("=TEXTBEFORE({red},\"hood\",0)"), "#VALUE!"),
+      (format!("=TEXTAFTER({red},\"hood\")"), "'s, red hood"),
+      (format!("=TEXTAFTER({red},\"HOOD\",2,1)"), ""),
+      (format!("=TEXTAFTER({red},\"red\",-1)"), " hood"),
+      (
+        format!("=TEXTAFTER({red},\"\")"),
+        "Red riding hood's, red hood",
+      ),
+      ("=TEXTAFTER(\"x:y;z\",{\":\",\";\"},2)".to_string(), "z"),
+      ("=TEXTBEFORE(\"a-b\",\"-\",-2,0,1)".to_string(), ""),
+    ];
+    for (f, want) in cases {
+      assert_eq!(show(&f, &["J1"]), [want], "{f}");
+    }
+    assert_eq!(
+      show("=TEXTBEFORE({\"a.b\";\"c.d\"},\".\")", &["J1", "J2"]),
+      ["a", "c"]
+    );
+    // XMATCH / XLOOKUP / LOOKUP
+    let one =
+      |show: &mut dyn FnMut(&str, &[&str]) -> Vec<String>, f: &str| show(f, &["J1"]).remove(0);
+    for (f, want) in [
+      ("=XMATCH(\"Gra?e\",{\"Apple\",\"Grape\",\"Pear\"},2)", "2"),
+      ("=XMATCH(\"Gra?e\",{\"Apple\",\"Grape\",\"Pear\"})", "#N/A"),
+      ("=XMATCH(4,{1,3,5},1)", "3"),
+      ("=XMATCH(4,{1,3,5},-1)", "2"),
+      ("=XMATCH(4,{5,1,3},-1)", "3"),
+      ("=XMATCH(4,{1,3,5})", "#N/A"),
+      ("=XMATCH(\"b\",{\"a\",\"b\",\"b\"},0,-1)", "3"),
+      ("=XMATCH(\"B\",{\"a\",\"b\"})", "2"),
+      ("=XMATCH(1,{1,2},3)", "#VALUE!"),
+      ("=XLOOKUP(2.5,{1;2;3},{\"a\";\"b\";\"c\"},,1)", "c"),
+      ("=XLOOKUP(2.5,{1;2;3},{\"a\";\"b\";\"c\"},,-1)", "b"),
+      ("=XLOOKUP(\"z*\",{\"apple\";\"zebra\"},{1;2},,2)", "2"),
+      ("=XLOOKUP(\"z*\",{\"apple\";\"zebra\"},{1;2})", "#N/A"),
+      ("=XLOOKUP(9,{1;2},{3;4},\"none\")", "none"),
+      ("=XLOOKUP(1,{1;1},{3;4},,0,-1)", "4"),
+      (
+        "=LOOKUP(4.19,{4.14,4.19,5.17},{\"red\",\"orange\",\"yellow\"})",
+        "orange",
+      ),
+      (
+        "=LOOKUP(5,{4.14,4.19,5.17},{\"red\",\"orange\",\"yellow\"})",
+        "orange",
+      ),
+      ("=LOOKUP(0,{1,2},{3,4})", "#N/A"),
+      ("=LOOKUP(\"c\",{\"a\",\"b\",\"c\",\"d\";1,2,3,4})", "3"),
+      ("=LOOKUP(\"bump\",{\"a\",1;\"b\",2;\"c\",3})", "2"),
+    ] {
+      assert_eq!(one(&mut show, f), want, "{f}");
+    }
+    assert_eq!(
+      show(
+        "=XLOOKUP(2,{1;2;3},{\"a\",\"x\";\"b\",\"y\";\"c\",\"z\"})",
+        &["J1", "K1"]
+      ),
+      ["b", "y"]
+    );
+    assert_eq!(
+      show("=XLOOKUP(\"b\",{\"a\",\"b\"},{1,2;3,4})", &["J1", "J2"]),
+      ["2", "4"]
+    );
+    assert_eq!(
+      show("=XLOOKUP({1;3},{1;2;3},{10;20;30})", &["J1", "J2"]),
+      ["10", "30"]
+    );
+    // Regular expressions
+    for (f, want) in [
+      ("=REGEXTEST(\"alpha\",\"^a\")", "TRUE"),
+      ("=REGEXTEST(\"Alpha\",\"^a\")", "FALSE"),
+      ("=REGEXTEST(\"Alpha\",\"^a\",1)", "TRUE"),
+      ("=REGEXTEST(\"x\",\"(\")", "#VALUE!"),
+      ("=REGEXEXTRACT(\"DylanWilliams\",\"[A-Z][a-z]+\")", "Dylan"),
+      ("=REGEXEXTRACT(\"abc\",\"\\d\")", "#N/A"),
+      (
+        "=REGEXREPLACE(\"Sonia Brown\",\"(\\w+) (\\w+)\",\"$2, $1\")",
+        "Brown, Sonia",
+      ),
+      ("=REGEXREPLACE(\"a1b2c3\",\"\\d\",\"#\")", "a#b#c#"),
+      ("=REGEXREPLACE(\"a1b2c3\",\"\\d\",\"#\",2)", "a1b#c3"),
+      ("=REGEXREPLACE(\"a1b2c3\",\"\\d\",\"#\",-1)", "a1b2c#"),
+      ("=REGEXREPLACE(\"abc\",\"x\",\"y\")", "abc"),
+    ] {
+      assert_eq!(one(&mut show, f), want, "{f}");
+    }
+    assert_eq!(
+      show(
+        "=REGEXEXTRACT(\"DylanWilliams\",\"[A-Z][a-z]+\",1)",
+        &["J1", "J2"]
+      ),
+      ["Dylan", "Williams"]
+    );
+    assert_eq!(
+      show(
+        "=REGEXEXTRACT(\"DylanWilliams\",\"([A-Z][a-z]+)([A-Z][a-z]+)\",2)",
+        &["J1", "K1"]
+      ),
+      ["Dylan", "Williams"]
+    );
+    assert_eq!(
+      show("=REGEXTEST({\"a1\";\"b\"},\"\\d\")", &["J1", "J2"]),
+      ["TRUE", "FALSE"]
+    );
+    // AGGREGATE: A1:A5 = 1, #DIV/0!, 3, SUBTOTAL, 5 (row 5 hidden).
+    for (r, v) in ["1", "=1/0", "3", "=SUBTOTAL(9,A1:A3)", "5"]
+      .iter()
+      .enumerate()
+    {
+      wb.set_cell(0, CellAddr::new(0, r as u32), v);
+    }
+    wb.sheets[0].hidden_rows.insert(4);
+    wb.rebuild();
+    let mut show = |f: &str| {
+      wb.set_cell(0, a("J1"), f);
+      wb.value(0, a("J1")).display()
+    };
+    for (f, want) in [
+      ("=AGGREGATE(9,6,A1:A5)", "9"),
+      ("=AGGREGATE(9,7,A1:A5)", "4"),
+      ("=AGGREGATE(9,4,A1:A5)", "#DIV/0!"),
+      ("=AGGREGATE(9,0,A1:A5)", "#DIV/0!"),
+      ("=AGGREGATE(4,6,A1:A5)", "5"),
+      ("=AGGREGATE(2,6,A1:A5)", "3"),
+      ("=AGGREGATE(14,6,A1:A5,2)", "3"),
+      ("=AGGREGATE(15,7,A1:A5,1)", "1"),
+      ("=AGGREGATE(12,6,{1,2,3,4})", "2.5"),
+      ("=AGGREGATE(16,6,{1,2,3,4},0.5)", "2.5"),
+      ("=AGGREGATE(17,6,{1,2,4,7,8,9,10,12},1)", "3.5"),
+      ("=AGGREGATE(14,6,A1:A5)", "#VALUE!"),
+      ("=AGGREGATE(20,0,A1)", "#VALUE!"),
+      ("=SUBTOTAL(9,A1,J2)", "1"),
+    ] {
+      assert_eq!(show(f), want, "{f}");
+    }
   }
 
   #[test]

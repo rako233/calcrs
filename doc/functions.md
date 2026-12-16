@@ -121,6 +121,17 @@ deviation ≤ 0, a probability outside 0…1, ...) give `#NUM!`.
 | `CHAR(number)`, `CODE(text)` | character of a code 1…255 / code of the first character (Windows-1252, like Excel) |
 | `UNICHAR(number)`, `UNICODE(text)` | the same with Unicode code points |
 | `CLEAN(text)` | without control characters |
+| `TEXTSPLIT(text, col_delimiter, [row_delimiter], [ignore_empty], [match_mode], [pad_with])` | the text split into columns (and rows) — spills: `TEXTSPLIT("a,b;c,d", ",", ";")` is a 2 × 2 array; several delimiters as an array `{",",";"}`; `ignore_empty` TRUE drops empty pieces; `match_mode` 1 ignores case; short rows are padded with `pad_with` (default `#N/A`) |
+| `TEXTBEFORE(text, delimiter, [instance], [match_mode], [match_end], [if_not_found])` | the text before the n-th delimiter (negative n counts from the end); `match_end` 1 treats the end of the text as a delimiter; not found: `if_not_found` or `#N/A` |
+| `TEXTAFTER(text, delimiter, [instance], [match_mode], [match_end], [if_not_found])` | the same after the delimiter: `TEXTAFTER("name@host.org", "@")` is `host.org` |
+| `REGEXTEST(text, pattern, [case_sensitivity])` | TRUE when the regular expression matches somewhere |
+| `REGEXEXTRACT(text, pattern, [return_mode], [case_sensitivity])` | the first match (mode 0), all matches in a column (1, spills), or the capture groups of the first match in a row (2); `#N/A` without a match |
+| `REGEXREPLACE(text, pattern, replacement, [occurrence], [case_sensitivity])` | the matches replaced (all, or only the n-th; negative counts from the end); `$1` inserts a group: `REGEXREPLACE(A1, "(\w+) (\w+)", "$2, $1")` |
+
+Regular expressions use the syntax of Rust's `regex` crate (like Perl/PCRE without
+look-around and back-references); `case_sensitivity` 1 ignores case; an invalid pattern
+gives `#VALUE!`. `TEXTBEFORE`, `TEXTAFTER`, `REGEXTEST` and `REGEXREPLACE` work element by
+element on an array of texts.
 
 ## Conditional counting and sums
 
@@ -154,7 +165,9 @@ real `*`. `""` matches empty cells.
 |---|---|
 | `VLOOKUP(value, table, column, [approximate])` | looks for `value` in the first column of `table` and returns the cell in column number `column` of that row |
 | `HLOOKUP(value, table, row, [approximate])` | the same with the first row |
-| `XLOOKUP(value, lookup_range, return_range, [if_not_found])` | exact match in a row/column, returns the matching cell of the other range |
+| `XLOOKUP(value, lookup_array, return_array, [if_not_found], [match_mode], [search_mode])` | finds the value in a row/column and returns the matching cell — or the whole row (column) of a wider return array, which spills; several lookup values give one result each |
+| `XMATCH(value, lookup_array, [match_mode], [search_mode])` | the position of the value, with the same modes |
+| `LOOKUP(value, lookup_vector, [result_vector])` | approximate lookup in an ascending list; without result vector in an array: its first row (if wider than tall, else column) is searched, the last returned |
 | `MATCH(value, range, [match_type])` | position of `value` in a row/column |
 | `INDEX(range, row, [column])` | the cell at a position |
 | `NA()` | the error `#N/A` |
@@ -162,7 +175,8 @@ real `*`. `""` matches empty cells.
 | `OFFSET(reference, rows, columns, [height], [width])` | the range moved by rows/columns, with another size if given: `SUM(OFFSET(A1, 0, 0, COUNT(A:A), 1))` |
 | `INDIRECT(text)` | the reference written in a text: `INDIRECT("B" & 5)`, `INDIRECT("Data!A1:A9")`, a name |
 | `ROWS(range)`, `COLUMNS(range)` | number of rows / columns |
-| `SUBTOTAL(function, range1, ...)` | an aggregate that leaves out rows hidden by the AutoFilter: function 1 `AVERAGE`, 2 `COUNT`, 3 `COUNTA`, 4 `MAX`, 5 `MIN`, 6 `PRODUCT`, 7 `STDEV`, 8 `STDEVP`, 9 `SUM`, 10 `VAR`, 11 `VARP`; 101–111 the same, also leaving out rows hidden by hand or in a collapsed group. Other `SUBTOTAL`s in the ranges are skipped, so subtotals do not count twice. Table totals rows use it. |
+| `SUBTOTAL(function, range1, ...)` | an aggregate that leaves out rows hidden by the AutoFilter: function 1 `AVERAGE`, 2 `COUNT`, 3 `COUNTA`, 4 `MAX`, 5 `MIN`, 6 `PRODUCT`, 7 `STDEV`, 8 `STDEVP`, 9 `SUM`, 10 `VAR`, 11 `VARP`; 101–111 the same, also leaving out rows hidden by hand or in a collapsed group. Other `SUBTOTAL`s (and `AGGREGATE`s) in the ranges are skipped, so subtotals do not count twice. Table totals rows and Data › Subtotals use it. |
+| `AGGREGATE(function, options, range1, ...)`, `AGGREGATE(function, options, array, k)` | like `SUBTOTAL` with more functions and choices: 1–13 `AVERAGE`, `COUNT`, `COUNTA`, `MAX`, `MIN`, `PRODUCT`, `STDEV.S`, `STDEV.P`, `SUM`, `VAR.S`, `VAR.P`, `MEDIAN`, `MODE.SNGL`; 14–19 `LARGE`, `SMALL`, `PERCENTILE.INC`, `QUARTILE.INC`, `PERCENTILE.EXC`, `QUARTILE.EXC` with `k`. Options: 0 skip nested `SUBTOTAL`/`AGGREGATE`, 1 also hidden rows, 2 also errors, 3 all three, 4 nothing, 5 hidden rows only, 6 errors only, 7 hidden rows and errors: `AGGREGATE(9, 6, B2:B99)` sums past errors |
 
 `OFFSET` and `INDIRECT` are recalculated with every change (Excel does the same), since the
 cells they read are not known in advance. A reference outside the sheet or text that is no
@@ -173,7 +187,11 @@ reference gives `#REF!`.
   exact match.
 - `MATCH` type 1 (default): largest value ≤ in an ascending list; 0: exact; −1: smallest
   value ≥ in a descending list.
-- Not found gives `#N/A`.
+- `XLOOKUP`/`XMATCH` match mode 0 (default): exact, without wildcards; −1: exact or the
+  next smaller value; 1: exact or the next larger; 2: wildcards `*` `?` (`~` escapes). The
+  list need not be sorted. Search mode 1 (default): first to last; −1: last to first (the
+  last match); 2 / −2: binary search in sorted data (gives the same results here).
+- Text is compared without case. Not found gives `#N/A` (`XLOOKUP`: `if_not_found`).
 
 ```
 =VLOOKUP(E2, A2:C50, 3, FALSE)

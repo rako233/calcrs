@@ -44,6 +44,10 @@ pub struct Config {
   pub mouse: bool,
   /// Suggest the rest of a text from the column while typing.
   pub autocomplete: bool,
+  /// Minutes between autosaves of unsaved changes into a recovery file; 0 = off.
+  pub autosave_minutes: u32,
+  /// Keep the previous version as `<file>.bak` when saving.
+  pub backup_on_save: bool,
   pub keymap: KeymapConfig,
 }
 
@@ -81,6 +85,8 @@ impl Default for Config {
       system_clipboard: true,
       mouse: true,
       autocomplete: true,
+      autosave_minutes: 5,
+      backup_on_save: false,
       keymap: KeymapConfig::default(),
     }
   }
@@ -96,6 +102,9 @@ pub struct Settings {
   pub system_clipboard: bool,
   pub mouse: bool,
   pub autocomplete: bool,
+  /// Autosave interval (`None` = off) and backups on save.
+  pub autosave: Option<Duration>,
+  pub backup_on_save: bool,
   /// Notes and problems from loading, shown in the status line at startup.
   pub messages: Vec<String>,
   /// The config directory the settings came from (where the setup dialog saves them).
@@ -228,6 +237,9 @@ impl Settings {
       system_clipboard: config.system_clipboard,
       mouse: config.mouse,
       autocomplete: config.autocomplete,
+      autosave: (config.autosave_minutes > 0)
+        .then(|| Duration::from_secs(60 * u64::from(config.autosave_minutes.min(120)))),
+      backup_on_save: config.backup_on_save,
       messages,
       dir: dir.map(Path::to_path_buf),
     }
@@ -320,6 +332,14 @@ mouse: {mouse}
 # below in the column (like Excel's AutoComplete); Enter or Tab take it, Backspace drops it.
 autocomplete: {auto}
 
+# Minutes between autosaves: unsaved changes are written to a recovery file in the
+# "autosave" folder next to this file (never over your workbook). After a crash, File ›
+# Recover autosave brings them back. 0 switches it off; at most 120.
+autosave_minutes: {autosave}
+
+# When saving, keep the previous version of the file as "<file>.bak".
+backup_on_save: {backup}
+
 # Separators for displaying and typing numbers. decimal_separator: "." or ",";
 # thousands_separator: ",", ".", " ", "'" or "" (none). Formulas and saved files always use "."
 # as decimal point, so files are the same on every machine.
@@ -358,6 +378,8 @@ number:
     clip = d.system_clipboard,
     mouse = d.mouse,
     auto = d.autocomplete,
+    autosave = d.autosave_minutes,
+    backup = d.backup_on_save,
     dec = d.number.decimal_separator,
     thou = d.number.thousands_separator,
     cur = d.number.currency_symbol,
@@ -418,6 +440,9 @@ pub fn check_config(c: &Config) -> Result<(), String> {
   if !(100..=10_000).contains(&c.key_timeout_ms) {
     return Err("Key timeout must be 100..10000 ms".into());
   }
+  if c.autosave_minutes > 120 {
+    return Err("Autosave must be 0..120 minutes".into());
+  }
   Ok(())
 }
 
@@ -441,6 +466,8 @@ pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
   text = set_top(&text, "system_clipboard", &c.system_clipboard.to_string());
   text = set_top(&text, "mouse", &c.mouse.to_string());
   text = set_top(&text, "autocomplete", &c.autocomplete.to_string());
+  text = set_top(&text, "autosave_minutes", &c.autosave_minutes.to_string());
+  text = set_top(&text, "backup_on_save", &c.backup_on_save.to_string());
   for (key, value) in [
     ("decimal_separator", &n.decimal_separator),
     ("thousands_separator", &n.thousands_separator),
@@ -460,6 +487,8 @@ pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
       back.system_clipboard,
       back.mouse,
       back.autocomplete,
+      back.autosave_minutes,
+      back.backup_on_save,
       &back.number,
     ) != (
       &c.theme,
@@ -468,6 +497,8 @@ pub fn save_settings(dir: &Path, c: &Config) -> Result<(), String> {
       c.system_clipboard,
       c.mouse,
       c.autocomplete,
+      c.autosave_minutes,
+      c.backup_on_save,
       &c.number,
     )
   {

@@ -30,6 +30,8 @@ key bindings and on the command line.
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copy / cut / paste | `copy` / `cut` / `paste` |
 | `<leader> v v` / `v c` / `v f` | paste / content only / format only | `paste` / `paste_content` / `paste_format` |
 | `<leader> v p` | format painter | `format_painter` |
+| `<leader> e r` | recover autosaved changes | `recover_autosave` |
+| `<leader> d +` / `d -` | subtotals / remove subtotals | `subtotals` / `remove_subtotals` |
 | `Ctrl+D` / `Ctrl+R` | fill down / right | `fill_down` / `fill_right` |
 | `<leader> n d` / `n r` | fill series down / right | `fill_series_down` / `fill_series_right` |
 | `Ctrl+F` | find | `find` |
@@ -159,7 +161,8 @@ Merge and center, Unmerge cells, Border outline, Borders all, Border bottom, No 
 conditional rule…, Insert rows, Insert columns, Delete rows, Delete columns, Edit note…
 (`Left`/`Right` close it).
 
-**File**: New, Open…, Save, Save as…, Import…, Export…, Export CSV…, Print to PDF…,
+**File**: New, Open…, Save, Save as…, Import…, Export…, Export CSV…, Print to PDF…, Recover
+autosave,
 Command…, Settings…, Quit
 **Edit**: Undo, Redo, Cut, Copy, Paste, Paste content only, Paste format only, Format
 painter, Insert rows,
@@ -174,6 +177,7 @@ rule…, Conditional formats…, Column wider, Column narrower, Fit column width
 Merge cells, Merge and center, Unmerge cells, Row taller, Row shorter, Auto row height, Border outline, Borders all, Border bottom, No
 borders, Hide rows, Hide columns, Unhide, Unhide all
 **Data**: Sort ascending, Sort descending, Sort…, Remove duplicates…, Text to columns…,
+Subtotals…, Remove subtotals,
 AutoFilter on/off, Filter column…, Clear filters · Format as table…, Convert table to
 range, Pivot table…, Edit pivot table…, Refresh pivot tables, Delete pivot table · Group
 rows, Group columns, Ungroup rows, Ungroup columns, Collapse group, Expand group · Goal

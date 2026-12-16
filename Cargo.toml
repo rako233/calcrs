@@ -14,6 +14,7 @@ plotters = { version = "0.3.7", default-features = false, features = ["bitmap_ba
 png = "0.18.1"
 ratatui = "0.30.2"
 ratatui-image = { version = "13.0.0-rc.1", default-features = false, features = ["crossterm"] }
+regex = "1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 serde_norway = "0.9.42"

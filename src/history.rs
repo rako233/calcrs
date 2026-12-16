@@ -481,6 +481,11 @@ impl History {
     )
   }
 
+  /// Count as modified until the next save (a recovered autosave).
+  pub fn mark_unsaved(&mut self) {
+    self.saved = Some(u64::MAX);
+  }
+
   pub fn mark_saved(&mut self) {
     self.saved = self.undo.last().map(|s| s.id);
   }

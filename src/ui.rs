@@ -80,6 +80,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Print => draw_print_dialog(f, app),
     Mode::Pivot => draw_pivot_dialog(f, app),
     Mode::Dedup => draw_dedup_dialog(f, app),
+    Mode::Subtotal => draw_subtotal_dialog(f, app),
     Mode::Calc => draw_calc_dialog(f, app),
     Mode::TableEdit => draw_table_dialog(f, app),
     Mode::GoalSeek => draw_goal_dialog(f, app),
@@ -470,6 +471,18 @@ fn draw_settings_dialog(f: &mut Frame, app: &App) {
         S::AUTOCOMPLETE,
       ),
       label("Autocomplete", S::AUTOCOMPLETE),
+    ),
+    Line::from(vec![
+      label("Autosave (min)", S::AUTOSAVE),
+      input(&d.autosave_text, S::AUTOSAVE),
+    ]),
+    row(
+      choices(
+        &["on", "off"],
+        if d.config.backup_on_save { "on" } else { "off" },
+        S::BACKUP,
+      ),
+      label("Backup on save", S::BACKUP),
     ),
     Line::from(""),
   ];
@@ -963,6 +976,68 @@ fn draw_calc_dialog(f: &mut Frame, app: &App) {
     lines.len() as u16 + 2,
     st.menu,
   );
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_subtotal_dialog(f: &mut Frame, app: &App) {
+  use crate::dialog::SUBTOTAL_FUNCS;
+  let Some(d) = &app.subtotal_dialog else {
+    return;
+  };
+  let st = &app.styles;
+  let style = |line: usize| {
+    if d.cursor == line {
+      st.menu_selected
+    } else {
+      st.menu
+    }
+  };
+  let check = |on: bool| if on { "[x]" } else { "[ ]" };
+  const LIST: usize = 12;
+  let first = d.cursor.saturating_sub(3).saturating_sub(LIST - 1);
+  let mut lines = vec![
+    Line::from(Span::styled(
+      format!(" At each change in:  ‹ {} ›", d.name(d.at)),
+      style(0),
+    )),
+    Line::from(Span::styled(
+      format!(" Use function:       ‹ {} ›", SUBTOTAL_FUNCS[d.func].0),
+      style(1),
+    )),
+    Line::from(Span::styled(
+      format!(" {} Replace current subtotals", check(d.replace)),
+      style(2),
+    )),
+    Line::from(""),
+    Line::from(Span::styled(" Add subtotal to:", st.menu_disabled)),
+  ];
+  for i in (0..d.cols.len()).skip(first).take(LIST) {
+    let name: String = d.name(i).chars().take(50).collect();
+    let mark = if i == d.at { "   (grouping)" } else { "" };
+    lines.push(Line::from(Span::styled(
+      format!("   {} {name}{mark}", check(d.cols[i].1 && i != d.at)),
+      style(i + 3),
+    )));
+  }
+  if d.cols.len() > first + LIST {
+    lines.push(Line::from(Span::styled("   …", st.menu_disabled)));
+  }
+  lines.push(Line::from(""));
+  lines.push(Line::from(Span::styled(
+    " Groups are runs of equal values: sort by that column first.",
+    st.menu_disabled,
+  )));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  lines.push(Line::from(Span::styled(
+    format!(
+      " Left/right/space change  {} OK  {} cancel",
+      key(Action::DialogOk),
+      key(Action::DialogCancel)
+    ),
+    st.menu_disabled,
+  )));
+  let title = format!("Subtotals in {}:{}", d.lo, d.hi);
+  let inner = popup(f, &title, 66, lines.len() as u16 + 2, st.menu);
   f.render_widget(Paragraph::new(lines).style(st.menu), inner);
 }
 
