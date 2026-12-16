@@ -23,7 +23,7 @@ earlier ones; `none` switches a key off (`Delete` removes it). `Left`/`Right`/`S
 
 ## Subtotals
 
-Data › Subtotals… (`<leader> d +`) adds subtotal rows to a list, like common spreadsheets:
+Data › Subtotals… (`<leader> d +`) adds subtotal rows to a list:
 
 | Field | Meaning |
 |---|---|
@@ -71,7 +71,7 @@ one replaces them. One undo step.
 
 ## AutoFilter
 
-An AutoFilter hides the rows of a table that do not match, like the usual filter buttons.
+An AutoFilter hides the rows of a table that do not match.
 
 | Key | Action |
 |---|---|
@@ -134,7 +134,7 @@ Total            107      25     132          Total            132              
 
 ## Tables
 
-A table is a named range with a header row, like the usual "Format as table": banded rows, a
+A table is a named range with a header row: banded rows, a
 bold header, an optional totals row, and names for its columns in formulas
 (`=SUM(Sales[Amount])`, see [Tables in formulas](formulas.md#tables-in-formulas)).
 

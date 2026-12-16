@@ -9,7 +9,7 @@ The app shall become a spreadsheet calculation, written in rust for a terminal.
 
 - The app has a menu on the top for file operations, edit, formating, data manipulation. 
 - Menu operations can be activated with a key combo
-- A ENTER on a field starts the edit mode. The content can be edited in a line above the table like
+- A ENTER on a field starts the edit mode. The content can be edited in a line above the table, like
   in common spreadsheets.
 - The app offers themes. Some terminals supporting 24 bit color. A theme is stored in a config
 directory
@@ -19,7 +19,8 @@ directory
 
 ## Layout
 
-The layout should be orientated on common spreadsheets. A menu line, a line for edit cell content and the table. 
+The layout should follow the common spreadsheet layout. A menu line, a line for edit cell content
+and the table.
 
 From top to bottom:
 
@@ -56,6 +57,9 @@ From top to bottom:
   (calamine, rust_xlsxwriter, zip, quick-xml) was built and removed again; data is
   exchanged as CSV, YAML or JSON (see "Import and export").
 - Formatting: `rustfmt.toml` with 2-space indent and max width 100 (matches the modeline).
+- License: MIT (decided 2026-12-16; `LICENSE`, copyright holder `rako233`, `license = "MIT"`
+  in `Cargo.toml`, README section "License"). The repository `rako233/calcrs` is public.
+  The embedded DejaVu font keeps its own license file in `assets/fonts/`.
 - Modules:
   - `address`: `CellAddr` (0-based col/row internally, `A1` text form)
   - `value`: `Value`, `ErrorKind`, coercion, comparison, number formatting
@@ -188,12 +192,12 @@ Implementation details:
   intersection).
 - Literal input: numbers are parsed strictly (no `inf`/`NaN`), `TRUE`/`FALSE` case-insensitive
   become booleans, everything else is text.
-- Display: numbers right aligned, text left aligned. Numbers are shown with up to 10
-  decimals (trailing zeros removed), exponent form outside 1e-9..1e15. A General number
-  (or a percentage without `decimals`) wider than its column loses decimals until it fits,
-  rounded, trailing zeros dropped, then scientific notation (never `0` for a non-zero
-  number), like common spreadsheets (decided 2026-12-16, `format::fit_number`, screen and PDF); only when
-  nothing fits, and for fixed formats (decimals, currency, codes, dates), it shows `###`.
+- Display: numbers right aligned, text left aligned. Numbers are shown with up to 10 decimals
+  (trailing zeros removed), exponent form outside 1e-9..1e15. A General number (or a percentage
+  without `decimals`) wider than its column loses decimals until it fits, rounded, trailing zeros
+  dropped, then scientific notation (never `0` for a non-zero number), like common spreadsheets
+  (decided 2026-12-16, `format::fit_number`, screen and PDF); only when nothing fits, and for fixed
+  formats (decimals, currency, codes, dates), it shows `###`.
 
 Value types: Number (f64), Text, Boolean, Empty, Error.
 
@@ -223,9 +227,9 @@ Basic function set (first version), names case-insensitive:
 
 Details of the second function set (2026-12-09):
 
-- Criteria (`*IF`) like common spreadsheets: a value (`5`, `"apple"`), or text with an operator (`">=10"`,
-  `"<>x"`); text matches case-insensitively with wildcards `*`, `?` (`~` escapes); `""` / `"="`
-  match empty cells. Comparisons only between numbers or between texts. The value range of
+- Criteria (`*IF`) like common spreadsheets: a value (`5`, `"apple"`), or text with an operator
+  (`">=10"`, `"<>x"`); text matches case-insensitively with wildcards `*`, `?` (`~` escapes); `""` /
+  `"="` match empty cells. Comparisons only between numbers or between texts. The value range of
   `SUMIF`/`AVERAGEIF` is read from its top-left in the shape of the criteria range.
 - Lookups: exact matches use the same equality (wildcards in text); approximate `VLOOKUP` /
   `HLOOKUP` (default, 4th argument `TRUE`) and `MATCH` type 1 (default) find the largest value
@@ -235,12 +239,13 @@ Details of the second function set (2026-12-09):
   the same length (`#VALUE!` otherwise). `INDEX` with one index works on a single row/column.
 - `IFERROR` evaluates the fallback only for an error.
 - Range arguments keep their shape (`Ctx::grid`) for these functions.
-- **Dates and times are serial numbers** like common spreadsheets: days since 1899-12-30, the time of day as
-  fraction. Like common spreadsheets, serial 1 is 1900-01-01 and serial 60 the fictitious 1900-02-29 (shown
-  and typed as such; decided 2026-12-09), so all serials match common spreadsheets; `WEEKDAY` counts on
-  serials like common spreadsheets. Dates before 1900 (impossible in common spreadsheets) continue below serial 1 with
-  the real calendar. `DATE` rolls months/days over in serial numbers (`DATE(1900,3,0)` is
-  60) and maps years 0..1899 to 1900+ like common spreadsheets; dates outside years 1..9999 are `#NUM!`.
+- **Dates and times are serial numbers** like common spreadsheets: days since 1899-12-30, the time
+  of day as fraction. Serial 1 is 1900-01-01 and serial 60 the fictitious 1900-02-29 (shown and
+  typed as such; decided 2026-12-09), so all serials match the common spreadsheet numbering;
+  `WEEKDAY` counts on serials the same way. Dates before 1900 (which that numbering does not have)
+  continue below serial 1 with the real calendar. `DATE` rolls months/days over in serial numbers
+  (`DATE(1900,3,0)` is 60) and maps years 0..1899 to 1900+ (the common convention); dates outside
+  years 1..9999 are `#NUM!`.
 - Typed literals `2026-12-09`, `2026-12-09 14:30[:15]`, `14:30[:15]` and `12.5%` are numbers
   (content stays as typed; text in arithmetic converts the same way). Dates typed in the
   configured `date_format` (`09.12.2026`, also with a time) are stored as ISO, like numbers
@@ -279,13 +284,13 @@ Third function set (decided 2026-12-15; the dynamic-array functions came later, 
 - Conditional: `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`, `MAXIFS`, `MINIFS` (all criteria; ranges
   of one shape, else `#VALUE!`; `MAXIFS`/`MINIFS` 0 when nothing matches)
 - Logic: `IFS` (`#N/A` when no condition holds), `SWITCH`, `IFNA`
-- Text: `TEXT` (format codes: `0.00`, `#,##0`, `%`, `E+00`, quoted text; date codes
+- Text: `TEXT` (number format codes: `0.00`, `#,##0`, `%`, `E+00`, quoted text; date codes
   `y m d h s AM/PM` with month/day names; quoted text does not count when telling date codes
   from number codes), `SUBSTITUTE`, `REPLACE`, `FIND` (case-sensitive), `SEARCH` (wildcards),
   `REPT`, `PROPER`, `VALUE`, `TEXTJOIN`, `EXACT`
 - Dates: `EDATE` (day clamped), `EOMONTH`, `DAYS`, `DATEDIF` (`Y M D YM MD YD`),
   `NETWORKDAYS`, `WORKDAY` (Monday..Friday, optional holiday range)
-- Finance (the usual sign convention): `PMT`, `FV`, `PV`, `NPV`
+- Finance (the usual sign convention: money paid out is negative): `PMT`, `FV`, `PV`, `NPV`
 - Inferred formats: `EDATE`/`EOMONTH`/`WORKDAY` are dates; `ROUNDUP`, `ROUNDDOWN`,
   `MEDIAN`, `LARGE`, `SMALL`, `CEILING`, `FLOOR`, `PRODUCT` and the first argument of
   `SUMIFS`/`AVERAGEIFS`/`MAXIFS`/`MINIFS` pass their kind on.
@@ -302,11 +307,11 @@ Fourth function set (decided 2026-12-15):
   `FORECAST`/`FORECAST.LINEAR` (pairs where both are numbers; different sizes `#N/A`).
 - Dates: `TIME` (wraps after 24 h; inferred kind time), `DATEVALUE` (date), `TIMEVALUE`
   (time), `WEEKNUM` (types 1, 2, 11..17, 21), `ISOWEEKNUM`.
-- Text: `CHAR`/`CODE` (Windows-1252 like common spreadsheets), `UNICHAR`/`UNICODE`, `CLEAN`.
+- Text: `CHAR`/`CODE` (Windows-1252), `UNICHAR`/`UNICODE`, `CLEAN`.
 - Finance: `RATE` (Newton, `#NUM!` without convergence), `NPER`, `IRR`, `XNPV` (days/365).
 
 Fifth function set (decided 2026-12-16; `formula/stats.rs`, `formula/finance.rs`; checked
-against the example values of the published documentation):
+against published reference values):
 
 - Statistics: `PERCENTILE`(`.INC`), `PERCENTILE.EXC` (position (n+1)k-1, `#NUM!` outside),
   `QUARTILE`(`.INC`) 0..4, `QUARTILE.EXC` 1..3, `PERCENTRANK`(`.INC`/`.EXC`) (rank
@@ -326,7 +331,7 @@ against the example values of the published documentation):
   fraction) for t; `NORM.S.INV` by Acklam's approximation plus two Halley steps, the other
   inverses by bracketing and bisection. Degrees of freedom and counts are truncated;
   invalid parameters `#NUM!`.
-- Finance: `IPMT`, `PPMT` (numpy-financial's formulas, = common spreadsheets), `CUMIPMT`, `CUMPRINC`
+- Finance: `IPMT`, `PPMT` (numpy-financial's formulas), `CUMIPMT`, `CUMPRINC`
   (the usual argument checks, type required), `SLN`, `SYD`, `DB` (rate rounded to 3
   decimals, first year prorated by `month`, period up to life+1), `DDB` (closed form,
   never below salvage), `XIRR` (Newton, then bisection over a sign change), `MIRR`,
@@ -335,7 +340,7 @@ against the example values of the published documentation):
 Sixth function set (decided 2026-12-16):
 
 - Lookup: `XLOOKUP` is an array function now (`arrays.rs`): match modes 0 exact *without*
-  wildcards (like common spreadsheets), -1 exact or next smaller, 1 exact or next larger, 2 wildcards;
+  wildcards, -1 exact or next smaller, 1 exact or next larger, 2 wildcards;
   search modes 1, -1 (last match), 2/-2 (binary; searched linearly, same result on sorted
   data) (`functions::xfind`, `x_modes`); a return array wider than the lookup vector gives
   the matching row (vertical lookup) or column, which spills; an array of lookup values
@@ -361,8 +366,8 @@ by a test) for the formula help.
 
 #### Formula help
 
-Decided 2026-12-09, like common spreadsheets. While editing a formula (`formula::help`), the status line
-shows instead of the key hints:
+Decided 2026-12-09, like common spreadsheets. While editing a formula (`formula::help`), the status
+line shows instead of the key hints:
 
 - the functions whose names start with the word before the cursor (case-insensitive, table
   order, so `SUM` comes before `SUMIF`; not inside strings, after `!`/`$`/`'`, or when a
@@ -409,7 +414,7 @@ Decided 2026-12-16, like modern spreadsheets.
 
 ### LET and LAMBDA
 
-Decided 2026-12-16, like common spreadsheets. `LET(name, value, ..., calc)` binds names in a `Scope`
+Decided 2026-12-16, like modern spreadsheets. `LET(name, value, ..., calc)` binds names in a `Scope`
 chain (`Ctx.vars`; `Bound::Val(Rc<Grid>)`, `Bound::Ref(sheet, lo, hi)` for references,
 so `ROWS(r)` and `SUM(r)` work on a bound range, `Bound::Lambda`). Names shadow named
 ranges and tables. `LAMBDA(params..., body)` is a value only where a function is
@@ -421,7 +426,7 @@ lambdas must return single values (`#VALUE!` otherwise).
 
 ### Iterative calculation
 
-Decided 2026-12-16, like the usual option. `Workbook.calc: CalcSettings { iterative,
+Decided 2026-12-16, the common spreadsheet option. `Workbook.calc: CalcSettings { iterative,
 max_iterations (100), max_change (0.001) }`. Off: cycles give `#CIRC!` as before. On: the
 cells left over by Kahn's sort (cycles and what depends on them) are evaluated in address
 order repeatedly (Gauss–Seidel; cells holding `#CIRC!` start empty) until no number
@@ -445,7 +450,7 @@ in the linked file are not followed.
 
 ### Tables
 
-Decided 2026-12-16, like the usual tables (`table.rs`). `Sheet.tables: Vec<Table>` (`name`,
+Decided 2026-12-16, like spreadsheet tables (`table.rs`). `Sheet.tables: Vec<Table>` (`name`,
 `lo`, `hi` including the header row and an optional totals row, `totals`, `banded`).
 Names follow `table::valid_name` (like names), unique among tables in the workbook.
 
@@ -503,7 +508,7 @@ Decided 2026-12-16 (`solver.rs`).
 
 ### Outline groups
 
-Decided 2026-12-16, like the usual grouping. `Sheet.row_groups` / `col_groups`:
+Decided 2026-12-16, like spreadsheet outline grouping. `Sheet.row_groups` / `col_groups`:
 `Vec<Group { lo, hi, collapsed }>`; nested or apart, never partly overlapping, at most 7
 levels.
 
@@ -526,7 +531,7 @@ levels.
 
 ### Autocomplete
 
-Decided 2026-12-16, like the usual AutoComplete. Setting `autocomplete` (default `true`,
+Decided 2026-12-16, like spreadsheet autocomplete. Setting `autocomplete` (default `true`,
 Settings dialog). After each typed character in Edit mode (`App::suggest`), with the
 cursor at the end and text that is not a formula, `'`-text or number-like: the text
 values of the filled cells right above and below in the column (up to the first empty
@@ -538,7 +543,7 @@ the suggestion (first press only), any other editing drops it too.
 
 ### Named ranges
 
-Decided 2026-12-15, like the usual workbook-level names.
+Decided 2026-12-15, like workbook-level names in common spreadsheets.
 
 - `Workbook.names: Vec<NamedRange>` (`name`, `sheet` (empty = deleted), `lo`, `hi`);
   `refers_to()` gives `Sheet1!$B$2:$B$13` (`#REF!$B$2...` when deleted). Names are
@@ -625,7 +630,7 @@ values, `stop`); the first rule containing a cell applies.
 
 ### Notes
 
-Decided 2026-12-15 (the usual notes, single line). `Sheet.notes: BTreeMap<CellAddr,
+Decided 2026-12-15 (cell notes, single line). `Sheet.notes: BTreeMap<CellAddr,
 String>`. Edit › Edit note… (`<leader> k e`, `edit_note [text]`, prompt `PromptKind::Note`
 prefilled; empty removes), Edit › Delete note (`<leader> k d`); `Op::SetNote`. A red `◥`
 in the cell's last character marks a note; on the cursor cell the status line shows
@@ -751,7 +756,7 @@ Opening and saving:
 
 ### Autosave and recovery
 
-Decided 2026-12-16, like the usual AutoRecover. Setting `autosave_minutes` (default 5, 0 =
+Decided 2026-12-16, like spreadsheet auto-recovery. Setting `autosave_minutes` (default 5, 0 =
 off, at most 120; Settings dialog "Autosave (min)").
 
 - `App::tick` runs before every wait for input: after a change (history version differs
@@ -902,7 +907,7 @@ No vim-style text editing. There are distinct modes, shown in the status line:
 
 - **Navigate** (default): move the cursor between cells, select ranges, trigger commands.
   `Enter` switches to Edit mode for the current cell. Typing a printable character starts Edit
-  mode with that character replacing the content (like common spreadsheets).
+  mode with that character replacing the content.
 - **Edit**: ordinary line editing in the edit line (arrows, Home/End, Ctrl+Left/Right word jump,
   Backspace/Delete). `Enter` commits and moves down, `Tab` commits and moves right (in a
   formula it first completes a function name, see "Formula help"), `Esc` cancels.
@@ -1046,7 +1051,7 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
   inserting inside them, shrink when partly deleted, removed when fully deleted), column
   widths, charts (data range like a range format, anchor like a cell, a deleted anchor goes
   to the deletion point; a chart whose data is deleted completely is removed).
-- References are adjusted like common spreadsheets in all formulas of the workbook that point to the sheet
+- References are adjusted in all formulas of the workbook that point to the sheet
   (own sheet without prefix, others by name): absolute references move too (they keep pointing
   to the same cells); ranges grow/shrink; a reference to a deleted cell, or a range deleted
   completely, becomes `#REF!`. Implemented with `formula::Shift` (`pos`, `span`, `addr`,
@@ -1061,16 +1066,16 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
 - Data › Sort ascending / Sort descending (`<leader> d a` / `<leader> d d`) sort rows by the
   cursor's column, as one undo step.
 - With a selection exactly its rows are sorted (no header detection). Without one, the current
-  region around the cursor is used (filled cells connected to it, diagonals included, like
-  the usual Ctrl+A), and its first row stays on top as a header if it looks like one: in some
+  region around the cursor is used (filled cells connected to it, diagonals included, the
+  usual current region), and its first row stays on top as a header if it looks like one: in some
   column of the region the first row is text and the rows below hold only non-text values
   (numbers, booleans, ...), or its key cell is bold and the next row's is not. The status
   line says what was sorted and whether a header was kept.
-- Order like common spreadsheets: numbers < text (case-insensitive) < booleans < errors; descending reverses
+- Order: numbers < text (case-insensitive) < booleans < errors; descending reverses
   that; empty key cells always go last. Stable (equal keys keep their order).
 - Whole rows of the range move with content and cell formats; formulas are shifted like
   copies (`=B5*C5` follows its row). References from outside to the sorted cells are not
-  changed (common spreadsheets do the same); range formats stay where they are.
+  changed (the common behaviour); range formats stay where they are.
 - **Sort dialog** (Data › Sort…, `<leader> d s`, mode `SORT`, dialog keymap): the target
   range as above, "Header row" yes/no (preset with the guess), up to three keys (column of
   the range, ascending/descending); the first key is required, later ones may be `none` and
@@ -1086,7 +1091,7 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
   `<leader> c l` wider, `<leader> c h` narrower (by 1), `<leader> c f` fit to the widest
   displayed value (formatted, plus the gap; an empty column goes back to the default). Format
   menu: Column wider, Column narrower, Fit column width.
-- Text wider than its column spills into empty neighbour cells like common spreadsheets (a cell is empty
+- Text wider than its column spills into empty neighbour cells (a cell is empty
   when it has no content; a formula returning `""` is not empty): left/general aligned text
   to the right, right aligned to the left, centered to both sides; it stops at the first
   filled cell and leaves the 1 character gap. Spilled characters use the source cell's
@@ -1127,10 +1132,10 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
   (column left) is the source. Content with formulas shifted like copies, plus the cell
   format. One undo step.
 - **Fill series** down / right (`<leader> n d` / `<leader> n r`, Edit › Fill down by series,
-  Fill right by series; decided 2026-12-09, like the usual autofill): in each column (row) of
+  Fill right by series; decided 2026-12-09, like spreadsheet autofill): in each column (row) of
   the selection the filled cells at its start are the start values, the rest of the
   selection continues them (`series::extend`):
-  - numbers: linear (least squares fit like the usual trend; one value counts up by 1);
+  - numbers: linear (least squares fit, a linear trend; one value counts up by 1);
   - typed dates, times, date and times, percentages (all of one kind): linear in serials
     (one value: +1 day, +1 hour, +1 percentage point); dates on the same day of the month
     (or all month ends) a constant number of months apart continue by months (day clamped);
@@ -1145,11 +1150,11 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
 
 ### Split panes
 
-Decided 2026-12-16, like the usual Split. `App.split: Option<Split>` (`top`/`left`: screen
-lines/columns of the top/left panes including their headers, `None` = no such split;
-`active` pane (row, col); `rows[2]` first rows of top/bottom panes, `cols[2]` first
-columns of left/right panes; `cursors` per pane). View state per sheet (`App.splits` by
-id, swapped in `switch_sheet`/`enter_sheet`); not saved, no undo.
+Decided 2026-12-16, like the split window of common spreadsheets. `App.split: Option<Split>`
+(`top`/`left`: screen lines/columns of the top/left panes including their headers, `None` = no such
+split; `active` pane (row, col); `rows[2]` first rows of top/bottom panes, `cols[2]` first columns
+of left/right panes; `cursors` per pane). View state per sheet (`App.splits` by id, swapped in
+`switch_sheet`/`enter_sheet`); not saved, no undo.
 
 - `split_panes` (`<leader> s s`, Sheet › Split/unsplit panes) toggles: the split goes
   above and left of the cursor cell (first shown row: only left/right; first shown column:
@@ -1170,7 +1175,7 @@ id, swapped in `switch_sheet`/`enter_sheet`); not saved, no undo.
 
 ### Frozen panes
 
-- Per sheet, like common spreadsheets: `Sheet.freeze` is the first cell that scrolls; the rows above and the
+- Per sheet: `Sheet.freeze` is the first cell that scrolls; the rows above and the
   columns left of it always stay on screen (`A1` = nothing frozen). The frozen rows/columns
   are always rows `1..` / columns `A..` (not the rows scrolled to at the moment of freezing).
 - Actions (Sheet menu, leader `s` group): `freeze_panes` (`<leader> s f`) freezes at the
@@ -1216,7 +1221,7 @@ bar) for the selection or the clicked cell, mode `Mode::Context { item, x, y }` 
 `MENU`, menu keymap).
 
 - Opening: right click in navigate or chart mode (inside the selection it stays, outside
-  the cursor moves to the clicked cell and the selection is cleared, like common spreadsheets), or the
+  the cursor moves to the clicked cell and the selection is cleared), or the
   action `context_menu` (`shift+f10`, `<leader> .`) at the cursor cell's screen position
   (from `TableLayout`).
 - Items, each a navigate action: Cut, Copy, Paste, Paste format only, Format painter |
@@ -1244,7 +1249,7 @@ bar) for the selection or the clicked cell, mode `Mode::Context { item, x, y }` 
 
 ### Format painter
 
-Decided 2026-12-16, like the usual one (single use). `format_painter` (`<leader> v p`, Edit
+Decided 2026-12-16, a single-use format painter. `format_painter` (`<leader> v p`, Edit
 menu, context menu) keeps the selection's effective formats (cell, range, sheet levels;
 `App.painter`, a format-only `Clipboard`, the clipboard itself is untouched) and clears the
 selection. While armed (status label `PAINTER` with a hint, `App::painting`), in navigate
@@ -1309,7 +1314,7 @@ decimals.
   (`COLORTERM`). A file with custom colors still opens anywhere; there they are shown with the
   nearest 256 color (existing fallback).
 - `decimals`/`thousands` change only the display. The cell keeps its full value and formulas
-  calculate with it (like common spreadsheets). Display rounding is half away from zero. A number that does not
+  calculate with it. Display rounding is half away from zero. A number that does not
   fit the column shows `###`.
 - `number` is the number format kind (decided 2026-12-09): the currency symbol and the date
   style are global settings like the separators (`number.currency_symbol`,
@@ -1380,7 +1385,7 @@ Inserting/deleting rows and columns moves range rectangles like formula referenc
 - Toggles store a value only where it differs from what the cell inherits (an unset boolean
   counts as `false`), so toggling back leaves the cell without an explicit value.
 - Fixed-decimals display and `ROUND` with non-negative digits round on 15 significant decimal
-  digits (`format::fixed`), so `2.675` shows `2.68` like common spreadsheets despite binary floating point.
+  digits (`format::fixed`), so `2.675` shows `2.68` despite binary floating point.
 - Italic is `<leader> i` (no direct default: `Ctrl+I` is the same byte as `Tab` in most
   terminals, and `alt+` combos collide with window managers). `Ctrl+B` is free here: the user's
   tmux prefix is `Ctrl+A`, so default bindings and config examples must not use `Ctrl+A`.
@@ -1455,7 +1460,7 @@ words cut) and do not spill; numbers, booleans and errors never wrap.
 
 ### Subtotals
 
-Decided 2026-12-16, like the usual Data › Subtotal. Data › Subtotals… (`<leader> d +`,
+Decided 2026-12-16, like spreadsheet subtotals. Data › Subtotals… (`<leader> d +`,
 action `subtotals`, mode `SUBTOTALS`, `SubtotalDialog`): the list of `sort_target` (first
 row = header), At each change in (column, preset with the cursor's), Use function
 (`SUBTOTAL_FUNCS`: Sum 9, Count 3, Average 1, Max 4, Min 5, Product 6, Count numbers 2,
@@ -1506,8 +1511,8 @@ cells with content in that area other than the source cells need a second OK
 
 ### Merged cells
 
-Decided 2026-12-15, like common spreadsheets. `Sheet.merges: Vec<(CellAddr, CellAddr)>` (at least two
-cells, never overlapping; `Workbook::merge_at`, `merges_in`; `Op::SetMerges`).
+Decided 2026-12-15, like common spreadsheets. `Sheet.merges: Vec<(CellAddr, CellAddr)>` (at least
+two cells, never overlapping; `Workbook::merge_at`, `merges_in`; `Op::SetMerges`).
 
 - Commands (Format menu; `<leader> l m` merge, `l c` merge and center, `l u` unmerge;
   actions `merge_cells`, `merge_center`, `unmerge_cells`; the context menu has Merge and
@@ -1533,7 +1538,7 @@ cells, never overlapping; `Workbook::merge_at`, `merges_in`; `Op::SetMerges`).
 
 ### Pivot tables
 
-Decided 2026-12-15 (`pivot.rs`), like the usual ones but with formulas as output.
+Decided 2026-12-15 (`pivot.rs`), like spreadsheet pivot tables but with formulas as output.
 
 - `Sheet.pivots: Vec<Pivot>` on the output sheet: source (`src_sheet` name, "" =
   deleted; range with the field names in its first row), row field, optional column
@@ -1578,7 +1583,7 @@ Decided 2026-12-15 (`pivot.rs`), like the usual ones but with formulas as output
 
 ### Number format codes
 
-Decided 2026-12-15 (`numfmt.rs`), like the usual custom number formats.
+Decided 2026-12-15 (`numfmt.rs`), the common custom number format codes.
 
 - `Format.code: Option<Code>`: the code text interned in a process-wide table (`Code` is a
   `u32`, so `Format` stays `Copy`/`Hash`). `code` and `number` resolve as one attribute
@@ -1628,14 +1633,14 @@ and in conditional rules.
 ### Conditional formatting
 
 Decided and implemented 2026-12-09, modelled on the usual rules manager and "New Formatting
-Rule" dialog.
+Rule" dialog of spreadsheets.
 
 - Per sheet an ordered list of rules (`Sheet.conditional`, `conditional::CondFormat`):
   range, rule kind, up to two values, format. When a rule holds for a cell of its range, the
   cell is shown with the rule's format.
 - **Precedence:** rules are on top of all other levels: `conditional -> cell -> range ->
   sheet -> inferred`, per attribute. Among rules the **first** in the list wins (like
-  the usual manager; new rules are added at the top). `Workbook::display_format` resolves it
+  the usual rules manager; new rules are added at the top). `Workbook::display_format` resolves it
   and is used only for showing cells (table, column fit, Find, system clipboard text, CSV
   dates); `effective_format` (copy/paste, toggles, sort header guess) does not include
   rules, so pasting never bakes a rule's result into cell formats.
@@ -1657,7 +1662,7 @@ Rule" dialog.
   (value: `arrows` ↑→↓, `triangles` ▲▬▼, `circles` ●; green/yellow/red for the top,
   middle, bottom third of the range's number span, shown before the value). Statistical
   and visual rules only consider numbers (duplicates: all values).
-- Like common spreadsheets, an empty cell counts as 0 in value rules (as `""` against a text value) and as
+- An empty cell counts as 0 in value rules (as `""` against a text value) and as
   empty text in text rules (`text_not_contains` matches it); errors never match value or text
   rules (use `error`).
 - **Values** are literals (`.` as decimal point, like formulas) or `=formulas`. Formulas
@@ -1695,8 +1700,8 @@ Rule" dialog.
 
 ### Charts
 
-Decided and implemented 2026-12-15. Charts float over a sheet like in common spreadsheets, drawn as images
-with the Kitty graphics protocol in a matplotlib-like style.
+Decided and implemented 2026-12-15. Charts float over a sheet like in common spreadsheets, drawn as
+images with the Kitty graphics protocol in a matplotlib-like style.
 
 - **Model** (`chart::Chart`, `Sheet.charts`, drawn in list order, later on top): type
   (`line`, `column` = vertical bars, `bar` = horizontal bars, `area`, `scatter`, `bubble`,
@@ -1735,8 +1740,8 @@ with the Kitty graphics protocol in a matplotlib-like style.
   - Markers: discs of ~3.2 x the line width at each point (`stroke` with a single point);
     scatter points are such discs too; the legend shows them on the line sample.
   - Axis titles: plotters' `x_desc`/`y_desc` with extra label room.
-  - Pie (`draw_pie`): the first series' positive values, from 12 o'clock clockwise (like
-    common spreadsheets), rasterized with 4 x 4 supersampling (`fill_pie`); names outside, percentages
+  - Pie (`draw_pie`): the first series' positive values, from 12 o'clock clockwise (the
+    common convention), rasterized with 4 x 4 supersampling (`fill_pie`); names outside, percentages
     inside for slices >= 4% (black or white by slice brightness; integer >= 10%, one
     decimal below); no legend, axes or bounds. Colors cycle `tab10`; the last slice never
     gets the first slice's color. Title drawn above it.
@@ -1759,14 +1764,14 @@ with the Kitty graphics protocol in a matplotlib-like style.
   - `lines` (scatter): polyline through the points in data order, gaps split it; legend
     sample line with dot.
   - `histogram`: `chart::histogram` counts each series' values in shared bins: width
-    `Scale.bin_width` or Scott's rule (3.5 sd / n^(1/3), sample sd, like common spreadsheets) rounded up
+    `Scale.bin_width` or Scott's rule (3.5 sd / n^(1/3), sample sd) rounded up
     by `nice` (1, 2, 2.5, 5 x 10^k); bins start at a multiple of the width, a value on an
     edge goes to the higher bin, at most 500 bins (wider then). Drawn as adjacent bars on
     a numeric x axis (bin edges, no margins) with a 1 px background-colored outline;
     several series overlap see-through (alpha 0.6). Categories are not used.
   - Dialog: Data labels (not pie), Lines and Log scale (x) (scatter), Log scale, Bin width
     (histogram, number text, empty = auto). The dialog is 76 columns wide.
-- **Bubble, box, waterfall, doughnut, radar** (decided 2026-12-15, like common spreadsheets):
+- **Bubble, box, waterfall, doughnut, radar** (decided 2026-12-15, the common chart types):
   - Bubble: series come in pairs (values, sizes); `draw` reshapes the data to the value
     series and keeps the sizes; area proportional to size (largest = 15% of the plot's
     smaller side as diameter), alpha 0.6 (`Stroke.alpha`); no size series: equal bubbles;
@@ -1865,14 +1870,14 @@ with the Kitty graphics protocol in a matplotlib-like style.
   Dialog field Gridlines (`none` / `value axis` / `both axes`), file `grid: value|both`.
 - **Trendlines** (decided 2026-12-15, scatter charts only): `Chart.trend` (`chart::Trend`:
   none, linear, exponential, logarithmic, power, polynomial of order 2) and
-  `trend_equation`. Per series a least-squares fit (`chart::Fit`), like common spreadsheets: exponential,
-  logarithmic and power are linear fits of ln(y) / ln(x) (R² of the transformed fit, as
-  common spreadsheets do); polynomial solves the 3x3 normal equations on x centered at its mean.
+  `trend_equation`. Per series a least-squares fit (`chart::Fit`): exponential,
+  logarithmic and power are linear fits of ln(y) / ln(x) (R² of the transformed fit, the
+  usual definition); polynomial solves the 3x3 normal equations on x centered at its mean.
   Data that does not allow the fit (fewer than 2 points, 3 for polynomial; equal x;
   logarithm of values <= 0) gives no trendline. Drawn dashed (`dashes`, dash 3.7 x and gap
   1.6 x the line width, like matplotlib's `--`) in the series' color, sampled at 200 x
   positions across the x axis (values far outside the plot cut off), clipped to the plot.
-  Legend entry named like the usual `Linear (Sales)`, with a dashed sample; with
+  Legend entry named `Linear (Sales)`, with a dashed sample; with
   `trend_equation` it adds `: y = ..., R² = 0.1234` (4 significant digits, `chart::sig`;
   zero terms such as rounding residue are left out) and the legend is shown even when
   switched off. Dialog: Trendline (cycled, one value shown) and "Equation, R²" (only with a
@@ -1967,9 +1972,9 @@ Concept (2026-12-09), implemented.
   what you paste. Pasting a format writes it as cell-level format.
 - Paste target: the cursor (top-left of the selection) is the top-left corner of the pasted
   block. A single copied cell pasted into a multi-cell selection fills the whole selection.
-- Formulas are adjusted on paste like common spreadsheets: relative parts of references move by the offset
+- Formulas are adjusted on paste: relative parts of references move by the offset
   between source and target, `$` parts stay. A reference moved outside the sheet becomes `#REF!`.
-- Cut + paste **moves the block like common spreadsheets** (decided 2026-12-09), also to another sheet:
+- Cut + paste **moves the block** (decided 2026-12-09), also to another sheet:
   - the block is pasted at the cursor in its own size (no fill), with the content as it is at
     paste time (it may have changed since the cut), and the source is cleared;
   - references in all formulas of the workbook that point into the block follow it (`$` or
@@ -1984,7 +1989,7 @@ Concept (2026-12-09), implemented.
     Split rules keep formatting the same cells: relative references in their formulas shift
     to the part's top-left, banding swaps odd/even when the part starts an odd number of
     rows/columns in, and formulas of moved parts follow the block like formulas in it.
-    Rules lose the area pasted over (like common spreadsheets); range formats there stay (the pasted cell
+    Rules lose the area pasted over; range formats there stay (the pasted cell
     formats override them);
   - paste content only / format only after a cut moves only that part (references are
     updated only when content moves).
@@ -1998,7 +2003,7 @@ Concept (2026-12-09), implemented.
   case stay; shifted references are written upper case, a range as `A1:B2`). A reference or
   range moved off the sheet becomes `#REF!`, together with its sheet prefix. `#REF!` is a
   literal in formulas (lexer token, `Expr::RefError`) that evaluates to the `#REF!` error.
-- **System clipboard** (`clipboard.rs`), as tab-separated values like common spreadsheets (fields with tab,
+- **System clipboard** (`clipboard.rs`), as tab-separated values (fields with tab,
   line end or `"` are quoted, `""` escapes):
   - Copy/cut also send the selection's displayed (formatted) values to the system clipboard
     with the OSC 52 terminal sequence (app `outbox`, written by the main loop). Setting

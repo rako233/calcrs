@@ -55,7 +55,7 @@ sheets:
       A22: { value: 'EXACT' }
       B22: { value: '''EXACT: TRUE when two texts are equal, case-sensitive.' }
       A23: { value: 'CHAR' }
-      B23: { value: '''CHAR: The character of a code 1..255 (Windows-1252, like common spreadsheets).' }
+      B23: { value: '''CHAR: The character of a code 1..255 (Windows-1252).' }
       A24: { value: 'CODE' }
       B24: { value: '''CODE: The code of the first character (Windows-1252).' }
       A25: { value: 'UNICHAR' }
@@ -353,7 +353,7 @@ sheets:
     cells:
       A1: { value: '''CHAR', style: title }
       A2: { value: '''CHAR(number)', style: code }
-      A3: { value: '''The character of a code 1..255 (Windows-1252, like common spreadsheets).' }
+      A3: { value: '''The character of a code 1..255 (Windows-1252).' }
       A5: { value: 'Formula', style: header }
       B5: { value: 'What it does', style: header }
       C5: { value: 'Result', style: header }

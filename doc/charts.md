@@ -1,6 +1,6 @@
 # Charts
 
-Charts float over a sheet like in common spreadsheets: line, column, bar, area, scatter, bubble,
+Charts float over a sheet: line, column, bar, area, scatter, bubble,
 histogram, box plot, waterfall, pie, doughnut, radar and combo charts in a matplotlib-like
 style, drawn as images with the **Kitty graphics protocol**.
 
@@ -63,7 +63,7 @@ The dialog shows only the fields that fit the type:
   of a combo chart; not with 100% stacking). Values of 0 and below cannot be shown and are
   left out; bars start at the bottom of the axis. **Log scale (x)** does the same for the x
   axis of scatter charts. Bounds must be above 0.
-- **Lines** (`scatter`): connects the points in data order (the usual "scatter with lines").
+- **Lines** (`scatter`): connects the points in data order.
 - **Bin width** (`histogram`): see below.
 - **Stacking** (`column`, `bar`, `area`): `none` (side by side / overlapping), `stacked`
   (on top of each other; negative bars stack downwards), `100%` (shares of each category's
@@ -90,7 +90,7 @@ A histogram counts how many values of each series fall into each bin; the catego
 (labels column) are not used. The bins are the same for all series, which overlap
 see-through when there are several.
 
-- **Bin width** empty (`auto`): Scott's rule like common spreadsheets (3.5 · standard deviation /
+- **Bin width** empty (`auto`): Scott's rule (3.5 · standard deviation /
   count^(1/3)), rounded up to 1, 2, 2.5 or 5 times a power of ten, e.g. 25.
 - Bins start at a multiple of the width (with width 10: 0–10, 10–20, ...); a value on a
   bin edge belongs to the higher bin. At most 500 bins.
@@ -98,7 +98,7 @@ see-through when there are several.
 ### Trendlines
 
 Scatter charts can show a **trendline** for every series: a least-squares fit, drawn dashed
-in the series' color across the whole x axis. The types are those of common spreadsheets:
+in the series' color across the whole x axis. The types:
 
 | Trendline | Equation | Needs |
 |---|---|---|
@@ -109,9 +109,9 @@ in the series' color across the whole x axis. The types are those of common spre
 | `polynomial` | y = a·x² + b·x + c | at least 3 points |
 | `moving_average` | the average of the last *period* points (field **Period**, default 2), in data order | at least *period* points |
 
-The legend names them like common spreadsheets, e.g. `Linear (Sales)`, `3 per. Mov. Avg. (Sales)`. **Equation, R²** adds the equation
+The legend names them after the type and the series, e.g. `Linear (Sales)`, `3 per. Mov. Avg. (Sales)`. **Equation, R²** adds the equation
 and R² there (`Linear (Sales): y = 1.5x + 2, R² = 0.9871`); it shows the legend even when the
-legend is switched off. The results match common spreadsheets: exponential and power trendlines are
+legend is switched off. Exponential and power trendlines are
 fitted to the logarithms, and their R² is that of this fit. A series whose data does not
 allow the fit (e.g. a value <= 0 for an exponential trendline, or fewer than two points)
 gets no trendline.
@@ -121,8 +121,8 @@ gets no trendline.
 A combo chart shows each series either as **columns or as a line**, on the **left or the
 right** value axis, e.g. revenue as columns and the margin in % as a line. The dialog has one
 row per series (named after its header) where `Left`/`Right` cycle through `column, left`,
-`column, right`, `line, left` and `line, right`. A new combo chart starts like the usual ones
-"column – line on secondary axis": all series columns on the left, the last one a line on
+`column, right`, `line, left` and `line, right`. A new combo chart starts as
+"columns with a line on the right axis": all series columns on the left, the last one a line on
 the right.
 
 - The right axis scales itself to its own series; **Right axis min / max** and **Right axis

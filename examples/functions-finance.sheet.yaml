@@ -15,7 +15,7 @@ sheets:
     column_widths: { A: 18, B: 96 }
     cells:
       A1: { value: '''Finance functions', style: title }
-      A2: { value: '''Loans, savings, investments and depreciation. Like common spreadsheets, money paid out is negative. One sheet per function (Ctrl+PageDown: next sheet).', style: code }
+      A2: { value: '''Loans, savings, investments and depreciation. Money paid out is negative. One sheet per function (Ctrl+PageDown: next sheet).', style: code }
       A4: { value: 'Sheet', style: header }
       B4: { value: 'Function', style: header }
       A5: { value: 'PMT' }
