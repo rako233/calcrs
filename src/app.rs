@@ -337,6 +337,18 @@ impl Split {
 /// A shown sheet tab: sheet index (or a scroll mark), x range (end exclusive).
 pub type SheetTab = (usize, u16, u16);
 
+/// A reference put into the formula being edited by clicking cells: where it is in the
+/// edit line, the pointed cells, and the edit text right after it was put there (it stays
+/// replaceable only while the text is unchanged).
+#[derive(Debug, Clone)]
+pub struct Point {
+  start: usize,
+  len: usize,
+  lo: CellAddr,
+  hi: CellAddr,
+  text: Vec<char>,
+}
+
 /// A menu box on screen: x, y, width, height and the first item shown.
 pub type MenuBox = (u16, u16, u16, u16, usize);
 
@@ -357,6 +369,8 @@ pub struct TableLayout {
 enum Drag {
   /// Selecting cells from `start`.
   Select { start: CellAddr },
+  /// Pointing at cells for a formula (edit mode), from `start`.
+  Point { start: CellAddr },
   /// Moving chart `item`, grabbed `dx` screen columns and `dy` rows from its top-left.
   /// `from_navigate`: the drag started chart mode, so releasing ends it again.
   Move {
@@ -500,6 +514,8 @@ pub struct App {
   /// the column value that starts with the typed text (accepting it takes its spelling).
   autocomplete: bool,
   pub suggestion: Option<String>,
+  /// The reference last put into the formula by clicking (see `Point`).
+  point: Option<Point>,
   /// Escape sequences for the terminal (OSC 52), written by the main loop.
   pub outbox: Vec<String>,
   /// State of the Format dialog while it is open.
@@ -643,6 +659,7 @@ impl App {
       backup_on_save: settings.backup_on_save,
       autocomplete: settings.autocomplete,
       suggestion: None,
+      point: None,
       outbox: Vec::new(),
       path: None,
       message,
@@ -2154,6 +2171,116 @@ impl App {
   /// More than one cell selected.
   pub fn has_range(&self) -> bool {
     self.anchor.is_some_and(|a| a != self.cursor)
+  }
+
+  /// Whether a cell is in the range pointed at for the formula being edited.
+  pub fn is_pointed(&self, addr: CellAddr) -> bool {
+    self
+      .point_valid()
+      .then_some(self.point.as_ref())
+      .flatten()
+      .is_some_and(|p| {
+        (p.lo.col..=p.hi.col).contains(&addr.col) && (p.lo.row..=p.hi.row).contains(&addr.row)
+      })
+  }
+
+  /// The pointed reference is still the last thing in the edit line (nothing typed since).
+  fn point_valid(&self) -> bool {
+    self.mode == Mode::Edit
+      && self
+        .point
+        .as_ref()
+        .is_some_and(|p| p.text == self.edit.text && self.edit.cursor == p.start + p.len)
+  }
+
+  /// Whether a reference can go at the edit cursor of a formula: after `=`, `(`, `,`, an
+  /// operator or `:`.
+  fn can_point(&self) -> bool {
+    let t = &self.edit.text;
+    if t.first() != Some(&'=') {
+      return false;
+    }
+    let before = t[..self.edit.cursor]
+      .iter()
+      .rev()
+      .find(|c| !c.is_whitespace());
+    matches!(
+      before,
+      Some('=' | '(' | ',' | ';' | '+' | '-' | '*' | '/' | '^' | '&' | '<' | '>' | ':' | '{')
+    )
+  }
+
+  /// Put a reference to `a`..`b` (a merged area: all of it) into the formula at the edit
+  /// cursor, replacing the reference pointed at before when nothing was typed since.
+  fn point_at(&mut self, a: CellAddr, b: CellAddr) {
+    let sheet = self.active_sheet;
+    let mut lo = CellAddr::new(a.col.min(b.col), a.row.min(b.row));
+    let mut hi = CellAddr::new(a.col.max(b.col), a.row.max(b.row));
+    for c in [lo, hi] {
+      if let Some((mlo, mhi)) = self.book.merge_at(sheet, c) {
+        lo = CellAddr::new(lo.col.min(mlo.col), lo.row.min(mlo.row));
+        hi = CellAddr::new(hi.col.max(mhi.col), hi.row.max(mhi.row));
+      }
+    }
+    let text: Vec<char> = if lo == hi {
+      lo.to_string()
+    } else {
+      format!("{lo}:{hi}")
+    }
+    .chars()
+    .collect();
+    let start = match (self.point_valid(), &self.point) {
+      (true, Some(p)) => {
+        self.edit.text.drain(p.start..p.start + p.len);
+        p.start
+      }
+      _ => self.edit.cursor,
+    };
+    let len = text.len();
+    self.edit.text.splice(start..start, text);
+    self.edit.cursor = start + len;
+    self.suggestion = None;
+    self.point = Some(Point {
+      start,
+      len,
+      lo,
+      hi,
+      text: self.edit.text.clone(),
+    });
+  }
+
+  /// The mouse in edit mode: in a formula where a reference can go, a click puts the
+  /// clicked cell there and dragging makes it a range (a further click replaces it);
+  /// otherwise a click confirms the entry and moves to the clicked cell.
+  fn edit_mouse(&mut self, kind: MouseEventKind, x: u16, y: u16) {
+    match kind {
+      MouseEventKind::Down(MouseButton::Left) => {
+        let Some((addr, _)) = self.hit(x, y) else {
+          return;
+        };
+        if self.point_valid() || self.can_point() {
+          self.point_at(addr, addr);
+          self.drag = Some(Drag::Point { start: addr });
+        } else if self.commit_edit() {
+          self.anchor = None;
+          self.cursor = addr;
+          self.snap_cursor();
+        }
+      }
+      MouseEventKind::Drag(MouseButton::Left) => {
+        if let Some(Drag::Point { start }) = self.drag
+          && let Some((addr, _)) = self.hit(x, y)
+        {
+          self.point_at(start, addr);
+        }
+      }
+      MouseEventKind::Up(MouseButton::Left) => {
+        if matches!(self.drag, Some(Drag::Point { .. })) {
+          self.drag = None;
+        }
+      }
+      _ => {}
+    }
   }
 
   pub fn is_selected(&self, addr: CellAddr) -> bool {
@@ -6156,6 +6283,10 @@ impl App {
         _ => return,
       }
     }
+    if self.mode == Mode::Edit {
+      self.edit_mouse(kind, x, y);
+      return;
+    }
     let chart_mode = matches!(self.mode, Mode::Chart { .. });
     if self.mode != Mode::Navigate && !chart_mode {
       return;
@@ -6250,6 +6381,8 @@ impl App {
             self.anchor = (addr != start).then_some(start);
             self.cursor = addr;
           }
+          // Only in edit mode (`edit_mouse`).
+          Drag::Point { .. } => {}
           Drag::Move { item, dx, dy, .. } => {
             let col = self.book.col_at_x(sheet, vx.saturating_sub(dx));
             if let Some(c) = self.book.sheets[sheet].charts.get_mut(item) {
@@ -7874,6 +8007,76 @@ mod tests {
     for k in chart::ChartKind::ALL {
       assert_eq!(kinds.iter().filter(|x| **x == k).count(), 1, "{k:?} once");
     }
+  }
+
+  #[test]
+  fn pointing_at_cells_while_editing_a_formula() {
+    use ratatui::crossterm::event::{MouseButton as B, MouseEventKind as K};
+    let mut app = app();
+    fill(&mut app, "B", &["1", "2", "3", "4"]);
+    crate::ui::tests_screen(&mut app, 80, 20);
+    let at = |app: &App, a: &str| {
+      let a = addr(a);
+      let l = &app.table_layout;
+      let &(_, x, _) = l.cols.iter().find(|c| c.0 == a.col).unwrap();
+      let &(_, y) = l.rows.iter().find(|r| r.0 == a.row).unwrap();
+      (x + 1, y)
+    };
+    app.cursor = addr("A6");
+    chars(&mut app, "=SUM(");
+    // A click puts the cell in, dragging makes it a range.
+    let (x, y) = at(&app, "B1");
+    app.handle_mouse(K::Down(B::Left), x, y);
+    assert_eq!(app.edit.as_string(), "=SUM(B1");
+    let (x, y) = at(&app, "B3");
+    app.handle_mouse(K::Drag(B::Left), x, y);
+    app.handle_mouse(K::Up(B::Left), x, y);
+    assert_eq!(app.edit.as_string(), "=SUM(B1:B3");
+    assert_eq!(app.mode, Mode::Edit, "still editing");
+    assert_eq!(
+      app.cursor,
+      addr("A6"),
+      "the cursor stays on the edited cell"
+    );
+    assert!(app.is_pointed(addr("B2")) && !app.is_pointed(addr("B4")));
+    // Another click before typing replaces the reference.
+    let (x, y) = at(&app, "B4");
+    app.handle_mouse(K::Down(B::Left), x, y);
+    app.handle_mouse(K::Up(B::Left), x, y);
+    assert_eq!(app.edit.as_string(), "=SUM(B4");
+    // After an operator a further reference goes in.
+    chars(&mut app, "+");
+    assert!(!app.is_pointed(addr("B4")), "typing ends the pointing");
+    let (x, y) = at(&app, "B2");
+    app.handle_mouse(K::Down(B::Left), x, y);
+    app.handle_mouse(K::Up(B::Left), x, y);
+    chars(&mut app, ")");
+    assert_eq!(app.edit.as_string(), "=SUM(B4+B2)");
+    // Where no reference can go, a click confirms the entry and moves there.
+    let (x, y) = at(&app, "D2");
+    app.handle_mouse(K::Down(B::Left), x, y);
+    assert_eq!(app.mode, Mode::Navigate);
+    assert_eq!(app.book.raw(0, addr("A6")), "=SUM(B4+B2)");
+    assert_eq!(app.book.value(0, addr("A6")).display(), "6");
+    assert_eq!(app.cursor, addr("D2"));
+    // The same for plain text.
+    app.handle_mouse(K::Up(B::Left), x, y);
+    chars(&mut app, "abc");
+    let (x, y) = at(&app, "A1");
+    app.handle_mouse(K::Down(B::Left), x, y);
+    assert_eq!(
+      (app.book.raw(0, addr("D2")), app.cursor),
+      ("abc", addr("A1"))
+    );
+    // A merged area is referenced as a whole.
+    app.handle_mouse(K::Up(B::Left), x, y);
+    app.book.sheets[0].merges.push((addr("D4"), addr("E5")));
+    app.cursor = addr("A8");
+    chars(&mut app, "=");
+    crate::ui::tests_screen(&mut app, 80, 20);
+    let (x, y) = at(&app, "D4");
+    app.handle_mouse(K::Down(B::Left), x, y);
+    assert_eq!(app.edit.as_string(), "=D4:E5");
   }
 
   #[test]
