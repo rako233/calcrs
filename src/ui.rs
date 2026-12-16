@@ -3225,7 +3225,7 @@ fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
   }
   let style = if addr == app.cursor {
     base.patch(st.cell_cursor)
-  } else if app.is_selected(addr) {
+  } else if app.is_selected(addr) || app.is_pointed(addr) {
     base.patch(st.cell_selected)
   } else {
     base

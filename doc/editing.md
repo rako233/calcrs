@@ -44,6 +44,8 @@ range or the sheet. While the mouse is on, the terminal's own right-click menu n
 - `Enter` or `F2`: edit the existing content.
 - In the edit line: arrows, `Home`/`End`, `Ctrl+Left/Right` (word jump), `Backspace`,
   `Delete`. `Enter` confirms and moves down, `Tab` confirms and moves right, `Esc` cancels.
+- A **click on another cell** while editing confirms the entry and moves there — except
+  while writing a formula where a reference can go (see below).
 - `Delete` in navigate mode clears the contents of the selection (formats stay).
 
 What you type becomes:
@@ -60,6 +62,20 @@ What you type becomes:
 | anything else | text |
 
 A date or amount that does not fit widens its column automatically.
+
+### Clicking cells into a formula
+
+While you write a formula, a click on a cell puts its reference into the formula, where
+the text cursor is — if a reference can go there: right after `=`, `(`, `,`, an operator
+(`+ - * / ^ & < >`) or `:`.
+
+- **Drag** over cells to put in a range: `=SUM(` then drag from B2 to B9 gives `=SUM(B2:B9`.
+- **Click again** (before typing anything) to replace the reference, e.g. after a wrong
+  click.
+- The pointed cells are highlighted. Type on (`)`, `+`, ...) to continue the formula.
+- A merged cell is put in as its whole area (`D4:E5`).
+- Where no reference can go (e.g. right after `)`), the click confirms the formula and
+  moves to the clicked cell.
 
 ### Autocomplete
 

@@ -1199,8 +1199,17 @@ a button is held (1002), SGR encoding (1006); not plain motion (1003, which cros
 `EnableMouseCapture` would add), so moving the mouse causes no redraws. While on, terminal
 text selection and middle-click paste need Shift (terminal behaviour).
 
-- In navigate and chart mode, and for the menus; dialogs, prompts and editing ignore the
-  mouse.
+- In navigate and chart mode, for the menus, and in edit mode (pointing, below); dialogs
+  and prompts ignore the mouse.
+- Edit mode (decided 2026-12-16, like common spreadsheets; `App::edit_mouse`): in a formula
+  whose character before the edit cursor (spaces skipped) is `=`, `(`, `,`, `;`, an
+  operator (`+ - * / ^ & < >`), `:` or `{` (`can_point`), a left click puts the clicked
+  cell's reference at the cursor (`point_at`; a merged area as its whole range) and a drag
+  (`Drag::Point`) makes it the range from the pressed cell; while the edit text is
+  unchanged since (`App.point`: start, length, range, text; `point_valid`) another click
+  replaces it. References are relative, on the edited sheet. The pointed range is drawn
+  with `cell_selected` (`is_pointed`). Otherwise a click commits the entry (`commit_edit`;
+  validation may refuse it) and moves the cursor to the clicked cell.
 - Menus (decided 2026-12-15): a left click on a menu bar title opens that menu (in chart
   mode it ends the chart session), on the open menu's title closes it, beside the titles
   closes an open menu; with a drop-down open a click on an item runs it (separators and
