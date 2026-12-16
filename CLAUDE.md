@@ -46,7 +46,8 @@ From top to bottom:
   (Sixel/iTerm2 chart images through ratatui-image, no default features),
   `ratatui-image` (only its `Picker` for terminal detection: Kitty support, cell size in
   pixels, tmux; default features off plus `crossterm`). Added 2026-12-15. `miniz_oxide`
-  (0.8, already in the tree: Flate streams of PDFs). Added 2026-12-15.
+  (0.8, already in the tree: Flate streams of PDFs). Added 2026-12-15. `regex` (1, the
+  `REGEX*` functions). Added 2026-12-16.
 - **No office spreadsheet files** (decided 2026-12-15): reading and writing `.xlsx`/`.xls`/`.ods`
   (calamine, rust_xlsxwriter, zip, quick-xml) was built and removed again; data is
   exchanged as CSV, YAML or JSON (see "Import and export").
@@ -299,6 +300,29 @@ against the example values of the published documentation):
   decimals, first year prorated by `month`, period up to life+1), `DDB` (closed form,
   never below salvage), `XIRR` (Newton, then bisection over a sign change), `MIRR`,
   `EFFECT`, `NOMINAL`, `RRI`, `PDURATION`, `FVSCHEDULE`.
+
+Sixth function set (decided 2026-12-16):
+
+- Lookup: `XLOOKUP` is an array function now (`arrays.rs`): match modes 0 exact *without*
+  wildcards (like common spreadsheets), -1 exact or next smaller, 1 exact or next larger, 2 wildcards;
+  search modes 1, -1 (last match), 2/-2 (binary; searched linearly, same result on sorted
+  data) (`functions::xfind`, `x_modes`); a return array wider than the lookup vector gives
+  the matching row (vertical lookup) or column, which spills; an array of lookup values
+  gives one (first) result each; omitted `if_not_found` is `#N/A`. `XMATCH` (same modes),
+  `LOOKUP` (vector form approximate like `MATCH` 1; array form: first row of a wider than
+  tall array, else first column; result from the last row/column).
+- Text: `TEXTSPLIT` (column/row delimiters, arrays of delimiters, ignore_empty, match_mode,
+  pad_with default `#N/A`; texts), `TEXTBEFORE`/`TEXTAFTER` (instance, negative from the
+  end, match_mode, match_end, if_not_found; an empty delimiter matches at the start / end;
+  instance 0 or beyond the length `#VALUE!`; element-wise over a text array, array
+  functions so a delimiter array is not lifted), `REGEXTEST`, `REGEXEXTRACT` (return mode
+  0 first, 1 all in a column, 2 groups in a row), `REGEXREPLACE` (occurrence 0 all, n-th,
+  negative from the end; `$1`/`${name}`) with Rust `regex` syntax, `case_sensitivity` 1 =
+  ignore case, invalid patterns `#VALUE!`. `REGEXTEST`/`REGEXREPLACE` are lifted.
+- `AGGREGATE(function 1..19, options 0..7, refs | array, k)` (`stats.rs`): options skip
+  nested `SUBTOTAL`/`AGGREGATE` cells (0..3), hidden rows (odd: by hand, filtered,
+  collapsed), errors (2, 3, 6, 7); arrays (not references) are taken whole.
+  `Lookup::is_subtotal` also counts `AGGREGATE(` formulas, so `SUBTOTAL` skips them too.
 
 Functions are registered in a table (name -> arity + implementation), so new functions can be
 added without touching the parser. Each also has an argument list in `SIGNATURES` (checked
@@ -690,6 +714,32 @@ Opening and saving:
 - Quitting (`Ctrl+Q`) or opening another file with unsaved changes shows a warning; pressing the
   same key again directly afterwards discards the changes.
 - The status line shows the file name and `[+]` when there are unsaved changes.
+- Setting `backup_on_save` (default `false`): before saving, the existing file is copied to
+  `<file>.bak` (a failure is reported after "Saved …", the save goes on).
+
+### Autosave and recovery
+
+Decided 2026-12-16, like the usual AutoRecover. Setting `autosave_minutes` (default 5, 0 =
+off, at most 120; Settings dialog "Autosave (min)").
+
+- `App::tick` runs before every wait for input: after a change (history version differs
+  from the last autosave, workbook modified) an autosave is scheduled `autosave_minutes`
+  later; the main loop waits at most until then (`App::timeout` is the minimum of the key
+  sequence timeout and the autosave; a wake-up for the autosave does not end a pending key
+  sequence, `sequence_timed_out`). Due: `autosave_now` writes the workbook (YAML with a
+  first line `# calcrs autosave of <path>`) atomically to the recovery file
+  `<config dir>/autosave/<stem>-<FNV-1a of the absolute path>.sheet.yaml`, or
+  `untitled-<pid>.sheet.yaml` without a file name — never over the workbook. Errors go to
+  the status line once per change.
+- The recovery file is removed when the document is saved, replaced (new, open, recover)
+  or the app quits (also when discarding): it only survives a crash.
+- On opening a file (also at startup) and at startup without a file
+  (`App::check_recovery`), a recovery file is reported ("Unsaved changes from … were
+  autosaved: File › Recover autosave"): for a file, its recovery file when not older than
+  the file; without one, the newest `untitled-<pid>` of a process that no longer runs
+  (`/proc/<pid>`). File › Recover autosave (`<leader> e r`, `recover_autosave`; refused
+  with unsaved changes) loads it as the document with the same path, marked modified
+  (`History::mark_unsaved`); a foreign untitled file is deleted after loading.
 
 ### CSV export
 
@@ -783,7 +833,8 @@ Decided 2026-12-15. A dedicated import/export of ranges and sheets as CSV, YAML 
 - `config.yaml` keys: `theme` (default `default`), `undo_limit` (1000), `key_timeout_ms` (1000),
   `leader` (`ctrl+space`), `number` (`decimal_separator` `.`, `thousands_separator` `,`,
   `currency_symbol` `$`, `currency_position` `before`, `date_format` `yyyy-mm-dd`),
-  `system_clipboard` (`true`), `mouse` (`true`), `autocomplete` (`true`), `keymap`.
+  `system_clipboard` (`true`), `mouse` (`true`), `autocomplete` (`true`),
+  `autosave_minutes` (5), `backup_on_save` (`false`), `keymap`.
   All optional.
 - Loading config never stops the app: an invalid `config.yaml`, a missing or invalid theme, or bad
   key bindings are reported in the status line at startup, and defaults are used for the broken
@@ -797,7 +848,7 @@ dialog keymap) edits the settings of `config.yaml` except the key bindings: them
 case; refused when it is not a valid key, is a plain character, or is bound on its own in
 navigate mode, e.g. `ctrl+s`; `keymap::check_leader`), decimal and thousands separator, currency
 symbol (text, shown quoted) and position, date format, undo steps, key timeout (100..10000
-ms), system clipboard, mouse and autocomplete. `left`/`right`/`space` change a choice, typed characters go into
+ms), system clipboard, mouse, autocomplete, autosave minutes (0..120) and backup on save. `left`/`right`/`space` change a choice, typed characters go into
 the text fields (digits only for numbers), `backspace` deletes, `enter` saves, `esc`
 cancels. A preview line shows a number, an amount and a date with the chosen settings (or
 what is wrong with them).
@@ -830,12 +881,13 @@ No vim-style text editing. There are distinct modes, shown in the status line:
 - **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE` / `SETTINGS` /
   `CHART SETUP` / `EXPORT` / `IMPORT` / `NAMES` / `NAME` / `REPLACE` / `FILTER` /
   `VALIDATION` / `PICK` / `PRINT` / `PIVOT` / `DUPLICATES` / `SPLIT` / `CALCULATION` /
-  `TABLE` / `GOAL SEEK` / `SOLVER`): the Format dialog, the range manager (see "Formatting"), the Sort
+  `TABLE` / `GOAL SEEK` / `SOLVER` / `SUBTOTALS`): the Format dialog, the range manager (see "Formatting"), the Sort
   dialog (see "Sorting"), the conditional formats manager and rule dialog (see "Conditional
   formatting"), the Settings dialog, the Chart dialog (see "Charts"), import/export, the
   name manager and name dialog, Find & Replace, the AutoFilter column dialog, the
   validation dialog, the list picker, the Print dialog, the pivot table dialog, remove
-  duplicates, text to columns, calculation options, tables, goal seek and the solver.
+  duplicates, text to columns, calculation options, tables, goal seek, the solver and
+  subtotals.
 - **Chart** (status `CHART`, keymap `chart`): a selected chart is moved and resized (see
   "Charts").
 - **Prompt**: one-line input in the status line (file name for Save as / Open, sheet name for
@@ -904,7 +956,8 @@ layer. Current actions:
   `collapse_group`, `expand_group`,
   `new_conditional_rule`, `new_chart`, `select_chart`, `edit_chart`, `delete_chart`,
   `copy_chart`, `paste_chart`, `duplicate_chart`, `export_chart`, `format_painter`,
-  `split_panes`, `next_pane`, `prev_pane`,
+  `split_panes`, `next_pane`, `prev_pane`, `recover_autosave`, `subtotals`,
+  `remove_subtotals`,
   `next_sheet`, `prev_sheet` (both wrap around), `move_left/right/up/down`, `page_up`,
   `page_down`, `select_left/right/up/down`, `clear_selection`, `goto_row_start`,
   `goto_first_cell`, `edit_cell`, `clear_cell` (clears the selection's contents), `menu` (opens
@@ -942,7 +995,8 @@ convert to range, `d g` / `d o` goal seek / solver, `d c` calculation options, `
 refresh links, `z g` / `z G` / `z x` / `z X` / `z -` / `z +` group rows / group columns /
 ungroup rows / ungroup columns / collapse / expand, `o` settings, `q` quit, `g` first cell, `m` menu, `s n` / `s l` / `s h` new / next / previous
 sheet, `s r` rename, `s d` delete, `s H` / `s L` move sheet left / right, `s f` / `s t` / `s c`
-freeze panes / top row / first column, `s s` split panes, `v p` format painter, `p n` / `p s` / `p e` / `p d` new / select / edit /
+freeze panes / top row / first column, `s s` split panes, `v p` format painter, `e r` recover autosave, `d +` / `d -` subtotals /
+remove subtotals, `p n` / `p s` / `p e` / `p d` new / select / edit /
 delete chart, `p c` / `p v` / `p u` / `p p` copy / paste / duplicate / export chart, `:`
 command line. Chart: arrows move, `shift+left/right` narrower/wider, `shift+up/down`
 shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` delete,
@@ -1366,6 +1420,31 @@ words cut) and do not spill; numbers, booleans and errors never wrap.
   fill by height.
 - File: style key `wrap: true`; per sheet `row_heights: { 4: 3 }` (row number from 1 ->
   lines, 1..=20).
+
+### Subtotals
+
+Decided 2026-12-16, like the usual Data › Subtotal. Data › Subtotals… (`<leader> d +`,
+action `subtotals`, mode `SUBTOTALS`, `SubtotalDialog`): the list of `sort_target` (first
+row = header), At each change in (column, preset with the cursor's), Use function
+(`SUBTOTAL_FUNCS`: Sum 9, Count 3, Average 1, Max 4, Min 5, Product 6, Count numbers 2,
+StdDev 7, StdDevp 8, Var 10, Varp 11, with the label words Total, Count, Average, ...),
+Replace current subtotals (default on), Add subtotal to (check boxes, preset with columns
+whose first data cell is a number, else the last column; the grouping column never).
+
+- OK (`App::apply_subtotals`): with replace, old subtotal rows go first
+  (`strip_subtotals`); groups are runs of equal displayed values (without case) in the
+  grouping column; a row is inserted after each group (from the bottom up) and one for the
+  grand total, through `App::apply_shift` (the shifting part of `insert_delete`: the
+  sheet's content moves, formulas on other sheets, names, pivot sources and charts follow,
+  with ops). Subtotal rows: `<value> <word>` in the grouping column (`'` before text
+  starting with `=`), `=SUBTOTAL(code,B2:B3)` in each chosen column, bold; the grand total
+  row `Grand <word>` over all rows of the list (nested subtotals are skipped by
+  `SUBTOTAL`). Outline groups: all rows above the grand total, and each group's detail
+  rows (groups inside the list are replaced). One undo step: one `Op::SetSheetContent`
+  (snapshots before and after) plus the ops for other sheets; the list is selected.
+- Data › Remove subtotals (`<leader> d -`, `remove_subtotals`): deletes the list's rows
+  that hold a `SUBTOTAL(` formula and the outline groups inside it; one undo step; "No
+  subtotals here" otherwise.
 
 ### Remove duplicates
 
@@ -1904,7 +1983,7 @@ Concept (2026-12-09), implemented.
 ### Menu
 
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Import…, Export…, Export CSV…,
-  Print to PDF…, Command…, Settings…, Quit), **Edit** (Undo, Redo, Cut, Copy,
+  Print to PDF…, Recover autosave, Command…, Settings…, Quit), **Edit** (Undo, Redo, Cut, Copy,
   Paste, Paste content only, Paste format only, Format painter, Insert rows, Insert
   columns, Delete rows,
   Delete columns, Edit cell, Clear contents, Fill down, Fill right, Fill down by series, Fill
@@ -1916,7 +1995,8 @@ Concept (2026-12-09), implemented.
   width, Wrap text, Merge cells, Merge and center, Unmerge cells, Row taller, Row shorter,
   Auto row height, Border outline, Borders all,
   Border bottom, No borders, Hide rows, Hide columns, Unhide, Unhide all), **Data** (Sort ascending, Sort
-  descending, Sort…, Remove duplicates…, Text to columns…, AutoFilter on/off, Filter
+  descending, Sort…, Remove duplicates…, Text to columns…, Subtotals…, Remove subtotals,
+  AutoFilter on/off, Filter
   column…, Clear filters | Format as table…, Convert table to range, Pivot table…, Edit
   pivot table…, Refresh pivot tables, Delete pivot table | Group rows, Group columns,
   Ungroup rows, Ungroup columns, Collapse group, Expand group | Goal seek…, Solver…,

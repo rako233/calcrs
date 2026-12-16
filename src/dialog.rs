@@ -1256,6 +1256,70 @@ impl DedupDialog {
   }
 }
 
+/// Subtotal functions: name in the dialog, `SUBTOTAL` code, label word (`East Total`).
+pub const SUBTOTAL_FUNCS: [(&str, u8, &str); 11] = [
+  ("Sum", 9, "Total"),
+  ("Count", 3, "Count"),
+  ("Average", 1, "Average"),
+  ("Max", 4, "Max"),
+  ("Min", 5, "Min"),
+  ("Product", 6, "Product"),
+  ("Count numbers", 2, "Count"),
+  ("StdDev", 7, "StdDev"),
+  ("StdDevp", 8, "StdDevp"),
+  ("Var", 10, "Var"),
+  ("Varp", 11, "Varp"),
+];
+
+/// Data › Subtotals: the range (first row = header), the column whose changes start a new
+/// group, the function, the columns that get subtotals, whether old subtotals are replaced.
+#[derive(Debug, Clone)]
+pub struct SubtotalDialog {
+  pub lo: CellAddr,
+  pub hi: CellAddr,
+  /// Column offset in the range.
+  pub at: usize,
+  /// Index into `SUBTOTAL_FUNCS`.
+  pub func: usize,
+  /// Per column: header text and whether it gets a subtotal.
+  pub cols: Vec<(String, bool)>,
+  pub replace: bool,
+  /// Focused line: 0 at each change in, 1 function, 2 replace, 3.. the columns.
+  pub cursor: usize,
+}
+
+impl SubtotalDialog {
+  pub fn name(&self, i: usize) -> String {
+    match &self.cols[i].0 {
+      t if !t.trim().is_empty() => t.clone(),
+      _ => format!(
+        "Column {}",
+        crate::address::col_to_letters(self.lo.col + i as u32)
+      ),
+    }
+  }
+
+  pub fn move_cursor(&mut self, step: isize) {
+    let n = (self.cols.len() + 3) as isize;
+    self.cursor = (self.cursor as isize + step).rem_euclid(n) as usize;
+  }
+
+  /// Left/right/space: cycle the column or function, toggle the switches.
+  pub fn change(&mut self, step: isize) {
+    let cycle = |i: usize, n: usize| (i as isize + step).rem_euclid(n as isize) as usize;
+    match self.cursor {
+      0 => self.at = cycle(self.at, self.cols.len()),
+      1 => self.func = cycle(self.func, SUBTOTAL_FUNCS.len()),
+      2 => self.replace = !self.replace,
+      k => {
+        if let Some(c) = self.cols.get_mut(k - 3) {
+          c.1 = !c.1;
+        }
+      }
+    }
+  }
+}
+
 /// How text to columns splits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Split {
@@ -2148,6 +2212,7 @@ pub struct SettingsDialog {
   /// Text of the number fields while typing.
   pub undo_text: String,
   pub timeout_text: String,
+  pub autosave_text: String,
   pub field: usize,
 }
 
@@ -2175,7 +2240,9 @@ impl SettingsDialog {
   pub const CLIPBOARD: usize = 9;
   pub const MOUSE: usize = 10;
   pub const AUTOCOMPLETE: usize = 11;
-  pub const FIELDS: usize = 12;
+  pub const AUTOSAVE: usize = 12;
+  pub const BACKUP: usize = 13;
+  pub const FIELDS: usize = 14;
 
   pub fn new(config: Config, themes: Vec<String>) -> Self {
     let mut themes = themes;
@@ -2185,6 +2252,7 @@ impl SettingsDialog {
     Self {
       undo_text: config.undo_limit.to_string(),
       timeout_text: config.key_timeout_ms.to_string(),
+      autosave_text: config.autosave_minutes.to_string(),
       config,
       themes,
       field: 0,
@@ -2223,6 +2291,7 @@ impl SettingsDialog {
       Self::CLIPBOARD => self.config.system_clipboard = !self.config.system_clipboard,
       Self::MOUSE => self.config.mouse = !self.config.mouse,
       Self::AUTOCOMPLETE => self.config.autocomplete = !self.config.autocomplete,
+      Self::BACKUP => self.config.backup_on_save = !self.config.backup_on_save,
       _ => {}
     }
   }
@@ -2233,6 +2302,7 @@ impl SettingsDialog {
       Self::LEADER => Some(&mut self.config.leader),
       Self::UNDO => Some(&mut self.undo_text),
       Self::TIMEOUT => Some(&mut self.timeout_text),
+      Self::AUTOSAVE => Some(&mut self.autosave_text),
       _ => None,
     }
   }
@@ -2240,7 +2310,7 @@ impl SettingsDialog {
   /// A typed character goes into the focused text field (digits only for numbers); space
   /// elsewhere changes the choice.
   pub fn type_char(&mut self, c: char) {
-    let numeric = matches!(self.field, Self::UNDO | Self::TIMEOUT);
+    let numeric = matches!(self.field, Self::UNDO | Self::TIMEOUT | Self::AUTOSAVE);
     match self.text() {
       Some(t) if !numeric || c.is_ascii_digit() => t.push(c),
       Some(_) => {}
@@ -2266,6 +2336,10 @@ impl SettingsDialog {
       .timeout_text
       .parse()
       .map_err(|_| "Key timeout must be a number".to_string())?;
+    c.autosave_minutes = self
+      .autosave_text
+      .parse()
+      .map_err(|_| "Autosave must be a number of minutes".to_string())?;
     c.leader = c.leader.trim().to_ascii_lowercase();
     check_config(&c)?;
     Ok(c)
@@ -2635,10 +2709,12 @@ mod tests {
     d.move_field(1);
     assert_eq!(d.field, SettingsDialog::AUTOCOMPLETE);
     d.move_field(1);
+    assert_eq!(d.field, SettingsDialog::AUTOSAVE);
+    d.move_field(2);
     assert_eq!(d.field, SettingsDialog::THEME);
     d.change(-1);
     d.move_field(-1);
     d.change(1);
-    assert!(!d.config.autocomplete);
+    assert!(d.config.backup_on_save);
   }
 }

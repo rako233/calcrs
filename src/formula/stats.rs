@@ -822,6 +822,138 @@ pub fn expon_dist(ctx: &Ctx, args: &[Expr]) -> R {
   })
 }
 
+// ---- AGGREGATE
+
+/// AGGREGATE(function, options, ref1, ...) / AGGREGATE(function, options, array, k):
+/// functions 1..13 (`AVERAGE`, `COUNT`, `COUNTA`, `MAX`, `MIN`, `PRODUCT`, `STDEV.S`,
+/// `STDEV.P`, `SUM`, `VAR.S`, `VAR.P`, `MEDIAN`, `MODE.SNGL`) over references, 14..19
+/// (`LARGE`, `SMALL`, `PERCENTILE.INC`, `QUARTILE.INC`, `PERCENTILE.EXC`, `QUARTILE.EXC`)
+/// over one array with k. Options: 0..3 skip nested `SUBTOTAL`/`AGGREGATE` cells, 1/3/5/7
+/// hidden rows (by hand, filtered or in collapsed groups), 2/3/6/7 errors; 4 nothing.
+pub fn aggregate(ctx: &Ctx, args: &[Expr]) -> R {
+  let f = int(ctx, &args[0])?;
+  let opt = match args.get(1).map(|e| ctx.eval(e)) {
+    None | Some(Value::Empty) => 0.0,
+    Some(v) => v.as_number()?.trunc(),
+  };
+  if !(1.0..=19.0).contains(&f) || !(0.0..=7.0).contains(&opt) {
+    return Err(ErrorKind::Value);
+  }
+  let opt = opt as u8;
+  let (skip_hidden, skip_errors, skip_nested) =
+    (opt % 2 == 1, matches!(opt, 2 | 3 | 6 | 7), opt <= 3);
+  let refs = if f >= 14.0 {
+    if args.len() != 4 {
+      return Err(ErrorKind::Value);
+    }
+    &args[2..3]
+  } else {
+    &args[2..]
+  };
+  let mut values = Vec::new();
+  for a in refs {
+    match ctx.reference(a) {
+      Some(Ok((id, lo, hi))) => {
+        for row in lo.row..=hi.row {
+          if skip_hidden && ctx.book.row_hidden(id, row) {
+            continue;
+          }
+          for col in lo.col..=hi.col {
+            let at = crate::address::CellAddr::new(col, row);
+            if skip_nested && ctx.book.is_subtotal(id, at) {
+              continue;
+            }
+            values.push(ctx.book.value(id, at));
+          }
+        }
+      }
+      Some(Err(e)) => return Err(e),
+      None => values.extend(ctx.eval_array(a).values),
+    }
+  }
+  if let Some(e) = values.iter().find_map(|v| match v {
+    Value::Error(e) => Some(*e),
+    _ => None,
+  }) && !skip_errors
+  {
+    return Err(e);
+  }
+  let filled = values
+    .iter()
+    .filter(|v| !matches!(v, Value::Empty | Value::Error(_)))
+    .count();
+  let mut v: Vec<f64> = values
+    .iter()
+    .filter_map(|v| match v {
+      Value::Number(n) => Some(*n),
+      _ => None,
+    })
+    .collect();
+  v.sort_by(f64::total_cmp);
+  let n = v.len() as f64;
+  let var = |sample: bool| -> Result<f64, ErrorKind> {
+    let d = if sample { n - 1.0 } else { n };
+    if d <= 0.0 {
+      return Err(ErrorKind::Div0);
+    }
+    Ok(devsq_of(&v) / d)
+  };
+  let k = || match args.get(3) {
+    Some(e) => num(ctx, e),
+    None => Err(ErrorKind::Value),
+  };
+  match f as u8 {
+    1 if v.is_empty() => Err(ErrorKind::Div0),
+    1 => ok(mean(&v)),
+    2 => ok(n),
+    3 => ok(filled as f64),
+    4 => ok(v.last().copied().unwrap_or(0.0)),
+    5 => ok(v.first().copied().unwrap_or(0.0)),
+    6 => ok(v.iter().product()),
+    7 => ok(var(true)?.sqrt()),
+    8 => ok(var(false)?.sqrt()),
+    9 => ok(v.iter().sum()),
+    10 => ok(var(true)?),
+    11 => ok(var(false)?),
+    12 if v.is_empty() => Err(ErrorKind::Num),
+    12 => ok(at_position(&v, (n - 1.0) / 2.0)),
+    13 => {
+      let mut best: Option<(f64, usize)> = None;
+      for x in values.iter().filter_map(|v| match v {
+        Value::Number(n) => Some(*n),
+        _ => None,
+      }) {
+        let c = v.iter().filter(|y| **y == x).count();
+        if c > 1 && best.is_none_or(|(_, b)| c > b) {
+          best = Some((x, c));
+        }
+      }
+      best.map(|(x, _)| Value::Number(x)).ok_or(ErrorKind::NA)
+    }
+    14 | 15 => {
+      let k = k()?.ceil();
+      need(k >= 1.0 && k <= n)?;
+      ok(if f == 14.0 {
+        v[(n - k) as usize]
+      } else {
+        v[k as usize - 1]
+      })
+    }
+    16 => percentile_inc(&v, k()?),
+    17 => {
+      let q = k()?.trunc();
+      need((0.0..=4.0).contains(&q))?;
+      percentile_inc(&v, q / 4.0)
+    }
+    18 => percentile_exc(&v, k()?),
+    _ => {
+      let q = k()?.trunc();
+      need((1.0..=3.0).contains(&q))?;
+      percentile_exc(&v, q / 4.0)
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

@@ -27,6 +27,11 @@ pub fn call(ctx: &Ctx, name: &str, args: &[Expr]) -> Grid {
     "CHOOSEROWS" => choose(ctx, args, true),
     "TOCOL" => to_line(ctx, args, true),
     "TOROW" => to_line(ctx, args, false),
+    "XLOOKUP" => xlookup(ctx, args),
+    "TEXTSPLIT" => textsplit(ctx, args),
+    "TEXTBEFORE" => text_around(ctx, args, true),
+    "TEXTAFTER" => text_around(ctx, args, false),
+    "REGEXEXTRACT" => regexextract(ctx, args),
     _ => Err(ErrorKind::Name),
   };
   r.unwrap_or_else(Grid::error)
@@ -353,4 +358,272 @@ fn to_line(ctx: &Ctx, args: &[Expr], column: bool) -> Result<Grid, ErrorKind> {
       values,
     }
   })
+}
+// ---- lookup and text (sixth set)
+
+/// An optional argument: missing or omitted (`F(a,,c)`) is `None`.
+fn given(args: &[Expr], i: usize) -> Option<&Expr> {
+  args
+    .get(i)
+    .filter(|e| !matches!(e, Expr::Lit(Value::Empty)))
+}
+
+/// XLOOKUP(lookup_value, lookup_array, return_array, [if_not_found], [match_mode],
+/// [search_mode]): the row (vertical lookup array) or column (horizontal) of the return
+/// array where the value is found; several lookup values give one result each.
+fn xlookup(ctx: &Ctx, args: &[Expr]) -> Result<Grid, ErrorKind> {
+  let needles = ctx.eval_array(&args[0]);
+  let keys = ctx.grid(&args[1])?;
+  let results = ctx.grid(&args[2])?;
+  let list = keys.vector().ok_or(ErrorKind::Value)?;
+  let vertical = keys.cols == 1;
+  if (vertical && results.rows != list.len()) || (!vertical && results.cols != list.len()) {
+    return Err(ErrorKind::Value);
+  }
+  let (m, s) = super::functions::x_modes(opt_num(ctx, args, 4, 0.0)?, opt_num(ctx, args, 5, 1.0)?)?;
+  let not_found = given(args, 3).map(|e| ctx.eval(e));
+  let one = |v: &Value| -> Grid {
+    if let Value::Error(e) = v {
+      return Grid::error(*e);
+    }
+    match super::functions::xfind(v, list, m, s) {
+      Some(i) if vertical => Grid {
+        rows: 1,
+        cols: results.cols,
+        values: (0..results.cols)
+          .map(|c| results.get(i, c).clone())
+          .collect(),
+      },
+      Some(i) => Grid {
+        rows: results.rows,
+        cols: 1,
+        values: (0..results.rows)
+          .map(|r| results.get(r, i).clone())
+          .collect(),
+      },
+      None => not_found
+        .clone()
+        .map_or(Grid::error(ErrorKind::NA), Grid::scalar),
+    }
+  };
+  if needles.is_scalar() {
+    return Ok(one(&needles.first()));
+  }
+  Ok(Grid {
+    rows: needles.rows,
+    cols: needles.cols,
+    values: needles.values.iter().map(|v| one(v).first()).collect(),
+  })
+}
+
+/// Delimiter texts of an argument (a text or an array of texts); omitted: none.
+fn delimiters(ctx: &Ctx, e: Option<&Expr>) -> Result<Vec<Vec<char>>, ErrorKind> {
+  let Some(e) = e else { return Ok(Vec::new()) };
+  let g = ctx.eval_array(e);
+  g.values
+    .iter()
+    .map(|v| match v {
+      Value::Error(e) => Err(*e),
+      v => Ok(v.as_text()?.chars().collect()),
+    })
+    .collect()
+}
+
+/// Whether two characters are equal (without case when `fold`).
+fn same(a: char, b: char, fold: bool) -> bool {
+  a == b || (fold && a.to_lowercase().eq(b.to_lowercase()))
+}
+
+/// The delimiter matches in `text`: leftmost, the longest delimiter at a place, not
+/// overlapping; empty delimiters never match.
+fn delimiter_matches(text: &[char], delims: &[Vec<char>], fold: bool) -> Vec<(usize, usize)> {
+  let mut out = Vec::new();
+  let mut i = 0;
+  while i < text.len() {
+    let hit = delims
+      .iter()
+      .filter(|d| !d.is_empty() && i + d.len() <= text.len())
+      .filter(|d| d.iter().zip(&text[i..]).all(|(a, b)| same(*a, *b, fold)))
+      .map(Vec::len)
+      .max();
+    match hit {
+      Some(n) => {
+        out.push((i, i + n));
+        i += n;
+      }
+      None => i += 1,
+    }
+  }
+  out
+}
+
+fn split_text(text: &[char], delims: &[Vec<char>], fold: bool) -> Vec<String> {
+  let mut out = Vec::new();
+  let mut start = 0;
+  for (s, e) in delimiter_matches(text, delims, fold) {
+    out.push(text[start..s].iter().collect());
+    start = e;
+  }
+  out.push(text[start..].iter().collect());
+  out
+}
+
+/// Match mode argument: 0 case-sensitive (default), 1 not.
+fn fold_arg(ctx: &Ctx, args: &[Expr], i: usize) -> Result<bool, ErrorKind> {
+  match opt_num(ctx, args, i, 0.0)?.trunc() {
+    0.0 => Ok(false),
+    1.0 => Ok(true),
+    _ => Err(ErrorKind::Value),
+  }
+}
+
+/// TEXTSPLIT(text, col_delimiter, [row_delimiter], [ignore_empty], [match_mode],
+/// [pad_with]): the text split into rows and columns (texts); short rows padded with
+/// `pad_with` (default `#N/A`).
+fn textsplit(ctx: &Ctx, args: &[Expr]) -> Result<Grid, ErrorKind> {
+  let t: Vec<char> = ctx.eval(&args[0]).as_text()?.chars().collect();
+  let cols = delimiters(ctx, given(args, 1))?;
+  let rows = delimiters(ctx, given(args, 2))?;
+  if cols.iter().chain(&rows).all(Vec::is_empty) {
+    return Err(ErrorKind::Value);
+  }
+  let ignore = match given(args, 3) {
+    Some(e) => ctx.eval(e).as_bool()?,
+    None => false,
+  };
+  let fold = fold_arg(ctx, args, 4)?;
+  let pad = given(args, 5).map_or(Value::Error(ErrorKind::NA), |e| ctx.eval(e));
+  let mut lines = split_text(&t, &rows, fold);
+  if ignore {
+    lines.retain(|l| !l.is_empty());
+  }
+  let table: Vec<Vec<String>> = lines
+    .iter()
+    .map(|l| {
+      let mut parts = split_text(&l.chars().collect::<Vec<_>>(), &cols, fold);
+      if ignore {
+        parts.retain(|p| !p.is_empty());
+      }
+      parts
+    })
+    .collect();
+  let width = table.iter().map(Vec::len).max().unwrap_or(0).max(1);
+  if table.is_empty() {
+    return Err(ErrorKind::Calc);
+  }
+  let mut values = Vec::with_capacity(table.len() * width);
+  for row in &table {
+    for c in 0..width {
+      values.push(row.get(c).map_or(pad.clone(), |p| Value::Text(p.clone())));
+    }
+  }
+  Ok(Grid {
+    rows: table.len(),
+    cols: width,
+    values,
+  })
+}
+
+/// TEXTBEFORE / TEXTAFTER(text, delimiter, [instance_num], [match_mode], [match_end],
+/// [if_not_found]): the text before / after the n-th delimiter (negative n: counted from
+/// the end); `match_end` treats the end (start) of the text as a delimiter. Element by
+/// element over an array of texts.
+fn text_around(ctx: &Ctx, args: &[Expr], before: bool) -> Result<Grid, ErrorKind> {
+  let texts = ctx.eval_array(&args[0]);
+  let delims = delimiters(ctx, Some(&args[1]))?;
+  let n = opt_num(ctx, args, 2, 1.0)?.trunc() as i64;
+  let fold = fold_arg(ctx, args, 3)?;
+  let match_end = opt_num(ctx, args, 4, 0.0)? != 0.0;
+  let not_found = given(args, 5).map(|e| ctx.eval(e));
+  if n == 0 || delims.is_empty() {
+    return Err(ErrorKind::Value);
+  }
+  let one = |v: &Value| -> Value {
+    let t: Vec<char> = match v {
+      Value::Error(e) => return Value::Error(*e),
+      v => match v.as_text() {
+        Ok(t) => t.chars().collect(),
+        Err(e) => return Value::Error(e),
+      },
+    };
+    if n.unsigned_abs() as usize > t.len().max(1) {
+      return Value::Error(ErrorKind::Value);
+    }
+    let piece = |s: usize, e: usize| -> Value {
+      Value::Text(if before {
+        t[..s].iter().collect()
+      } else {
+        t[e..].iter().collect()
+      })
+    };
+    // An empty delimiter matches right at the start (the end when counting back).
+    if delims.iter().any(Vec::is_empty) {
+      return if n > 0 {
+        piece(0, 0)
+      } else {
+        piece(t.len(), t.len())
+      };
+    }
+    let mut m = delimiter_matches(&t, &delims, fold);
+    let k = if n > 0 {
+      if match_end {
+        m.push((t.len(), t.len()));
+      }
+      (n - 1) as usize
+    } else {
+      if match_end {
+        m.insert(0, (0, 0));
+      }
+      match m.len().checked_sub(n.unsigned_abs() as usize) {
+        Some(k) => k,
+        None => usize::MAX,
+      }
+    };
+    match m.get(k) {
+      Some(&(s, e)) => piece(s, e),
+      None => not_found.clone().unwrap_or(Value::Error(ErrorKind::NA)),
+    }
+  };
+  Ok(texts.map(one))
+}
+
+/// REGEXEXTRACT(text, pattern, [return_mode], [case_sensitivity]): the first match (mode
+/// 0), all matches in a column (1), or the capture groups of the first match in a row (2;
+/// the whole match without groups); `#N/A` without a match.
+fn regexextract(ctx: &Ctx, args: &[Expr]) -> Result<Grid, ErrorKind> {
+  let t = ctx.eval(&args[0]).as_text()?;
+  let re = super::functions::regex_arg(ctx, &args[1], args.get(3))?;
+  let text = |s: &str| Value::Text(s.to_string());
+  match opt_num(ctx, args, 2, 0.0)?.trunc() {
+    0.0 => Ok(Grid::scalar(text(
+      re.find(&t).ok_or(ErrorKind::NA)?.as_str(),
+    ))),
+    1.0 => {
+      let all: Vec<Value> = re.find_iter(&t).map(|m| text(m.as_str())).collect();
+      if all.is_empty() {
+        return Err(ErrorKind::NA);
+      }
+      Ok(Grid {
+        rows: all.len(),
+        cols: 1,
+        values: all,
+      })
+    }
+    2.0 => {
+      let c = re.captures(&t).ok_or(ErrorKind::NA)?;
+      let groups: Vec<Value> = if c.len() > 1 {
+        (1..c.len())
+          .map(|i| text(c.get(i).map_or("", |m| m.as_str())))
+          .collect()
+      } else {
+        vec![text(c.get(0).map_or("", |m| m.as_str()))]
+      };
+      Ok(Grid {
+        rows: 1,
+        cols: groups.len(),
+        values: groups,
+      })
+    }
+    _ => Err(ErrorKind::Value),
+  }
 }

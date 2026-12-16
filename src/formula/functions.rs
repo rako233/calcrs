@@ -110,7 +110,9 @@ static FUNCTIONS: &[Def] = &[
   // Lookup
   def("VLOOKUP", 3, Some(4), vlookup),
   def("HLOOKUP", 3, Some(4), hlookup),
-  def("XLOOKUP", 3, Some(4), xlookup),
+  def("XLOOKUP", 3, Some(6), in_eval),
+  def("XMATCH",  2, Some(4), xmatch),
+  def("LOOKUP",  2, Some(3), lookup),
   def("MATCH",   2, Some(3), match_),
   def("INDEX",   2, Some(3), index),
   def("IFERROR", 2, Some(2), iferror),
@@ -261,6 +263,13 @@ static FUNCTIONS: &[Def] = &[
   def("TRANSPOSE",  1, Some(1), in_eval),
   def("UNIQUE",     1, Some(3), in_eval),
   def("SORT",       1, Some(4), in_eval),
+  def("TEXTSPLIT",  2, Some(6), in_eval),
+  def("TEXTBEFORE", 2, Some(6), in_eval),
+  def("TEXTAFTER",  2, Some(6), in_eval),
+  def("REGEXEXTRACT", 2, Some(4), in_eval),
+  def("REGEXTEST",  2, Some(3), regextest),
+  def("REGEXREPLACE", 3, Some(5), regexreplace),
+  def("AGGREGATE",  3, N,       stats::aggregate),
   def("SORTBY",     2, N,       in_eval),
   def("FILTER",     2, Some(3), in_eval),
   def("VSTACK",     1, N,       in_eval),
@@ -353,7 +362,16 @@ static SIGNATURES: &[(&str, &str)] = &[
   ("MINIFS", "min_range, criteria_range1, criteria1, ..."),
   ("VLOOKUP", "value, table, column, [approximate]"),
   ("HLOOKUP", "value, table, row, [approximate]"),
-  ("XLOOKUP", "value, lookup_range, return_range, [if_not_found]"),
+  ("XLOOKUP", "lookup_value, lookup_array, return_array, [if_not_found], [match_mode], [search_mode]"),
+  ("XMATCH", "lookup_value, lookup_array, [match_mode], [search_mode]"),
+  ("LOOKUP", "lookup_value, lookup_vector, [result_vector]"),
+  ("TEXTSPLIT", "text, col_delimiter, [row_delimiter], [ignore_empty], [match_mode], [pad_with]"),
+  ("TEXTBEFORE", "text, delimiter, [instance_num], [match_mode], [match_end], [if_not_found]"),
+  ("TEXTAFTER", "text, delimiter, [instance_num], [match_mode], [match_end], [if_not_found]"),
+  ("REGEXEXTRACT", "text, pattern, [return_mode], [case_sensitivity]"),
+  ("REGEXTEST", "text, pattern, [case_sensitivity]"),
+  ("REGEXREPLACE", "text, pattern, replacement, [occurrence], [case_sensitivity]"),
+  ("AGGREGATE", "function_num, options, ref1, [ref2], ..."),
   ("MATCH", "value, range, [match_type]"),
   ("INDEX", "range, row, [column]"),
   ("IFERROR", "value, value_if_error"),
@@ -529,6 +547,8 @@ pub const VOLATILE: &[&str] = &["TODAY", "NOW", "OFFSET", "INDIRECT"];
 /// Functions taking single values that are applied to each element of array arguments
 /// (dynamic arrays): `=ROUND(A1:A9, 1)`, `=IF(A1:A9>0, "+", "-")` spill.
 const LIFT: &[&str] = &[
+  "REGEXTEST",
+  "REGEXREPLACE",
   "ABS",
   "ROUND",
   "ROUNDUP",
@@ -1245,22 +1265,156 @@ fn hlookup(ctx: &Ctx, args: &[Expr]) -> R {
 
 /// XLOOKUP(value, lookup_range, return_range, [if_not_found]): exact match in a row or
 /// column, the value at the same position of the return range.
-fn xlookup(ctx: &Ctx, args: &[Expr]) -> R {
-  let v = needle(ctx, &args[0])?;
-  let keys = ctx.grid(&args[1])?;
-  let results = ctx.grid(&args[2])?;
-  let list = keys.vector().ok_or(ErrorKind::Value)?;
-  let out = results.vector().ok_or(ErrorKind::Value)?;
-  if out.len() != list.len() {
+/// Equality without wildcards (XLOOKUP/XMATCH exact): numbers, booleans, text without case.
+fn plain_eq(needle: &Value, v: &Value) -> bool {
+  match (needle, v) {
+    (Value::Text(a), Value::Text(b)) => a.to_lowercase() == b.to_lowercase(),
+    (Value::Number(a), Value::Number(b)) => a == b,
+    (Value::Bool(a), Value::Bool(b)) => a == b,
+    _ => false,
+  }
+}
+
+/// The match and search modes of XLOOKUP/XMATCH, checked (`#VALUE!` otherwise).
+pub(super) fn x_modes(match_mode: f64, search_mode: f64) -> Result<(i64, i64), ErrorKind> {
+  let (m, s) = (match_mode.trunc() as i64, search_mode.trunc() as i64);
+  if !(-1..=2).contains(&m) || ![1, -1, 2, -2].contains(&s) {
     return Err(ErrorKind::Value);
   }
-  match find(&v, list, 0) {
-    Some(i) => Ok(out[i].clone()),
-    None => match args.get(3) {
-      Some(e) => Ok(ctx.eval(e)),
-      None => Err(ErrorKind::NA),
-    },
+  Ok((m, s))
+}
+
+/// XLOOKUP/XMATCH search: match mode 0 exact, -1 exact or the next smaller value, 1 exact
+/// or the next larger, 2 wildcards (`*`, `?`, `~`); search mode 1 first to last, -1 last
+/// to first, 2 / -2 binary search in ascending / descending data (searched like 1 / -1,
+/// which gives the same result on sorted data). Values of another type never match.
+pub(super) fn xfind(needle: &Value, list: &[Value], mode: i64, search: i64) -> Option<usize> {
+  let order: Vec<usize> = if search < 0 {
+    (0..list.len()).rev().collect()
+  } else {
+    (0..list.len()).collect()
+  };
+  match mode {
+    0 => order.into_iter().find(|&i| plain_eq(needle, &list[i])),
+    2 => order.into_iter().find(|&i| lookup_eq(needle, &list[i])),
+    m => {
+      if let Some(i) = order.iter().copied().find(|&i| plain_eq(needle, &list[i])) {
+        return Some(i);
+      }
+      // `lookup_cmp` compares the list value with the needle.
+      let want = if m < 0 {
+        Ordering::Less
+      } else {
+        Ordering::Greater
+      };
+      let mut best: Option<usize> = None;
+      for i in order {
+        if lookup_cmp(needle, &list[i]) != Some(want) {
+          continue;
+        }
+        let closer = best.is_none_or(|b| compare(&list[i], &list[b]).ok() == Some(want.reverse()));
+        if closer {
+          best = Some(i);
+        }
+      }
+      best
+    }
   }
+}
+
+/// XMATCH(lookup_value, lookup_array, [match_mode], [search_mode]): the 1-based position.
+fn xmatch(ctx: &Ctx, args: &[Expr]) -> R {
+  let v = needle(ctx, &args[0])?;
+  let g = ctx.grid(&args[1])?;
+  let list = g.vector().ok_or(ErrorKind::Value)?;
+  let opt = |i: usize, d: f64| match args.get(i).map(|e| ctx.eval(e)) {
+    None | Some(Value::Empty) => Ok(d),
+    Some(v) => v.as_number(),
+  };
+  let (m, s) = x_modes(opt(2, 0.0)?, opt(3, 1.0)?)?;
+  let i = xfind(&v, list, m, s).ok_or(ErrorKind::NA)?;
+  Ok(Value::Number(i as f64 + 1.0))
+}
+
+/// LOOKUP(value, lookup_vector, [result_vector]): approximate match (largest value <= the
+/// value in an ascending list) like `MATCH` type 1; without a result vector the array form:
+/// search the first row of a wider than tall array (else the first column), return from
+/// the last row (column).
+fn lookup(ctx: &Ctx, args: &[Expr]) -> R {
+  let v = needle(ctx, &args[0])?;
+  let g = ctx.grid(&args[1])?;
+  let (keys, results): (Vec<Value>, Vec<Value>) = match args.get(2) {
+    Some(e) => {
+      let keys = g.vector().ok_or(ErrorKind::NA)?.to_vec();
+      (keys, ctx.grid(e)?.values)
+    }
+    None if g.cols > g.rows => (
+      (0..g.cols).map(|c| g.get(0, c).clone()).collect(),
+      (0..g.cols).map(|c| g.get(g.rows - 1, c).clone()).collect(),
+    ),
+    None => (
+      (0..g.rows).map(|r| g.get(r, 0).clone()).collect(),
+      (0..g.rows).map(|r| g.get(r, g.cols - 1).clone()).collect(),
+    ),
+  };
+  let i = find(&v, &keys, 1).ok_or(ErrorKind::NA)?;
+  results.get(i).cloned().ok_or(ErrorKind::NA)
+}
+
+/// A regular expression argument with the optional case sensitivity (0 = sensitive,
+/// default; 1 = not); an invalid pattern is `#VALUE!`.
+pub(super) fn regex_arg(
+  ctx: &Ctx,
+  pattern: &Expr,
+  case: Option<&Expr>,
+) -> Result<regex::Regex, ErrorKind> {
+  let p = text(ctx, pattern)?;
+  let insensitive = match case.map(|e| ctx.eval(e)) {
+    None | Some(Value::Empty) => false,
+    Some(v) => match v.as_number()?.trunc() {
+      0.0 => false,
+      1.0 => true,
+      _ => return Err(ErrorKind::Value),
+    },
+  };
+  regex::RegexBuilder::new(&p)
+    .case_insensitive(insensitive)
+    .size_limit(1 << 22)
+    .build()
+    .map_err(|_| ErrorKind::Value)
+}
+
+/// REGEXTEST(text, pattern, [case_sensitivity]): whether the pattern matches somewhere.
+fn regextest(ctx: &Ctx, args: &[Expr]) -> R {
+  let t = text(ctx, &args[0])?;
+  let re = regex_arg(ctx, &args[1], args.get(2))?;
+  Ok(Value::Bool(re.is_match(&t)))
+}
+
+/// REGEXREPLACE(text, pattern, replacement, [occurrence], [case_sensitivity]): replace all
+/// matches (occurrence 0), the n-th, or the n-th from the end (negative); `$1` / `${name}`
+/// insert groups.
+fn regexreplace(ctx: &Ctx, args: &[Expr]) -> R {
+  let t = text(ctx, &args[0])?;
+  let re = regex_arg(ctx, &args[1], args.get(4))?;
+  let with = text(ctx, &args[2])?;
+  let n = match args.get(3).map(|e| ctx.eval(e)) {
+    None | Some(Value::Empty) => 0,
+    Some(v) => v.as_number()?.trunc() as i64,
+  };
+  if n == 0 {
+    return Ok(Value::Text(re.replace_all(&t, with.as_str()).into_owned()));
+  }
+  let caps: Vec<regex::Captures> = re.captures_iter(&t).collect();
+  let k = if n > 0 { n - 1 } else { caps.len() as i64 + n };
+  let Some(c) = usize::try_from(k).ok().and_then(|k| caps.get(k)) else {
+    return Ok(Value::Text(t));
+  };
+  let m = c.get(0).expect("whole match");
+  let mut out = t[..m.start()].to_string();
+  c.expand(&with, &mut out);
+  out.push_str(&t[m.end()..]);
+  Ok(Value::Text(out))
 }
 
 /// MATCH(value, range, [type]): 1-based position (type 1 default, 0 exact, -1 descending).

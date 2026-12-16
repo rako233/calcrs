@@ -194,6 +194,7 @@ dependencies = [
  "png",
  "ratatui",
  "ratatui-image",
+ "regex",
  "serde",
  "serde_json",
  "serde_norway",

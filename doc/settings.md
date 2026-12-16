@@ -18,6 +18,8 @@
 | System clipboard | on/off: copy also to the system clipboard (OSC 52) |
 | Mouse | on/off: click cells and menus, scroll, drag charts, right-click context menu. While on, the terminal's text selection, middle-click paste and right-click menu need `Shift` |
 | Autocomplete | on/off: suggest the rest of a text from the column while typing (see [Autocomplete](editing.md#autocomplete)) |
+| Autosave (min) | minutes between autosaves of unsaved changes into a recovery file, 0 = off, at most 120 (see [Autosave](data-and-files.md#autosave-and-recovery)) |
+| Backup on save | on/off: keep the previous version as `<file>.bak` when saving |
 
 A preview line shows a number, an amount and a date with your choices. `Enter` saves and
 applies everything immediately, `Esc` cancels (and restores the previous theme).
@@ -33,7 +35,8 @@ key bindings stay.
 | debug (`cargo run` during development) | `dev-config/` in the source folder |
 | any, when set | `$CALCRS_CONFIG_DIR` |
 
-It contains `config.yaml` and the folder `themes/`. A config folder from the app's former
+It contains `config.yaml`, the folder `themes/` and the folder `autosave/` (recovery files
+of unsaved changes, see [Autosave](data-and-files.md#autosave-and-recovery)). A config folder from the app's former
 name (`~/.config/sheet/`) is copied to `~/.config/calcrs/` on the first start.
 
 On the first start a fully commented `config.yaml` is created that also lists all default

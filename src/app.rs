@@ -13,7 +13,8 @@ use crate::config::{self, Settings};
 use crate::date;
 use crate::dialog::{
   CalcDialog, DedupDialog, FilterDialog, GoalSeekDialog, PivotDialog, PrintDialog, ReplaceDialog,
-  ReplaceScope, SolveGoal, SolverDialog, SplitDialog, TableDialog, ValidationDialog,
+  ReplaceScope, SUBTOTAL_FUNCS, SolveGoal, SolverDialog, SplitDialog, SubtotalDialog, TableDialog,
+  ValidationDialog,
 };
 use crate::dialog::{
   ChartDialog, FormatDialog, Level, NameDialog, Outcome, RuleDialog, SettingsDialog, SortDialog,
@@ -133,6 +134,8 @@ pub enum Mode {
   Pivot,
   /// Remove duplicates (`App::dedup_dialog`).
   Dedup,
+  /// Data › Subtotals (`App::subtotal_dialog`).
+  Subtotal,
   /// Calculation options (`App::calc_dialog`).
   Calc,
   /// Format as table (`App::table_dialog`).
@@ -230,6 +233,7 @@ impl Mode {
       Mode::Print => "PRINT",
       Mode::Pivot => "PIVOT",
       Mode::Dedup => "DUPLICATES",
+      Mode::Subtotal => "SUBTOTALS",
       Mode::Calc => "CALCULATION",
       Mode::TableEdit => "TABLE",
       Mode::GoalSeek => "GOAL SEEK",
@@ -260,6 +264,7 @@ impl Mode {
       | Mode::Print
       | Mode::Pivot
       | Mode::Dedup
+      | Mode::Subtotal
       | Mode::Calc
       | Mode::TableEdit
       | Mode::GoalSeek
@@ -478,6 +483,13 @@ pub struct App {
   pub prompt: EditLine,
   clipboard: Option<Clipboard>,
   system_clipboard: bool,
+  /// Autosave: interval, when the next one is due, the history version written last, and
+  /// the recovery file written for this document.
+  autosave_every: Option<Duration>,
+  autosave_due: Option<Instant>,
+  autosaved: Option<(usize, usize, Option<u64>)>,
+  recovery_file: Option<PathBuf>,
+  backup_on_save: bool,
   /// Autocomplete in Edit mode (`autocomplete` in config.yaml) and the current suggestion:
   /// the column value that starts with the typed text (accepting it takes its spelling).
   autocomplete: bool,
@@ -498,6 +510,7 @@ pub struct App {
   pub pivot_dialog: Option<PivotDialog>,
   /// State of the remove duplicates / text to columns dialogs while open.
   pub dedup_dialog: Option<DedupDialog>,
+  pub subtotal_dialog: Option<SubtotalDialog>,
   pub split_dialog: Option<SplitDialog>,
   pub calc_dialog: Option<CalcDialog>,
   pub table_dialog: Option<TableDialog>,
@@ -591,6 +604,7 @@ impl App {
       print_dialog: None,
       pivot_dialog: None,
       dedup_dialog: None,
+      subtotal_dialog: None,
       split_dialog: None,
       calc_dialog: None,
       table_dialog: None,
@@ -615,6 +629,11 @@ impl App {
       config_dir: settings.dir.clone(),
       clipboard: None,
       system_clipboard: settings.system_clipboard,
+      autosave_every: settings.autosave,
+      autosave_due: None,
+      autosaved: None,
+      recovery_file: None,
+      backup_on_save: settings.backup_on_save,
       autocomplete: settings.autocomplete,
       suggestion: None,
       outbox: Vec::new(),
@@ -645,6 +664,8 @@ impl App {
 
   /// Replace the workbook and reset everything that belongs to the document.
   fn set_document(&mut self, book: Workbook, path: Option<PathBuf>) {
+    // The old document's changes were saved or discarded: its recovery file goes.
+    self.drop_recovery();
     self.book = book;
     if self.book.base_dir.is_none() {
       self.book.base_dir = path
@@ -731,11 +752,25 @@ impl App {
 
   // ---- input
 
-  /// Time left until an unfinished key sequence times out.
+  /// Time left until an unfinished key sequence times out or the next autosave is due.
   pub fn timeout(&self) -> Option<Duration> {
+    let now = Instant::now();
+    let keys = self
+      .pending_since
+      .map(|t| (t + self.key_timeout).saturating_duration_since(now));
+    let save = self.autosave_due.map(|t| t.saturating_duration_since(now));
+    match (keys, save) {
+      (Some(a), Some(b)) => Some(a.min(b)),
+      (a, b) => a.or(b),
+    }
+  }
+
+  /// Whether an unfinished key sequence has waited longer than the key timeout (the wait
+  /// may also end because an autosave is due).
+  pub fn sequence_timed_out(&self) -> bool {
     self
       .pending_since
-      .map(|t| (t + self.key_timeout).saturating_duration_since(Instant::now()))
+      .is_some_and(|t| t + self.key_timeout <= Instant::now())
   }
 
   /// The key sequence timed out: run it if it is bound by itself, otherwise drop it.
@@ -889,6 +924,13 @@ impl App {
           d.toggle();
         }
       }
+      Mode::Subtotal => {
+        if c == ' '
+          && let Some(d) = self.subtotal_dialog.as_mut()
+        {
+          d.change(1);
+        }
+      }
       Mode::Split => {
         if let Some(d) = self.split_dialog.as_mut() {
           d.type_char(c);
@@ -1026,6 +1068,7 @@ impl App {
       Mode::Print => self.run_print(a),
       Mode::Pivot => self.run_pivot(a),
       Mode::Dedup => self.run_dedup(a),
+      Mode::Subtotal => self.run_subtotals(a),
       Mode::Split => self.run_split(a),
       Mode::Calc => self.run_calc(a),
       Mode::TableEdit => self.run_table(a),
@@ -1463,9 +1506,11 @@ impl App {
     match a {
       Action::Quit => {
         if self.confirmed(Confirm::Quit, confirm, a) {
+          self.drop_recovery();
           self.quit = true;
         }
       }
+      Action::RecoverAutosave => self.recover_autosave(),
       Action::NewFile => {
         if self.confirmed(Confirm::New, confirm, a) {
           self.set_document(Workbook::new(), None);
@@ -1596,6 +1641,33 @@ impl App {
       Action::RemoveDuplicates => self.open_dedup(),
       Action::FormatTable => self.open_table_dialog(),
       Action::FormatPainter => self.take_painter(),
+      Action::Subtotals => self.open_subtotals(),
+      Action::RemoveSubtotals => {
+        let (lo, hi, _) = self.sort_target();
+        let index = self.active_sheet;
+        let loc = self.location();
+        let before = self.book.sheet_data(index);
+        let mut ops = Vec::new();
+        let (removed, new_hi) = self.strip_subtotals(index, lo, hi, &mut ops);
+        if removed == 0 {
+          self.message = Some("No subtotals here".into());
+          return;
+        }
+        let after = self.book.sheet_data(index);
+        ops.insert(
+          0,
+          Op::SetSheetContent {
+            sheet: loc.sheet,
+            old: Box::new(before),
+            new: Box::new(after),
+          },
+        );
+        self.history.record(ops, loc);
+        self.drop_cut();
+        self.cursor = lo;
+        self.anchor = Some(new_hi);
+        self.message = Some(format!("Removed {removed} subtotal row(s)"));
+      }
       Action::SplitPanes => self.toggle_split(),
       Action::NextPane => self.cycle_pane(1),
       Action::PrevPane => self.cycle_pane(-1),
@@ -2593,6 +2665,185 @@ impl App {
       loc,
     );
     self.message = Some("Cells unmerged".into());
+  }
+
+  // ---- autosave
+
+  /// The recovery file of a document: `<config dir>/autosave/<stem>-<hash of the absolute
+  /// path>.sheet.yaml`, or `untitled-<process id>.sheet.yaml` without a file name.
+  fn recovery_path(&self, path: Option<&Path>) -> Option<PathBuf> {
+    let dir = self.config_dir.as_ref()?.join("autosave");
+    Some(match path {
+      Some(p) => {
+        let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        // FNV-1a: stable across runs and Rust versions.
+        let hash = abs
+          .to_string_lossy()
+          .bytes()
+          .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+          });
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string());
+        let stem = name
+          .as_deref()
+          .and_then(|n| n.split('.').next())
+          .filter(|s| !s.is_empty())
+          .unwrap_or("workbook");
+        dir.join(format!("{stem}-{hash:016x}.sheet.yaml"))
+      }
+      None => dir.join(format!("untitled-{}.sheet.yaml", std::process::id())),
+    })
+  }
+
+  /// Called before every wait for input: schedule an autosave after unsaved changes, write
+  /// it when due.
+  pub fn tick(&mut self) {
+    let Some(every) = self.autosave_every else {
+      self.autosave_due = None;
+      return;
+    };
+    let version = self.history.version();
+    if !self.is_modified() || self.autosaved == Some(version) {
+      self.autosave_due = None;
+      return;
+    }
+    let now = Instant::now();
+    match self.autosave_due {
+      None => self.autosave_due = Some(now + every),
+      Some(t) if t <= now => self.autosave_now(),
+      Some(_) => {}
+    }
+  }
+
+  /// Write the workbook into its recovery file (never over the workbook itself).
+  pub fn autosave_now(&mut self) {
+    self.autosave_due = None;
+    self.autosaved = Some(self.history.version());
+    let Some(target) = self.recovery_path(self.path.as_deref()) else {
+      return;
+    };
+    let of = self
+      .path
+      .as_ref()
+      .map_or("(untitled)".to_string(), |p| p.display().to_string());
+    let result = file::to_yaml(&self.book).and_then(|yaml| {
+      if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir)?;
+      }
+      file::write_bytes_atomic(
+        &target,
+        format!("# calcrs autosave of {of}\n{yaml}").as_bytes(),
+      )
+    });
+    match result {
+      Ok(()) => {
+        if let Some(old) = self.recovery_file.replace(target.clone())
+          && old != target
+        {
+          let _ = std::fs::remove_file(old);
+        }
+      }
+      Err(e) => self.message = Some(format!("Autosave failed: {e:#}")),
+    }
+  }
+
+  /// Remove the recovery file of this document (saved, discarded or closed).
+  fn drop_recovery(&mut self) {
+    if let Some(f) = self.recovery_file.take() {
+      let _ = std::fs::remove_file(f);
+    }
+    self.autosave_due = None;
+    self.autosaved = None;
+  }
+
+  /// A recovery file left for this document by a session that ended without saving: for a
+  /// file, its recovery file when newer than the file; without one, the newest untitled
+  /// one of a process that no longer runs.
+  fn find_recovery(&self) -> Option<PathBuf> {
+    match &self.path {
+      Some(p) => {
+        let r = self.recovery_path(Some(p))?;
+        let saved = r.metadata().and_then(|m| m.modified()).ok()?;
+        match p.metadata().and_then(|m| m.modified()) {
+          Ok(file) if file > saved => None,
+          _ => (Some(&r) != self.recovery_file.as_ref()).then_some(r),
+        }
+      }
+      None => {
+        let dir = self.config_dir.as_ref()?.join("autosave");
+        std::fs::read_dir(dir)
+          .ok()?
+          .flatten()
+          .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let pid: u32 = name
+              .strip_prefix("untitled-")?
+              .strip_suffix(".sheet.yaml")?
+              .parse()
+              .ok()?;
+            let alive = pid == std::process::id() || Path::new(&format!("/proc/{pid}")).exists();
+            (!alive)
+              .then(|| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+              .flatten()
+          })
+          .max()
+          .map(|(_, p)| p)
+      }
+    }
+  }
+
+  /// Say when autosaved changes of this document are waiting (after a crash).
+  pub fn check_recovery(&mut self) {
+    if let Some(r) = self.find_recovery() {
+      let when = r
+        .metadata()
+        .and_then(|m| m.modified())
+        .map(|t| {
+          chrono::DateTime::<chrono::Local>::from(t)
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+        })
+        .unwrap_or_default();
+      self.message = Some(format!(
+        "Unsaved changes from {when} were autosaved: File › Recover autosave ({})",
+        self.hint(Action::RecoverAutosave).unwrap_or_default()
+      ));
+    }
+  }
+
+  /// Open the autosaved version of this document in its place (still unsaved).
+  fn recover_autosave(&mut self) {
+    if self.is_modified() {
+      self.message = Some("Save or discard the current changes first".into());
+      return;
+    }
+    let Some(r) = self.find_recovery() else {
+      self.message = Some("No autosaved changes found".into());
+      return;
+    };
+    let loaded = std::fs::read_to_string(&r)
+      .map_err(anyhow::Error::from)
+      .and_then(|t| file::from_yaml(&t));
+    match loaded {
+      Ok(mut book) => {
+        let path = self.path.clone();
+        book.base_dir = path
+          .as_deref()
+          .and_then(Path::parent)
+          .map(Path::to_path_buf);
+        book.refresh_links();
+        self.set_document(book, path.clone());
+        self.history.mark_unsaved();
+        if path.is_none() {
+          // Another session's untitled file: from now on this session autosaves its own.
+          let _ = std::fs::remove_file(&r);
+        } else {
+          self.recovery_file = Some(r);
+        }
+        self.message = Some("Recovered the autosaved changes; save to keep them".into());
+      }
+      Err(e) => self.message = Some(format!("Cannot recover: {e:#}")),
+    }
   }
 
   // ---- format painter
@@ -5789,6 +6040,9 @@ impl App {
     self.history.set_limit(s.undo_limit);
     self.key_timeout = s.key_timeout;
     self.system_clipboard = s.system_clipboard;
+    self.autosave_every = s.autosave;
+    self.autosave_due = None;
+    self.backup_on_save = s.backup_on_save;
     self.autocomplete = s.autocomplete;
     if s.mouse != self.mouse {
       self.mouse = s.mouse;
@@ -6636,16 +6890,38 @@ impl App {
     let loc = self.location();
     let index = self.active_sheet;
     let old = self.book.sheet_data(index);
-    let new = old.shifted(shift);
+    let mut ops = Vec::new();
+    self.apply_shift(index, shift, &mut ops);
+    let new = self.book.sheet_data(index);
+    ops.insert(
+      0,
+      Op::SetSheetContent {
+        sheet: loc.sheet,
+        old: Box::new(old),
+        new: Box::new(new),
+      },
+    );
+    self.history.record(ops, loc);
+    self.drop_cut();
+  }
+
+  /// A pending cut would paste the wrong cells after rows/columns moved: drop it.
+  fn drop_cut(&mut self) {
+    if self.clipboard.as_ref().is_some_and(|c| c.cut.is_some()) {
+      self.clipboard = None;
+    }
+  }
+
+  /// Insert/delete rows or columns of sheet `index` (everything on it moves), and adjust
+  /// what refers to it from elsewhere (formulas on other sheets, names, pivot sources and
+  /// chart data there), with ops for the latter; the caller records the sheet's own change
+  /// (`Op::SetSheetContent`, snapshots before and after).
+  fn apply_shift(&mut self, index: usize, shift: Shift, ops: &mut Vec<Op>) {
+    let new = self.book.sheet_data(index).shifted(shift);
     self.book.replace_sheet_content(index, &new);
-    let mut ops = vec![Op::SetSheetContent {
-      sheet: loc.sheet,
-      old: Box::new(old),
-      new: Box::new(new),
-    }];
     // Formulas on other sheets that refer to this one.
     let name = self.book.sheets[index].name.clone();
-    let own_id = loc.sheet;
+    let own_id = self.book.sheets[index].id;
     let refers = |s: Option<&str>| s.is_some_and(|n| n.eq_ignore_ascii_case(&name));
     ops.extend(self.rewrite_formulas(|sheet, _, src| {
       if sheet.id == own_id {
@@ -6655,7 +6931,7 @@ impl App {
       }
     }));
     // Named ranges on this sheet move (`#REF!` when all of it is deleted).
-    self.rewrite_names(&mut ops, |n| {
+    self.rewrite_names(ops, |n| {
       n.sheet
         .eq_ignore_ascii_case(&name)
         .then(|| match shift.rect(n.lo, n.hi) {
@@ -6672,7 +6948,7 @@ impl App {
     });
     // Pivot tables on other sheets with their source on this one: it moves too (when it is
     // deleted completely, the source counts as deleted).
-    self.rewrite_pivots(&mut ops, |sheet, p| {
+    self.rewrite_pivots(ops, |sheet, p| {
       (p.src_sheet.eq_ignore_ascii_case(&name) && !sheet.name.eq_ignore_ascii_case(&name)).then(
         || {
           p.shift_source(shift).unwrap_or_else(|| Pivot {
@@ -6684,7 +6960,7 @@ impl App {
     });
     // Charts on other sheets with data on this one: their range moves (removed when all of
     // it is deleted).
-    self.rewrite_charts(&mut ops, |_, c| {
+    self.rewrite_charts(ops, |_, c| {
       let on_it = c
         .data_sheet
         .as_deref()
@@ -6698,11 +6974,255 @@ impl App {
         })
       })
     });
-    self.history.record(ops, loc);
-    // Cell positions changed: a pending cut would paste the wrong cells.
-    if self.clipboard.as_ref().is_some_and(|c| c.cut.is_some()) {
-      self.clipboard = None;
+  }
+
+  // ---- subtotals
+
+  fn open_subtotals(&mut self) {
+    let (lo, hi, _) = self.sort_target();
+    if lo.row == hi.row {
+      self.message = Some("Select a list with a header row (or put the cursor in one)".into());
+      return;
     }
+    let sheet = self.active_sheet;
+    let width = (hi.col - lo.col + 1) as usize;
+    let at = if (lo.col..=hi.col).contains(&self.cursor.col) {
+      (self.cursor.col - lo.col) as usize
+    } else {
+      0
+    };
+    let first = |c: usize| {
+      self
+        .book
+        .value(sheet, CellAddr::new(lo.col + c as u32, lo.row + 1))
+    };
+    let mut cols: Vec<(String, bool)> = (0..width)
+      .map(|c| {
+        let header = self
+          .book
+          .value(sheet, CellAddr::new(lo.col + c as u32, lo.row))
+          .display();
+        (header, c != at && matches!(first(c), Value::Number(_)))
+      })
+      .collect();
+    if !cols.iter().any(|c| c.1) && width > 1 {
+      let last = if at == width - 1 {
+        width - 2
+      } else {
+        width - 1
+      };
+      cols[last].1 = true;
+    }
+    self.subtotal_dialog = Some(SubtotalDialog {
+      lo,
+      hi,
+      at,
+      func: 0,
+      cols,
+      replace: true,
+      cursor: 0,
+    });
+    self.mode = Mode::Subtotal;
+  }
+
+  fn run_subtotals(&mut self, a: Action) {
+    let Some(d) = self.subtotal_dialog.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext => d.move_cursor(1),
+      Action::DialogPrev => d.move_cursor(-1),
+      Action::DialogLeft => d.change(-1),
+      Action::DialogRight => d.change(1),
+      Action::DialogCancel => {
+        self.subtotal_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      Action::DialogOk => {
+        let d = d.clone();
+        match self.apply_subtotals(&d) {
+          Ok(msg) => {
+            self.subtotal_dialog = None;
+            self.mode = Mode::Navigate;
+            self.message = Some(msg);
+          }
+          Err(e) => self.message = Some(e),
+        }
+      }
+      _ => {}
+    }
+  }
+
+  /// Delete the rows of a list (below its header) that hold a `SUBTOTAL` formula, and the
+  /// outline groups inside it; returns the number of rows removed and the new bottom-right.
+  fn strip_subtotals(
+    &mut self,
+    index: usize,
+    lo: CellAddr,
+    hi: CellAddr,
+    ops: &mut Vec<Op>,
+  ) -> (u32, CellAddr) {
+    let rows: Vec<u32> = (lo.row + 1..=hi.row)
+      .filter(|r| {
+        (lo.col..=hi.col).any(|c| {
+          let raw = self.book.raw(index, CellAddr::new(c, *r));
+          raw.starts_with('=')
+            && raw[1..]
+              .trim_start()
+              .to_ascii_uppercase()
+              .starts_with("SUBTOTAL(")
+        })
+      })
+      .collect();
+    for r in rows.iter().rev() {
+      self.apply_shift(
+        index,
+        Shift {
+          axis: Axis::Row,
+          at: *r,
+          n: -1,
+        },
+        ops,
+      );
+    }
+    let new_hi = CellAddr::new(hi.col, hi.row - rows.len() as u32);
+    if !rows.is_empty() {
+      self.book.sheets[index]
+        .row_groups
+        .retain(|g| g.lo < lo.row || g.hi > new_hi.row);
+    }
+    (rows.len() as u32, new_hi)
+  }
+
+  /// Data › Subtotals like common spreadsheets: below every group of rows with the same value in the
+  /// chosen column a row `<value> Total` with `=SUBTOTAL(code, …)` in each chosen column,
+  /// and a `Grand Total` row at the end (`SUBTOTAL` skips the nested ones); the rows are
+  /// inserted (everything below moves), outline groups added (all details, each group).
+  /// One undo step.
+  fn apply_subtotals(&mut self, d: &SubtotalDialog) -> Result<String, String> {
+    let targets: Vec<u32> = (0..d.cols.len())
+      .filter(|c| d.cols[*c].1 && *c != d.at)
+      .map(|c| d.lo.col + c as u32)
+      .collect();
+    if targets.is_empty() {
+      return Err("Choose at least one column for subtotals (not the grouping column)".into());
+    }
+    let index = self.active_sheet;
+    let loc = self.location();
+    let before = self.book.sheet_data(index);
+    let mut ops = Vec::new();
+    let lo = d.lo;
+    let mut hi = d.hi;
+    if d.replace {
+      hi = self.strip_subtotals(index, lo, hi, &mut ops).1;
+    }
+    let key_col = lo.col + d.at as u32;
+    let label = |app: &App, row: u32| app.book.value(index, CellAddr::new(key_col, row)).display();
+    let mut groups: Vec<(u32, u32, String)> = Vec::new();
+    for row in lo.row + 1..=hi.row {
+      let text = label(self, row);
+      match groups.last_mut() {
+        Some(g) if g.2.to_lowercase() == text.to_lowercase() => g.1 = row,
+        _ => groups.push((row, row, text)),
+      }
+    }
+    if groups.is_empty() {
+      self.book.replace_sheet_content(index, &before);
+      return Err("No data rows below the header".into());
+    }
+    // Insert from the bottom, so the rows above keep their numbers.
+    for g in groups.iter().rev() {
+      self.apply_shift(
+        index,
+        Shift {
+          axis: Axis::Row,
+          at: g.1 + 1,
+          n: 1,
+        },
+        &mut ops,
+      );
+    }
+    let n = groups.len() as u32;
+    let last_sub = groups[groups.len() - 1].1 + n;
+    self.apply_shift(
+      index,
+      Shift {
+        axis: Axis::Row,
+        at: last_sub + 1,
+        n: 1,
+      },
+      &mut ops,
+    );
+    let grand = last_sub + 1;
+    let (_, code, word) = SUBTOTAL_FUNCS[d.func];
+    let bold = |app: &mut App, a: CellAddr| {
+      let f = Format {
+        bold: Some(true),
+        ..app.book.format(index, a)
+      };
+      app.book.set_format(index, a, f);
+    };
+    let write = |app: &mut App, row: u32, text: String, from: u32, to: u32| {
+      let a = CellAddr::new(key_col, row);
+      let text = if text.starts_with(['=', '\'']) {
+        format!("'{text}")
+      } else {
+        text
+      };
+      app.book.set_cell(index, a, &text);
+      bold(app, a);
+      for &c in &targets {
+        let col = col_to_letters(c);
+        let a = CellAddr::new(c, row);
+        app.book.set_cell(
+          index,
+          a,
+          &format!("=SUBTOTAL({code},{col}{}:{col}{})", from + 1, to + 1),
+        );
+        bold(app, a);
+      }
+    };
+    let mut details = Vec::new();
+    for (k, g) in groups.iter().enumerate() {
+      let (a, b) = (g.0 + k as u32, g.1 + k as u32);
+      write(self, b + 1, format!("{} {word}", g.2), a, b);
+      details.push((a, b));
+    }
+    write(self, grand, format!("Grand {word}"), lo.row + 1, grand - 1);
+    // Outline: everything above the grand total, and each group's detail rows.
+    let groups_list = &mut self.book.sheets[index].row_groups;
+    groups_list.retain(|g| g.hi < lo.row || g.lo > grand);
+    groups_list.push(crate::workbook::Group {
+      lo: lo.row + 1,
+      hi: grand - 1,
+      collapsed: false,
+    });
+    for (a, b) in details {
+      groups_list.push(crate::workbook::Group {
+        lo: a,
+        hi: b,
+        collapsed: false,
+      });
+    }
+    let after = self.book.sheet_data(index);
+    self.book.replace_sheet_content(index, &after);
+    ops.insert(
+      0,
+      Op::SetSheetContent {
+        sheet: loc.sheet,
+        old: Box::new(before),
+        new: Box::new(after),
+      },
+    );
+    self.history.record(ops, loc);
+    self.drop_cut();
+    self.cursor = lo;
+    self.anchor = Some(CellAddr::new(hi.col, grand));
+    Ok(format!(
+      "Added {n} subtotal row(s) and a grand total; {} collapses a group",
+      self.hint(Action::CollapseGroup).unwrap_or_default()
+    ))
   }
 
   fn col_width(&self, col: u32) -> u16 {
@@ -6976,6 +7496,7 @@ impl App {
   fn load_document(&mut self, path: &Path) -> anyhow::Result<()> {
     self.set_document(file::load(path)?, Some(path.to_path_buf()));
     self.message = Some(format!("Opened {}", path.display()));
+    self.check_recovery();
     Ok(())
   }
 
@@ -6984,10 +7505,24 @@ impl App {
       self.start_prompt(PromptKind::SaveAs, "");
       return;
     };
+    // The previous version as `<file>.bak` (setting `backup_on_save`).
+    let mut backup_failed = None;
+    if self.backup_on_save && path.is_file() {
+      let mut bak = path.clone().into_os_string();
+      bak.push(".bak");
+      if let Err(e) = std::fs::copy(&path, &bak) {
+        backup_failed = Some(format!(" (backup failed: {e})"));
+      }
+    }
     match file::save(&self.book, &path) {
       Ok(()) => {
         self.history.mark_saved();
-        self.message = Some(format!("Saved {}", path.display()));
+        self.drop_recovery();
+        self.message = Some(format!(
+          "Saved {}{}",
+          path.display(),
+          backup_failed.unwrap_or_default()
+        ));
         // Saved to another folder: linked workbooks are looked up from there now.
         let dir = path.parent().map(Path::to_path_buf);
         if self.book.base_dir != dir {
@@ -7154,6 +7689,186 @@ mod tests {
     press(&mut app, "ctrl+z");
     assert!(app.book.format(0, addr("B2")).is_empty(), "one undo step");
     assert_eq!(app.book.format(0, addr("A1")).bold, Some(true));
+  }
+
+  #[test]
+  fn subtotals() {
+    let mut app = app();
+    fill(
+      &mut app,
+      "A",
+      &["Region", "East", "East", "West", "West", "West"],
+    );
+    fill(&mut app, "B", &["Amount", "10", "20", "5", "5", "5"]);
+    fill(&mut app, "C", &["Note", "a", "b", "c", "d", "e"]);
+    app.book.set_cell(0, addr("A10"), "=COUNTA(C2:C6)");
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space d +");
+    assert_eq!(app.mode, Mode::Subtotal);
+    let d = app.subtotal_dialog.as_ref().unwrap();
+    assert_eq!((d.at, d.func), (0, 0));
+    assert_eq!(
+      d.cols.iter().map(|c| c.1).collect::<Vec<_>>(),
+      [false, true, false],
+      "numbers"
+    );
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate, "{:?}", app.message);
+    let raw = |app: &App, a: &str| app.book.raw(0, addr(a)).to_string();
+    let v = |app: &App, a: &str| app.book.value(0, addr(a)).display();
+    assert_eq!(raw(&app, "A4"), "East Total");
+    assert_eq!(raw(&app, "B4"), "=SUBTOTAL(9,B2:B3)");
+    assert_eq!(raw(&app, "A8"), "West Total");
+    assert_eq!(raw(&app, "B8"), "=SUBTOTAL(9,B5:B7)");
+    assert_eq!(raw(&app, "A9"), "Grand Total");
+    assert_eq!(
+      (v(&app, "B4"), v(&app, "B8"), v(&app, "B9")),
+      ("30".into(), "15".into(), "45".into())
+    );
+    assert_eq!(app.book.format(0, addr("A4")).bold, Some(true));
+    // Below the list everything moved; the range grew by the row inserted inside it (rows
+    // inserted right after a range do not widen it, like common spreadsheets).
+    assert_eq!(raw(&app, "A13"), "=COUNTA(C2:C7)");
+    let groups: Vec<(u32, u32)> = app.book.sheets[0]
+      .row_groups
+      .iter()
+      .map(|g| (g.lo, g.hi))
+      .collect();
+    assert_eq!(groups, [(1, 7), (1, 2), (4, 6)]);
+    // Collapsing a group leaves its subtotal; the grand total ignores the nested subtotals.
+    app.anchor = None;
+    app.cursor = addr("A2");
+    press(&mut app, "ctrl+space z -");
+    assert!(app.book.row_hidden(0, 1) && !app.book.row_hidden(0, 3));
+    assert_eq!(v(&app, "B9"), "45");
+    press(&mut app, "ctrl+z");
+    // One undo step for the subtotals.
+    press(&mut app, "ctrl+z");
+    assert_eq!(raw(&app, "A4"), "West");
+    assert_eq!(raw(&app, "A10"), "=COUNTA(C2:C6)");
+    assert!(app.book.sheets[0].row_groups.is_empty());
+    press(&mut app, "ctrl+y");
+    // Again with Count, replacing the old ones.
+    app.cursor = addr("A1");
+    press(&mut app, "ctrl+space d + down right enter");
+    assert_eq!(raw(&app, "A4"), "East Count");
+    assert_eq!(raw(&app, "B4"), "=SUBTOTAL(3,B2:B3)");
+    assert_eq!((v(&app, "B8"), v(&app, "B9")), ("3".into(), "5".into()));
+    assert_eq!(raw(&app, "A10"), "", "no extra rows");
+    assert_eq!(app.book.sheets[0].row_groups.len(), 3);
+    // Remove them: the list as before.
+    press(&mut app, "ctrl+space d -");
+    assert_eq!(app.message.as_deref(), Some("Removed 3 subtotal row(s)"));
+    assert_eq!(
+      (raw(&app, "A4"), raw(&app, "A7")),
+      ("West".into(), "".into())
+    );
+    assert_eq!(raw(&app, "A10"), "=COUNTA(C2:C6)");
+    assert!(app.book.sheets[0].row_groups.is_empty());
+    press(&mut app, "ctrl+space d -");
+    assert_eq!(app.message.as_deref(), Some("No subtotals here"));
+    // Only the grouping column chosen: refused.
+    press(&mut app, "ctrl+space d +");
+    app.subtotal_dialog.as_mut().unwrap().cols = vec![
+      ("Region".into(), true),
+      ("Amount".into(), false),
+      ("Note".into(), false),
+    ];
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Subtotal);
+    assert!(
+      app
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Choose at least one column")
+    );
+  }
+
+  #[test]
+  fn autosave_and_recovery() {
+    let dir = std::env::temp_dir().join(format!("calcrs-autosave-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let book = dir.join("budget.sheet.yaml");
+    let mut app = app();
+    app.config_dir = Some(dir.join("config"));
+    app.autosave_every = Some(Duration::from_secs(300));
+    app.backup_on_save = true;
+    app.open(&book).unwrap();
+    app.book.set_cell(0, addr("A1"), "1");
+    press(&mut app, "ctrl+s");
+    // A change schedules an autosave; nothing is written before it is due.
+    app.cursor = addr("A2");
+    chars(&mut app, "42");
+    press(&mut app, "enter");
+    app.tick();
+    let due = app.autosave_due.expect("scheduled");
+    assert!(app.timeout().is_some_and(|t| t <= Duration::from_secs(300)));
+    assert!(app.recovery_file.is_none());
+    app.autosave_due = Some(Instant::now() - Duration::from_secs(1));
+    app.tick();
+    let rec = app.recovery_file.clone().expect("written");
+    assert!(rec.starts_with(dir.join("config/autosave")), "{rec:?}");
+    let text = std::fs::read_to_string(&rec).unwrap();
+    assert!(text.starts_with(&format!("# calcrs autosave of {}", book.display())));
+    assert!(
+      !std::fs::read_to_string(&book).unwrap().contains("'42'"),
+      "not over the file"
+    );
+    app.tick();
+    assert_eq!(app.autosave_due, None, "nothing new to save");
+    let _ = due;
+    // A session that ended without saving (the app is dropped): the next one offers it.
+    std::thread::sleep(Duration::from_millis(20));
+    drop(app);
+    let mut app = self::app();
+    app.config_dir = Some(dir.join("config"));
+    app.open(&book).unwrap();
+    assert!(
+      app.message.as_deref().unwrap().contains("Recover autosave"),
+      "{:?}",
+      app.message
+    );
+    press(&mut app, "ctrl+space e r");
+    assert_eq!(app.book.raw(0, addr("A2")), "42");
+    assert!(app.is_modified(), "recovered changes still need saving");
+    // Saving removes the recovery file and keeps the previous version as .bak.
+    app.backup_on_save = true;
+    press(&mut app, "ctrl+s");
+    assert!(!rec.exists());
+    let bak = dir.join("budget.sheet.yaml.bak");
+    assert!(!std::fs::read_to_string(&bak).unwrap().contains("'42'"));
+    assert!(std::fs::read_to_string(&book).unwrap().contains("'42'"));
+    // Quitting with changes (discarded) removes the recovery file too.
+    app.autosave_every = Some(Duration::from_secs(300));
+    app.book.set_cell(0, addr("A3"), "x");
+    press(&mut app, "ctrl+space w");
+    app.cursor = addr("A4");
+    chars(&mut app, "7");
+    press(&mut app, "enter");
+    app.autosave_now();
+    let rec = app.recovery_file.clone().unwrap();
+    press(&mut app, "ctrl+q ctrl+q");
+    assert!(app.quit && !rec.exists());
+    // Untitled: another (ended) session's file is found and taken over.
+    let orphan = dir.join("config/autosave/untitled-4000000000.sheet.yaml");
+    let mut other = Workbook::new();
+    other.set_cell(0, addr("B2"), "lost");
+    std::fs::write(&orphan, file::to_yaml(&other).unwrap()).unwrap();
+    let mut app = self::app();
+    app.config_dir = Some(dir.join("config"));
+    app.check_recovery();
+    assert!(app.message.as_deref().unwrap().contains("Recover autosave"));
+    press(&mut app, "ctrl+space e r");
+    assert_eq!(app.book.raw(0, addr("B2")), "lost");
+    assert!(!orphan.exists() && app.is_modified() && app.path.is_none());
+    press(&mut app, "ctrl+space e r");
+    assert_eq!(
+      app.message.as_deref(),
+      Some("Save or discard the current changes first")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]
@@ -9634,7 +10349,7 @@ mod tests {
     );
     assert_ne!(app.styles.cell, before);
     // Invalid input is refused with a message and the dialog stays open.
-    press(&mut app, "ctrl+space o up up up up up"); // undo steps
+    press(&mut app, "ctrl+space o up up up up up up up"); // undo steps
     for _ in 0..4 {
       press(&mut app, "backspace");
     }

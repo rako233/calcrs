@@ -89,6 +89,7 @@ pub static MENUS: &[Menu] = &[
       item("&Export…", Action::ExportData),
       item("Export &CSV…", Action::ExportCsv),
       item("&Print to PDF…", Action::PrintPdf),
+      item("&Recover autosave", Action::RecoverAutosave),
       sep(),
       item("Co&mmand…", Action::Command),
       item("Se&ttings…", Action::Settings),
@@ -198,6 +199,8 @@ pub static MENUS: &[Menu] = &[
       item("&Sort…", Action::SortDialog),
       item("Remove duplicates…", Action::RemoveDuplicates),
       item("Text to columns…", Action::TextToColumns),
+      item("Subtotals…", Action::Subtotals),
+      item("Remove subtotals", Action::RemoveSubtotals),
       item("Auto&Filter on/off", Action::AutoFilter),
       item("Filter column…", Action::FilterColumn),
       item("Clea&r filters", Action::ClearFilters),
@@ -359,8 +362,8 @@ mod tests {
     let file = &MENUS[0];
     assert_eq!(file.first_item(), 0);
     assert_eq!(file.next_item(1, 1), 3, "skips separator");
-    assert_eq!(file.next_item(0, -1), 13, "wraps to Quit");
-    assert_eq!(file.item_for_key('Q'), Some(13));
+    assert_eq!(file.next_item(0, -1), 14, "wraps to Quit");
+    assert_eq!(file.item_for_key('Q'), Some(14));
     static ITEMS: [MenuItem; 3] = [todo("&Later"), sep(), todo("&Never")];
     let disabled = Menu {
       title: "&Test",

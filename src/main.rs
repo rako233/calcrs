@@ -45,6 +45,8 @@ fn main() -> anyhow::Result<()> {
   if let Some(path) = std::env::args_os().nth(1) {
     app.open(Path::new(&path))?;
   }
+  // Autosaved changes left by a crash: say so.
+  app.check_recovery();
   let mut terminal = ratatui::init();
   // Terminal paste (Ctrl+Shift+V, middle click) arrives as one event instead of keys.
   let _ = execute!(std::io::stdout(), EnableBracketedPaste);
@@ -87,11 +89,14 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> anyhow::Result
       terminal.draw(|f| ui::draw(f, app))?;
       app.graphics.placements_changed();
     }
-    // While a key sequence is unfinished, wait only until it times out.
+    // Autosave when due; wait at most until the next autosave or key sequence timeout.
+    app.tick();
     if let Some(timeout) = app.timeout()
       && !event::poll(timeout)?
     {
-      app.on_timeout();
+      if app.sequence_timed_out() {
+        app.on_timeout();
+      }
       continue;
     }
     match event::read()? {
