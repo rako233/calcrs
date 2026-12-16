@@ -1000,6 +1000,213 @@ impl PivotDialog {
   }
 }
 
+/// Format as table: range, name, totals row, banded rows (`editing`: the table's index on
+/// the active sheet).
+#[derive(Debug, Clone)]
+pub struct TableDialog {
+  pub range: String,
+  pub name: String,
+  pub totals: bool,
+  pub banded: bool,
+  pub field: usize,
+  pub editing: Option<usize>,
+}
+
+impl TableDialog {
+  pub const RANGE: usize = 0;
+  pub const NAME: usize = 1;
+  pub const TOTALS: usize = 2;
+  pub const BANDED: usize = 3;
+
+  pub fn move_field(&mut self, step: isize) {
+    self.field = (self.field as isize + step).rem_euclid(4) as usize;
+  }
+
+  pub fn toggle(&mut self) {
+    match self.field {
+      Self::TOTALS => self.totals = !self.totals,
+      Self::BANDED => self.banded = !self.banded,
+      _ => {}
+    }
+  }
+
+  pub fn type_char(&mut self, c: char) {
+    match self.field {
+      Self::RANGE => self.range.push(c),
+      Self::NAME => self.name.push(c),
+      _ if c == ' ' => self.toggle(),
+      _ => {}
+    }
+  }
+
+  pub fn delete(&mut self) {
+    match self.field {
+      Self::RANGE => {
+        self.range.pop();
+      }
+      Self::NAME => {
+        self.name.pop();
+      }
+      _ => {}
+    }
+  }
+}
+
+/// Goal seek: the formula cell, the value it should reach, the cell that is changed.
+#[derive(Debug, Clone, Default)]
+pub struct GoalSeekDialog {
+  pub target: String,
+  pub value: String,
+  pub changing: String,
+  pub field: usize,
+}
+
+impl GoalSeekDialog {
+  pub fn text(&mut self) -> &mut String {
+    match self.field {
+      0 => &mut self.target,
+      1 => &mut self.value,
+      _ => &mut self.changing,
+    }
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    self.field = (self.field as isize + step).rem_euclid(3) as usize;
+  }
+}
+
+/// What the solver aims at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolveGoal {
+  Max,
+  Min,
+  Value,
+}
+
+/// Solver: objective cell, goal, variable cells, constraints (`B2:B4 >= 0`).
+#[derive(Debug, Clone)]
+pub struct SolverDialog {
+  pub objective: String,
+  pub goal: SolveGoal,
+  pub value: String,
+  pub variables: String,
+  pub constraints: [String; 4],
+  pub field: usize,
+}
+
+impl SolverDialog {
+  pub const OBJECTIVE: usize = 0;
+  pub const GOAL: usize = 1;
+  pub const VALUE: usize = 2;
+  pub const VARIABLES: usize = 3;
+  /// Constraint i: `CONSTRAINT + i`.
+  pub const CONSTRAINT: usize = 4;
+  pub const FIELDS: usize = 8;
+
+  pub fn shows(&self, field: usize) -> bool {
+    field != Self::VALUE || self.goal == SolveGoal::Value
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    loop {
+      self.field = (self.field as isize + step).rem_euclid(Self::FIELDS as isize) as usize;
+      if self.shows(self.field) {
+        break;
+      }
+    }
+  }
+
+  pub fn change(&mut self, step: isize) {
+    if self.field == Self::GOAL {
+      self.goal = cycle(
+        &[SolveGoal::Max, SolveGoal::Min, SolveGoal::Value],
+        self.goal,
+        step,
+      );
+    }
+  }
+
+  pub fn text(&mut self) -> Option<&mut String> {
+    match self.field {
+      Self::OBJECTIVE => Some(&mut self.objective),
+      Self::VALUE => Some(&mut self.value),
+      Self::VARIABLES => Some(&mut self.variables),
+      f if f >= Self::CONSTRAINT => self.constraints.get_mut(f - Self::CONSTRAINT),
+      _ => None,
+    }
+  }
+}
+
+/// Calculation options: iterative calculation and its limits.
+#[derive(Debug, Clone)]
+pub struct CalcDialog {
+  pub iterative: bool,
+  pub iterations: String,
+  pub change: String,
+  pub field: usize,
+}
+
+impl CalcDialog {
+  pub const ITERATIVE: usize = 0;
+  pub const ITERATIONS: usize = 1;
+  pub const CHANGE: usize = 2;
+
+  pub fn new(c: crate::workbook::CalcSettings) -> Self {
+    Self {
+      iterative: c.iterative,
+      iterations: c.max_iterations.to_string(),
+      change: crate::transfer::number_text(c.max_change),
+      field: Self::ITERATIVE,
+    }
+  }
+
+  pub fn move_field(&mut self, step: isize) {
+    self.field = (self.field as isize + step).rem_euclid(3) as usize;
+  }
+
+  pub fn type_char(&mut self, c: char) {
+    match self.field {
+      Self::ITERATIONS if c.is_ascii_digit() => self.iterations.push(c),
+      Self::CHANGE if c.is_ascii_digit() || c == '.' || c == ',' => self.change.push(c),
+      Self::ITERATIVE if c == ' ' => self.iterative = !self.iterative,
+      _ => {}
+    }
+  }
+
+  pub fn delete(&mut self) {
+    match self.field {
+      Self::ITERATIONS => {
+        self.iterations.pop();
+      }
+      Self::CHANGE => {
+        self.change.pop();
+      }
+      _ => {}
+    }
+  }
+
+  pub fn result(&self) -> Result<crate::workbook::CalcSettings, String> {
+    let max_iterations = self
+      .iterations
+      .parse::<u32>()
+      .ok()
+      .filter(|n| (1..=32_767).contains(n))
+      .ok_or("Maximum iterations: 1 to 32767")?;
+    let max_change = self
+      .change
+      .replace(',', ".")
+      .parse::<f64>()
+      .ok()
+      .filter(|x| *x > 0.0)
+      .ok_or("Maximum change: a number above 0")?;
+    Ok(crate::workbook::CalcSettings {
+      iterative: self.iterative,
+      max_iterations,
+      max_change,
+    })
+  }
+}
+
 /// Remove duplicates: the range, whether its first row is a header, and the columns that
 /// are compared.
 #[derive(Debug, Clone)]
@@ -1967,7 +2174,8 @@ impl SettingsDialog {
   pub const TIMEOUT: usize = 8;
   pub const CLIPBOARD: usize = 9;
   pub const MOUSE: usize = 10;
-  pub const FIELDS: usize = 11;
+  pub const AUTOCOMPLETE: usize = 11;
+  pub const FIELDS: usize = 12;
 
   pub fn new(config: Config, themes: Vec<String>) -> Self {
     let mut themes = themes;
@@ -2014,6 +2222,7 @@ impl SettingsDialog {
       }
       Self::CLIPBOARD => self.config.system_clipboard = !self.config.system_clipboard,
       Self::MOUSE => self.config.mouse = !self.config.mouse,
+      Self::AUTOCOMPLETE => self.config.autocomplete = !self.config.autocomplete,
       _ => {}
     }
   }
@@ -2424,10 +2633,12 @@ mod tests {
     d.move_field(1);
     assert_eq!(d.field, SettingsDialog::MOUSE);
     d.move_field(1);
+    assert_eq!(d.field, SettingsDialog::AUTOCOMPLETE);
+    d.move_field(1);
     assert_eq!(d.field, SettingsDialog::THEME);
     d.change(-1);
     d.move_field(-1);
     d.change(1);
-    assert!(!d.config.mouse);
+    assert!(!d.config.autocomplete);
   }
 }

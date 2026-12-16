@@ -110,6 +110,60 @@ Total            107      25     132          Total            132              
   edit, refresh and delete are one undo step each. Pivot tables are saved with the
   workbook.
 
+## Tables
+
+A table is a named range with a header row, like the usual "Format as table": banded rows, a
+bold header, an optional totals row, and names for its columns in formulas
+(`=SUM(Sales[Amount])`, see [Tables in formulas](formulas.md#tables-in-formulas)).
+
+- Data › Format as table… (`<leader> d b`): Range (preset with the selection or the region
+  around the cursor; the first row holds the column names), Name (`Table1`, ...: a letter
+  or `_` first, then letters, digits, `_`, `.`; unique in the workbook, not a cell
+  address), Totals row, Banded rows. On a cell of an existing table the dialog edits that
+  table.
+- The **totals row** is added below the data: `Total` in the first column and
+  `=SUBTOTAL(109,Sales[Amount])` under every column with numbers (change them to any
+  formula). Switching it off removes that row.
+- Typing in the row right below a table without totals row, or right of its header, makes
+  the table bigger; formulas with its names follow. Inserting rows inside it too.
+- Renaming a table rewrites the formulas that use its name; changing a header text renames
+  the column for new formulas (formulas with the old column name give `#REF!`).
+- Data › Convert table to range (`<leader> d n`) removes the table but keeps the cells and
+  their values; formulas that use its name then give `#NAME?`.
+- Tables may not overlap each other. Each change is one undo step; tables are stored in
+  the file.
+
+## Goal seek
+
+Data › Goal seek… (`<leader> d g`) finds the value of one cell that makes a formula give a
+wanted result: *Set cell* (a formula cell; preset with the cursor cell when it holds a
+formula), *To value*, *By changing* (a cell with a number, not a formula; it does not need
+to be used directly by the formula, only somehow). `Enter` searches (secant steps, then
+bisection over a widening interval) and writes the found value into the changing cell (one
+undo step); when nothing is found, the dialog stays open with a message and nothing
+changes.
+
+```
+B1: =A1*A1+3        Set cell B1, to value 52, by changing A1  ->  A1 = 7
+```
+
+## Solver
+
+Data › Solver… (`<leader> d o`) changes several cells to make a formula as large or as
+small as possible, or equal to a value, under conditions:
+
+- *Objective*: a formula cell. *To*: maximum, minimum or value of (with a *Value* field).
+- *Changing*: the variable cells, a range like `B2:B5` (numbers, not formulas; at most 200).
+- *Constraint 1..4*: `cell or range` `<=`, `>=` or `=` `number or cell`, e.g. `B2:B5 >= 0`,
+  `C9 <= 100`, `C10 = D1`. A range must hold for every cell. Empty lines are ignored.
+
+`Enter` solves. The method works on any formulas (no derivatives needed): a Nelder–Mead
+search on the objective with growing penalties for broken constraints. The result is
+written as one undo step; if no values meeting all constraints are found, nothing changes
+and the status line says so. Like every numeric search it finds a *local* optimum: start
+values close to the answer help with difficult models. The dialog keeps its fields for the
+next use.
+
 ## Data validation
 
 Rules for what may be entered into cells.
@@ -290,6 +344,10 @@ sheets:
 ```yaml
 names:                                  # named ranges of the workbook
   Costs: Budget!$B$2:$B$13
+calculation:                            # iterative calculation (only when switched on)
+  iterative: true
+  max_iterations: 100
+  max_change: 0.001
 sheets:
   - name: Budget
     hidden_rows: [4, 5]                 # row numbers
@@ -306,6 +364,10 @@ sheets:
     pivots:
       - { source: Data!A1:C100, rows: A, columns: B, values: [{ field: C, function: sum }],
           anchor: A1, output: A1:D6 }
+    tables:                             # tables (totals, banded: false when set)
+      - { name: Sales, range: A1:C21, totals: true }
+    row_groups: ['2:4', '3:3-']         # outline groups; '-' = collapsed
+    column_groups: [B:C]
     validation:
       - { range: B2:B20, type: list, value: 'red, green, blue' }
       - { range: C2:C20, type: whole, value: '1', value2: '10', error: warning }

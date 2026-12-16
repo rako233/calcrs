@@ -80,6 +80,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Print => draw_print_dialog(f, app),
     Mode::Pivot => draw_pivot_dialog(f, app),
     Mode::Dedup => draw_dedup_dialog(f, app),
+    Mode::Calc => draw_calc_dialog(f, app),
+    Mode::TableEdit => draw_table_dialog(f, app),
+    Mode::GoalSeek => draw_goal_dialog(f, app),
+    Mode::Solver => draw_solver_dialog(f, app),
     Mode::Split => draw_split_dialog(f, app),
     Mode::Pick { item } => draw_pick(f, app, item),
     _ => {}
@@ -459,6 +463,14 @@ fn draw_settings_dialog(f: &mut Frame, app: &App) {
       ),
       label("Mouse", S::MOUSE),
     ),
+    row(
+      choices(
+        &["on", "off"],
+        if d.config.autocomplete { "on" } else { "off" },
+        S::AUTOCOMPLETE,
+      ),
+      label("Autocomplete", S::AUTOCOMPLETE),
+    ),
     Line::from(""),
   ];
   // Preview of the number settings, or what is wrong with them.
@@ -717,6 +729,240 @@ fn draw_validation_dialog(f: &mut Frame, app: &App) {
     st.menu_disabled,
   )));
   let inner = popup(f, "Data validation", 72, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_goal_dialog(f: &mut Frame, app: &App) {
+  let Some(d) = &app.goal_dialog else { return };
+  let st = &app.styles;
+  let row = |label: &str, text: &str, field: usize| {
+    let style = if d.field == field {
+      st.menu_selected
+    } else {
+      st.menu
+    };
+    let cursor = if d.field == field { "█" } else { "" };
+    Line::from(vec![
+      Span::styled(format!(" {label:<14}"), style),
+      Span::styled(format!(" {text}{cursor}"), style),
+    ])
+  };
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  let lines = vec![
+    row("Set cell", &d.target, 0),
+    row("To value", &d.value, 1),
+    row("By changing", &d.changing, 2),
+    Line::from(""),
+    Line::from(Span::styled(
+      " Changes the cell until the formula cell has the value.",
+      st.menu_disabled,
+    )),
+    Line::from(Span::styled(
+      format!(
+        " {} OK  {} cancel",
+        key(Action::DialogOk),
+        key(Action::DialogCancel)
+      ),
+      st.menu_disabled,
+    )),
+  ];
+  let inner = popup(f, "Goal seek", 64, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_solver_dialog(f: &mut Frame, app: &App) {
+  use crate::dialog::{SolveGoal, SolverDialog as S};
+  let Some(d) = &app.solver_dialog else { return };
+  let st = &app.styles;
+  let style = |field: usize| {
+    if d.field == field {
+      st.menu_selected
+    } else {
+      st.menu
+    }
+  };
+  let row = |label: &str, text: &str, field: usize, empty: &str| {
+    let shown = if text.is_empty() && d.field != field {
+      Span::styled(format!(" {empty}"), st.menu_disabled)
+    } else {
+      let cursor = if d.field == field { "█" } else { "" };
+      Span::styled(format!(" {text}{cursor}"), style(field))
+    };
+    Line::from(vec![
+      Span::styled(format!(" {label:<14}"), style(field)),
+      shown,
+    ])
+  };
+  let goal = match d.goal {
+    SolveGoal::Max => "maximum",
+    SolveGoal::Min => "minimum",
+    SolveGoal::Value => "value of",
+  };
+  let mut goal_line = vec![Span::styled(format!(" {:<14}", "To"), style(S::GOAL))];
+  goal_line.extend(choice_spans(
+    &[format!("‹ {goal} ›")],
+    0,
+    d.field == S::GOAL,
+    st,
+  ));
+  let mut lines = vec![
+    row("Objective", &d.objective, S::OBJECTIVE, "a formula cell"),
+    Line::from(goal_line),
+  ];
+  if d.shows(S::VALUE) {
+    lines.push(row("Value", &d.value, S::VALUE, ""));
+  }
+  lines.push(row(
+    "Changing",
+    &d.variables,
+    S::VARIABLES,
+    "cells, e.g. B2:B5",
+  ));
+  for i in 0..4 {
+    let hint = if i == 0 {
+      "e.g. B2:B5 >= 0, C9 <= 100"
+    } else {
+      ""
+    };
+    lines.push(row(
+      &format!("Constraint {}", i + 1),
+      &d.constraints[i],
+      S::CONSTRAINT + i,
+      hint,
+    ));
+  }
+  lines.push(Line::from(""));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  lines.push(Line::from(Span::styled(
+    format!(
+      " {} solve  {} cancel  {}/{} change",
+      key(Action::DialogOk),
+      key(Action::DialogCancel),
+      key(Action::DialogLeft),
+      key(Action::DialogRight)
+    ),
+    st.menu_disabled,
+  )));
+  let inner = popup(f, "Solver", 72, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_table_dialog(f: &mut Frame, app: &App) {
+  use crate::dialog::TableDialog as T;
+  let Some(d) = &app.table_dialog else { return };
+  let st = &app.styles;
+  let style = |field: usize| {
+    if d.field == field {
+      st.menu_selected
+    } else {
+      st.menu
+    }
+  };
+  let label = |text: &str, field: usize| Span::styled(format!(" {text:<14}"), style(field));
+  let input = |text: &str, field: usize| {
+    let cursor = if d.field == field { "█" } else { "" };
+    Span::styled(format!(" {text}{cursor}"), style(field))
+  };
+  let yes_no = |on: bool, field: usize| -> Vec<Span<'static>> {
+    choice_spans(
+      &["yes".to_string(), "no".to_string()],
+      usize::from(!on),
+      d.field == field,
+      st,
+    )
+  };
+  let mut totals = vec![label("Totals row", T::TOTALS)];
+  totals.extend(yes_no(d.totals, T::TOTALS));
+  let mut banded = vec![label("Banded rows", T::BANDED)];
+  banded.extend(yes_no(d.banded, T::BANDED));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  let lines = vec![
+    Line::from(vec![label("Range", T::RANGE), input(&d.range, T::RANGE)]),
+    Line::from(vec![label("Name", T::NAME), input(&d.name, T::NAME)]),
+    Line::from(totals),
+    Line::from(banded),
+    Line::from(""),
+    Line::from(Span::styled(
+      " The first row holds the column names. Formulas: Name[Column], Name[@Column].",
+      st.menu_disabled,
+    )),
+    Line::from(Span::styled(
+      format!(
+        " {} OK  {} cancel",
+        key(Action::DialogOk),
+        key(Action::DialogCancel)
+      ),
+      st.menu_disabled,
+    )),
+  ];
+  let title = if d.editing.is_some() {
+    "Table"
+  } else {
+    "Format as table"
+  };
+  let inner = popup(f, title, 76, lines.len() as u16 + 2, st.menu);
+  f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+fn draw_calc_dialog(f: &mut Frame, app: &App) {
+  use crate::dialog::CalcDialog as C;
+  let Some(d) = &app.calc_dialog else { return };
+  let st = &app.styles;
+  let style = |field: usize| {
+    if d.field == field {
+      st.menu_selected
+    } else {
+      st.menu
+    }
+  };
+  let label = |text: &str, field: usize| Span::styled(format!(" {text:<20}"), style(field));
+  let input = |text: &str, field: usize| {
+    let cursor = if d.field == field { "█" } else { "" };
+    Span::styled(format!(" {text}{cursor}"), style(field))
+  };
+  let mut row = vec![label("Iterative", C::ITERATIVE)];
+  row.extend(choice_spans(
+    &["on".to_string(), "off".to_string()],
+    usize::from(!d.iterative),
+    d.field == C::ITERATIVE,
+    st,
+  ));
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  let lines = vec![
+    Line::from(row),
+    Line::from(vec![
+      label("Maximum iterations", C::ITERATIONS),
+      input(&d.iterations, C::ITERATIONS),
+    ]),
+    Line::from(vec![
+      label("Maximum change", C::CHANGE),
+      input(&d.change, C::CHANGE),
+    ]),
+    Line::from(""),
+    Line::from(Span::styled(
+      " On: circular references are calculated in turns until they change less",
+      st.menu_disabled,
+    )),
+    Line::from(Span::styled(
+      " than the maximum change. Off: they are #CIRC!.",
+      st.menu_disabled,
+    )),
+    Line::from(Span::styled(
+      format!(
+        " {} OK  {} cancel",
+        key(Action::DialogOk),
+        key(Action::DialogCancel)
+      ),
+      st.menu_disabled,
+    )),
+  ];
+  let inner = popup(
+    f,
+    "Calculation options",
+    72,
+    lines.len() as u16 + 2,
+    st.menu,
+  );
   f.render_widget(Paragraph::new(lines).style(st.menu), inner);
 }
 
@@ -2284,10 +2530,32 @@ fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
     Mode::Edit => app.edit.as_string(),
     _ => app.current_display_raw(),
   };
-  let line = Line::from(vec![
-    Span::styled(addr, st.edit_address),
-    Span::raw(content),
-  ]);
+  // A spilled cell shows the array formula it comes from, dimmed (like common spreadsheets).
+  let spill = (app.mode != Mode::Edit && content.is_empty())
+    .then(|| app.book.spill_anchor(app.active_sheet, app.cursor))
+    .flatten();
+  let body = match spill {
+    Some(anchor) => Span::styled(
+      format!(
+        "{}   (spilled from {anchor})",
+        app.book.raw(app.active_sheet, anchor)
+      ),
+      st.edit_content.add_modifier(Modifier::DIM),
+    ),
+    None => Span::raw(content),
+  };
+  let mut spans = vec![Span::styled(addr, st.edit_address), body];
+  // The autocomplete suggestion after the typed text, dimmed.
+  if app.mode == Mode::Edit
+    && let Some(full) = &app.suggestion
+  {
+    let rest: String = full.chars().skip(app.edit.text.len()).collect();
+    spans.push(Span::styled(
+      rest,
+      st.edit_content.add_modifier(Modifier::DIM),
+    ));
+  }
+  let line = Line::from(spans);
   f.render_widget(Paragraph::new(line).style(st.edit_content), area);
   if app.mode == Mode::Edit {
     f.set_cursor_position(Position::new(
@@ -2412,7 +2680,11 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
 
   let mut header = vec![Span::styled(" ".repeat(ROW_HDR_WIDTH as usize), st.header)];
   for &(col, w) in parts.iter().flatten() {
-    let label = format!("{:^w$}", col_to_letters(col), w = w as usize);
+    let mut label = format!("{:^w$}", col_to_letters(col), w = w as usize);
+    // `+` after a collapsed column group.
+    if app.book.after_collapsed(sheet, col, false) && w > 1 {
+      label.replace_range(0..1, "+");
+    }
     header.push(Span::styled(
       label,
       hdr((sel_lo.col..=sel_hi.col).contains(&col)),
@@ -2451,7 +2723,21 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
     let h = h.min(u32::from(area.y + area.height - y)) as usize;
     let mut row_lines: Vec<Vec<(char, Style)>> = vec![Vec::new(); h];
     let mut spans: Vec<Span> = vec![Span::styled(
-      format!("{:>4} ", row + 1),
+      {
+        // Outline markers: `+` after a collapsed group, `│` beside grouped rows.
+        let mark = if app.book.after_collapsed(sheet, row, true) {
+          '+'
+        } else if app.book.group_depth(sheet, row, true) > 0 {
+          '│'
+        } else {
+          ' '
+        };
+        if row < 999 {
+          format!("{mark}{:>3} ", row + 1)
+        } else {
+          format!("{:>4} ", row + 1)
+        }
+      },
       hdr((sel_lo.row..=sel_hi.row).contains(&row)),
     )];
     // Characters of the row; frozen and scrolling columns are laid out separately (they are
@@ -2769,6 +3055,10 @@ fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
   let value = app.book.value(sheet, addr);
   let fmt = app.book.display_format(sheet, addr);
   let mut base = apply_format(st.cell, &fmt, st);
+  // Banded table rows (unless the cell has its own background).
+  if fmt.bg.is_none() && app.book.table_band(sheet, addr) {
+    base = base.patch(st.table_band);
+  }
   if matches!(value, Value::Error(_)) {
     base = base.patch(st.cell_error);
   }
@@ -2844,7 +3134,9 @@ fn row_cell(app: &App, row: u32, col: u32, w: u16) -> RowCell {
     base,
     highlighted: style != base,
     // Merged cells neither spill nor take spilled text.
-    empty: app.book.raw(sheet, addr).is_empty() && app.book.merge_at(sheet, addr).is_none(),
+    empty: app.book.raw(sheet, addr).is_empty()
+      && app.book.merge_at(sheet, addr).is_none()
+      && !app.book.is_spilled(sheet, addr),
     spill: spill.filter(|_| app.book.merge_at(sheet, addr).is_none()),
     more,
   }
@@ -3183,6 +3475,17 @@ fn cell_text(v: &Value, f: &Format, numbers: &NumberSettings, w: usize) -> Strin
     Align::Center => format!("{s:^inner$} "),
     _ => format!("{s:<inner$} "),
   }
+}
+
+/// The screen as text lines (for tests of other modules).
+#[cfg(test)]
+pub fn tests_screen(app: &mut App, w: u16, h: u16) -> Vec<String> {
+  let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+  term.draw(|f| draw(f, app)).unwrap();
+  let buf = term.backend().buffer();
+  (0..h)
+    .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+    .collect()
 }
 
 #[cfg(test)]

@@ -18,6 +18,8 @@ mod numfmt;
 mod pdf;
 mod pivot;
 mod series;
+mod solver;
+mod table;
 mod theme;
 mod transfer;
 mod ui;

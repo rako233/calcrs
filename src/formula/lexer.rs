@@ -19,6 +19,9 @@ pub enum Token {
   Semicolon,
   /// `#` after a cell: the whole spill area (`A1#`).
   Hash,
+  /// `[...]` (nested brackets kept): a linked workbook (`[book.sheet.yaml]Sheet1!A1`) or a
+  /// table column (`Table1[Sales]`).
+  Bracket(String),
   Comma,
   Colon,
   Bang,
@@ -73,6 +76,22 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
         Token::RefError
       }
       '#' => Token::Hash,
+      '[' => {
+        let start = i;
+        let mut depth = 1;
+        while i < chars.len() && depth > 0 {
+          match chars[i] {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+          }
+          i += 1;
+        }
+        if depth > 0 {
+          return Err("unclosed '['".into());
+        }
+        Token::Bracket(chars[start..i - 1].iter().collect())
+      }
       '=' => Token::Eq,
       '<' if next == Some('>') => {
         i += 1;

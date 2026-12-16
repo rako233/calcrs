@@ -1,6 +1,9 @@
-//! Expression evaluation.
+//! Expression evaluation: single values (`eval`), arrays (`eval_array`, dynamic arrays that
+//! spill), arguments of range-taking functions (`eval_arg`, `grid`), references
+//! (`reference`), and LET/LAMBDA scopes (see CLAUDE.md "Dynamic arrays", "LET and LAMBDA").
 
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 use super::functions;
 use super::parser::{BinOp, CellRef, Expr, UnOp};
@@ -17,6 +20,31 @@ pub trait Lookup {
   fn name(&self, _name: &str) -> Option<Option<(SheetId, CellAddr, CellAddr)>> {
     None
   }
+  /// The size (rows, columns) of the array a formula cell spills, if it spills.
+  fn spill_area(&self, _sheet: SheetId, _anchor: CellAddr) -> Option<(u32, u32)> {
+    None
+  }
+  /// The cells of a table reference (`spec` inside the brackets; `row` for `@`): `None` for
+  /// an unknown table, `Some(None)` for an unknown column or part.
+  fn table_ref(
+    &self,
+    _table: &str,
+    _spec: &str,
+    _row: u32,
+  ) -> Option<Option<(SheetId, CellAddr, CellAddr)>> {
+    None
+  }
+  /// Whether a row is hidden (by hand, grouped or filtered) / filtered out (for SUBTOTAL).
+  fn row_hidden(&self, _sheet: SheetId, _row: u32) -> bool {
+    false
+  }
+  fn row_filtered(&self, _sheet: SheetId, _row: u32) -> bool {
+    false
+  }
+  /// Whether the cell's formula uses `SUBTOTAL` (`SUBTOTAL` skips such cells).
+  fn is_subtotal(&self, _sheet: SheetId, _addr: CellAddr) -> bool {
+    false
+  }
 }
 
 /// A function argument: a single value, or the values of a reference/range. Functions like SUM
@@ -26,7 +54,8 @@ pub enum Arg {
   Refs(Vec<Value>),
 }
 
-/// A rectangle of values (row-major), for lookup functions.
+/// A rectangle of values (row-major): range contents and array results.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Grid {
   pub rows: usize,
   pub cols: usize,
@@ -34,21 +63,126 @@ pub struct Grid {
 }
 
 impl Grid {
+  pub fn scalar(v: Value) -> Self {
+    Self {
+      rows: 1,
+      cols: 1,
+      values: vec![v],
+    }
+  }
+
+  pub fn error(e: ErrorKind) -> Self {
+    Self::scalar(Value::Error(e))
+  }
+
+  pub fn is_scalar(&self) -> bool {
+    self.rows == 1 && self.cols == 1
+  }
+
+  /// The top-left value (`Empty` for an empty grid).
+  pub fn first(&self) -> Value {
+    self.values.first().cloned().unwrap_or_default()
+  }
+
   pub fn get(&self, row: usize, col: usize) -> &Value {
     &self.values[row * self.cols + col]
+  }
+
+  /// The value at (row, col) when broadcast to a bigger shape: a single value everywhere, a
+  /// single row down, a single column across; `#N/A` outside.
+  pub fn at_b(&self, row: usize, col: usize) -> Value {
+    let r = if self.rows == 1 { 0 } else { row };
+    let c = if self.cols == 1 { 0 } else { col };
+    if r < self.rows && c < self.cols {
+      self.get(r, c).clone()
+    } else {
+      Value::Error(ErrorKind::NA)
+    }
   }
 
   /// A single row or column as a list; `None` for a 2-D rectangle.
   pub fn vector(&self) -> Option<&[Value]> {
     (self.rows == 1 || self.cols == 1).then_some(&self.values[..])
   }
+
+  pub fn map(&self, f: impl Fn(&Value) -> Value) -> Grid {
+    Grid {
+      rows: self.rows,
+      cols: self.cols,
+      values: self.values.iter().map(f).collect(),
+    }
+  }
+}
+
+/// The shape of several grids broadcast together.
+pub fn broadcast_shape(grids: &[&Grid]) -> (usize, usize) {
+  let rows = grids.iter().map(|g| g.rows).max().unwrap_or(1);
+  let cols = grids.iter().map(|g| g.cols).max().unwrap_or(1);
+  (rows, cols)
+}
+
+/// A value bound to a name by LET or a LAMBDA parameter.
+#[derive(Clone)]
+pub enum Bound {
+  Val(Rc<Grid>),
+  Ref(SheetId, CellAddr, CellAddr),
+  Lambda(Rc<Lambda>),
+}
+
+/// A LAMBDA: parameter names, body, and the names it saw where it was made.
+pub struct Lambda {
+  pub params: Vec<String>,
+  pub body: Expr,
+  /// Visible bindings at creation, innermost first.
+  pub captured: Vec<(String, Bound)>,
+}
+
+/// A chain of LET/LAMBDA bindings (innermost first).
+pub struct Scope<'a> {
+  pub name: String,
+  pub value: Bound,
+  pub parent: Option<&'a Scope<'a>>,
 }
 
 /// Functions that return a reference (usable as ranges, see `Ctx::reference`).
 pub const REF_FUNCTIONS: &[&str] = &["OFFSET", "INDIRECT", "CHOOSE"];
 
+/// Functions that give arrays (computed by `Ctx::call_array`).
+pub const ARRAY_FUNCTIONS: &[&str] = &[
+  "SEQUENCE",
+  "TRANSPOSE",
+  "UNIQUE",
+  "SORT",
+  "SORTBY",
+  "FILTER",
+  "VSTACK",
+  "HSTACK",
+  "TAKE",
+  "DROP",
+  "CHOOSECOLS",
+  "CHOOSEROWS",
+  "TOCOL",
+  "TOROW",
+  "MAP",
+  "REDUCE",
+  "SCAN",
+  "BYROW",
+  "BYCOL",
+  "MAKEARRAY",
+];
+
 /// Largest 0-based row/column index a computed reference may reach.
 const MAX_INDEX: i64 = 1_048_575;
+
+/// A single value from an array result: `#VALUE!` for more than one cell (no implicit
+/// intersection).
+fn scalar_of(g: &Grid) -> Value {
+  if g.is_scalar() {
+    g.first()
+  } else {
+    Value::Error(ErrorKind::Value)
+  }
+}
 
 pub struct Ctx<'a> {
   pub book: &'a dyn Lookup,
@@ -59,6 +193,8 @@ pub struct Ctx<'a> {
   /// Added to the relative parts of references: a conditional format rule's formula is
   /// written for the top-left cell of its range and evaluated for every cell of it.
   pub offset: (i64, i64),
+  /// LET/LAMBDA names in scope.
+  pub vars: Option<&'a Scope<'a>>,
 }
 
 impl Ctx<'_> {
@@ -81,19 +217,193 @@ impl Ctx<'_> {
     ))
   }
 
+  // ---- scopes
+
+  /// The binding of a LET/LAMBDA name (case-insensitive), innermost first.
+  pub fn var(&self, name: &str) -> Option<&Bound> {
+    let mut s = self.vars;
+    while let Some(scope) = s {
+      if scope.name.eq_ignore_ascii_case(name) {
+        return Some(&scope.value);
+      }
+      s = scope.parent;
+    }
+    None
+  }
+
+  fn with_scope<'b>(&'b self, scope: &'b Scope<'b>) -> Ctx<'b> {
+    Ctx {
+      book: self.book,
+      sheet: self.sheet,
+      cell: self.cell,
+      offset: self.offset,
+      vars: Some(scope),
+    }
+  }
+
+  /// Run `f` with the bindings added in order (the last is the innermost).
+  fn with_bindings<R>(
+    &self,
+    mut binds: std::vec::IntoIter<(String, Bound)>,
+    f: &mut dyn FnMut(&Ctx) -> R,
+  ) -> R {
+    match binds.next() {
+      None => f(self),
+      Some((name, value)) => {
+        let scope = Scope {
+          name,
+          value,
+          parent: self.vars,
+        };
+        self.with_scope(&scope).with_bindings(binds, f)
+      }
+    }
+  }
+
+  /// `LET(name1, value1, ..., calculation)`: each value is computed with the names before
+  /// it in scope; `f` evaluates the calculation.
+  fn let_in<R>(&self, args: &[Expr], f: &mut dyn FnMut(&Ctx, &Expr) -> R) -> Result<R, ErrorKind> {
+    if args.len() < 3 || args.len().is_multiple_of(2) {
+      return Err(ErrorKind::Value);
+    }
+    self.let_step(args, f)
+  }
+
+  fn let_step<R>(
+    &self,
+    args: &[Expr],
+    f: &mut dyn FnMut(&Ctx, &Expr) -> R,
+  ) -> Result<R, ErrorKind> {
+    if args.len() == 1 {
+      return Ok(f(self, &args[0]));
+    }
+    let Expr::Name(name) = &args[0] else {
+      return Err(ErrorKind::Value);
+    };
+    let scope = Scope {
+      name: name.clone(),
+      value: self.bind(&args[1]),
+      parent: self.vars,
+    };
+    self.with_scope(&scope).let_step(&args[2..], f)
+  }
+
+  /// What a name gets bound to: a LAMBDA, another name's binding, a reference (kept as one,
+  /// so `SUM(r)` sees a range), or an array/value.
+  fn bind(&self, e: &Expr) -> Bound {
+    if let Expr::Call(n, args) = e
+      && n == "LAMBDA"
+    {
+      return match self.make_lambda(args) {
+        Ok(l) => Bound::Lambda(Rc::new(l)),
+        Err(k) => Bound::Val(Rc::new(Grid::error(k))),
+      };
+    }
+    if let Expr::Name(n) = e
+      && let Some(b) = self.var(n)
+    {
+      return b.clone();
+    }
+    match self.reference(e) {
+      Some(Ok((id, lo, hi))) => Bound::Ref(id, lo, hi),
+      Some(Err(k)) => Bound::Val(Rc::new(Grid::error(k))),
+      None => Bound::Val(Rc::new(self.eval_array(e))),
+    }
+  }
+
+  /// `LAMBDA(param1, ..., body)`: parameters must be distinct names.
+  fn make_lambda(&self, args: &[Expr]) -> Result<Lambda, ErrorKind> {
+    let (body, params) = args.split_last().ok_or(ErrorKind::Value)?;
+    let mut names: Vec<String> = Vec::new();
+    for p in params {
+      match p {
+        Expr::Name(n) if !names.iter().any(|m| m.eq_ignore_ascii_case(n)) => names.push(n.clone()),
+        _ => return Err(ErrorKind::Value),
+      }
+    }
+    let mut captured = Vec::new();
+    let mut s = self.vars;
+    while let Some(scope) = s {
+      captured.push((scope.name.clone(), scope.value.clone()));
+      s = scope.parent;
+    }
+    Ok(Lambda {
+      params: names,
+      body: body.clone(),
+      captured,
+    })
+  }
+
+  /// A LAMBDA bound to this (function) name.
+  fn lambda_named(&self, name: &str) -> Option<Rc<Lambda>> {
+    match self.var(name)? {
+      Bound::Lambda(l) => Some(l.clone()),
+      _ => None,
+    }
+  }
+
+  /// The LAMBDA an expression gives (an inline `LAMBDA(...)` or a name bound to one).
+  fn lambda_of(&self, e: &Expr) -> Result<Rc<Lambda>, ErrorKind> {
+    match e {
+      Expr::Call(n, args) if n == "LAMBDA" => Ok(Rc::new(self.make_lambda(args)?)),
+      Expr::Name(n) => self.lambda_named(n).ok_or(ErrorKind::Value),
+      _ => Err(ErrorKind::Value),
+    }
+  }
+
+  /// Call a LAMBDA with argument expressions (bound like LET values).
+  fn invoke(&self, l: &Lambda, args: &[Expr]) -> Grid {
+    if args.len() != l.params.len() {
+      return Grid::error(ErrorKind::Value);
+    }
+    let values = args.iter().map(|a| self.bind(a)).collect();
+    self.call_lambda(l, values)
+  }
+
+  /// Evaluate a LAMBDA's body with its captured names and the parameters bound (not the
+  /// caller's names: scoping is lexical).
+  fn call_lambda(&self, l: &Lambda, values: Vec<Bound>) -> Grid {
+    if values.len() != l.params.len() {
+      return Grid::error(ErrorKind::Value);
+    }
+    let mut binds: Vec<(String, Bound)> = l.captured.iter().rev().cloned().collect();
+    binds.extend(l.params.iter().cloned().zip(values));
+    let base = Ctx {
+      book: self.book,
+      sheet: self.sheet,
+      cell: self.cell,
+      offset: self.offset,
+      vars: None,
+    };
+    base.with_bindings(binds.into_iter(), &mut |c| c.eval_array(&l.body))
+  }
+
+  // ---- values
+
   pub fn eval(&self, e: &Expr) -> Value {
     match e {
       Expr::Number(n) => Value::number(*n),
       Expr::Text(s) => Value::Text(s.clone()),
       Expr::Bool(b) => Value::Bool(*b),
-      // A named cell gives its value; a named range where a single value is expected
-      // is `#VALUE!`; an unknown name `#NAME?`.
-      Expr::Name(n) => match self.book.name(n) {
-        Some(Some((id, lo, hi))) if lo == hi => self.book.value(id, lo),
-        Some(Some(_)) => Value::Error(ErrorKind::Value),
-        Some(None) => Value::Error(ErrorKind::Ref),
-        None => Value::Error(ErrorKind::Name),
-      },
+      Expr::Lit(v) => v.clone(),
+      // A LET name; a named cell gives its value; a named range where a single value is
+      // expected is `#VALUE!`; an unknown name `#NAME?`.
+      Expr::Name(n) => {
+        if let Some(b) = self.var(n) {
+          return match b {
+            Bound::Val(g) => scalar_of(g),
+            Bound::Ref(id, lo, hi) if lo == hi => self.book.value(*id, *lo),
+            Bound::Ref(..) => Value::Error(ErrorKind::Value),
+            Bound::Lambda(_) => Value::Error(ErrorKind::Calc),
+          };
+        }
+        match self.book.name(n) {
+          Some(Some((id, lo, hi))) if lo == hi => self.book.value(id, lo),
+          Some(Some(_)) => Value::Error(ErrorKind::Value),
+          Some(None) => Value::Error(ErrorKind::Ref),
+          None => Value::Error(ErrorKind::Name),
+        }
+      }
       Expr::RefError => Value::Error(ErrorKind::Ref),
       Expr::Ref { sheet, cell } => match (self.resolve(sheet), self.at(cell)) {
         (Some(id), Some(a)) => self.book.value(id, a),
@@ -101,27 +411,313 @@ impl Ctx<'_> {
       },
       // A range where a single value is expected.
       Expr::Range { .. } => Value::Error(ErrorKind::Value),
-      Expr::Unary(op, x) => match self.eval(x).as_number() {
-        Ok(n) => Value::number(if *op == UnOp::Neg { -n } else { n }),
-        Err(e) => Value::Error(e),
-      },
-      Expr::Percent(x) => match self.eval(x).as_number() {
-        Ok(n) => Value::number(n / 100.0),
-        Err(e) => Value::Error(e),
-      },
-      Expr::Binary(op, a, b) => self.binary(*op, a, b).unwrap_or_else(Value::Error),
-      Expr::Call(name, args) => functions::call(self, name, args),
+      Expr::Array(_) | Expr::SpillRef { .. } | Expr::Invoke(..) | Expr::Structured { .. } => {
+        scalar_of(&self.eval_array(e))
+      }
+      Expr::Unary(..) | Expr::Percent(_) | Expr::Binary(..) if self.could_be_array(e) => {
+        scalar_of(&self.eval_array(e))
+      }
+      Expr::Unary(op, x) => unary(*op, &self.eval(x)),
+      Expr::Percent(x) => percent(&self.eval(x)),
+      Expr::Binary(op, a, b) => binary_values(*op, &self.eval(a), &self.eval(b)),
+      Expr::Call(name, args) => {
+        if let Some(l) = self.lambda_named(name) {
+          return scalar_of(&self.invoke(&l, args));
+        }
+        match name.as_str() {
+          "LET" => self
+            .let_in(args, &mut |c, b| c.eval(b))
+            .unwrap_or_else(Value::Error),
+          "LAMBDA" => Value::Error(ErrorKind::Calc),
+          n if ARRAY_FUNCTIONS.contains(&n) => scalar_of(&self.call_array(n, args)),
+          _ => functions::call(self, name, args),
+        }
+      }
     }
   }
 
+  /// Whether an expression may give more than one value (it reads ranges, makes arrays,
+  /// calls array functions, LET or a LAMBDA). Single-value expressions skip `eval_array`.
+  pub fn could_be_array(&self, e: &Expr) -> bool {
+    match e {
+      Expr::Range { .. }
+      | Expr::SpillRef { .. }
+      | Expr::Array(_)
+      | Expr::Invoke(..)
+      | Expr::Structured { .. } => true,
+      Expr::Name(_) => true,
+      Expr::Unary(_, x) | Expr::Percent(x) => self.could_be_array(x),
+      Expr::Binary(_, a, b) => self.could_be_array(a) || self.could_be_array(b),
+      Expr::Call(name, args) => {
+        ARRAY_FUNCTIONS.contains(&name.as_str())
+          || REF_FUNCTIONS.contains(&name.as_str())
+          || name == "LET"
+          || self.lambda_named(name).is_some()
+          || (functions::liftable(name) && args.iter().any(|a| self.could_be_array(a)))
+      }
+      _ => false,
+    }
+  }
+
+  /// The value(s) of an expression as an array: ranges keep their shape, operators work
+  /// element by element (broadcasting single values, rows and columns), single-value
+  /// functions are applied to each element of array arguments, array functions give their
+  /// result. A top-level array result spills.
+  pub fn eval_array(&self, e: &Expr) -> Grid {
+    match e {
+      Expr::Range { .. } | Expr::SpillRef { .. } | Expr::Structured { .. } => {
+        match self.reference(e) {
+          Some(Ok((id, lo, hi))) => self.grid_of(id, lo, hi),
+          Some(Err(k)) => Grid::error(k),
+          None => Grid::error(ErrorKind::Ref),
+        }
+      }
+      Expr::Name(n) => {
+        if let Some(b) = self.var(n) {
+          return match b {
+            Bound::Val(g) => (**g).clone(),
+            Bound::Ref(id, lo, hi) => self.grid_of(*id, *lo, *hi),
+            Bound::Lambda(_) => Grid::error(ErrorKind::Calc),
+          };
+        }
+        match self.reference(e) {
+          Some(Ok((id, lo, hi))) => self.grid_of(id, lo, hi),
+          Some(Err(k)) => Grid::error(k),
+          None => Grid::error(ErrorKind::Name),
+        }
+      }
+      Expr::Array(rows) => Grid {
+        rows: rows.len(),
+        cols: rows.first().map_or(0, Vec::len),
+        values: rows.iter().flatten().map(|x| self.eval(x)).collect(),
+      },
+      Expr::Unary(op, x) => self.eval_array(x).map(|v| unary(*op, v)),
+      Expr::Percent(x) => self.eval_array(x).map(percent),
+      Expr::Binary(op, a, b) => {
+        let (ga, gb) = (self.eval_array(a), self.eval_array(b));
+        if ga.is_scalar() && gb.is_scalar() {
+          return Grid::scalar(binary_values(*op, &ga.first(), &gb.first()));
+        }
+        let (rows, cols) = broadcast_shape(&[&ga, &gb]);
+        let mut values = Vec::with_capacity(rows * cols);
+        for r in 0..rows {
+          for c in 0..cols {
+            values.push(binary_values(*op, &ga.at_b(r, c), &gb.at_b(r, c)));
+          }
+        }
+        Grid { rows, cols, values }
+      }
+      Expr::Invoke(f, args) => match self.lambda_of(f) {
+        Ok(l) => self.invoke(&l, args),
+        Err(k) => Grid::error(k),
+      },
+      Expr::Call(name, args) => {
+        if let Some(l) = self.lambda_named(name) {
+          return self.invoke(&l, args);
+        }
+        let n = name.as_str();
+        if n == "LET" {
+          return self
+            .let_in(args, &mut |c, b| c.eval_array(b))
+            .unwrap_or_else(Grid::error);
+        }
+        if n == "LAMBDA" {
+          return Grid::error(ErrorKind::Calc);
+        }
+        if REF_FUNCTIONS.contains(&n)
+          && let Some(r) = self.reference(e)
+        {
+          return match r {
+            Ok((id, lo, hi)) => self.grid_of(id, lo, hi),
+            Err(k) => Grid::error(k),
+          };
+        }
+        if ARRAY_FUNCTIONS.contains(&n) {
+          return self.call_array(n, args);
+        }
+        if functions::liftable(n) {
+          return self.lift(n, args, e);
+        }
+        Grid::scalar(self.eval(e))
+      }
+      _ => Grid::scalar(self.eval(e)),
+    }
+  }
+
+  /// A single-value function applied to each element of its array arguments (`ROUND`,
+  /// `IF`, `LEN`, ...); arguments that are no arrays are evaluated for each element (so
+  /// `IF` still evaluates only the chosen branch).
+  fn lift(&self, name: &str, args: &[Expr], whole: &Expr) -> Grid {
+    let grids: Vec<Option<Grid>> = args
+      .iter()
+      .map(|a| self.could_be_array(a).then(|| self.eval_array(a)))
+      .collect();
+    let multi: Vec<&Grid> = grids.iter().flatten().filter(|g| !g.is_scalar()).collect();
+    if multi.is_empty() {
+      return Grid::scalar(self.eval(whole));
+    }
+    let (rows, cols) = broadcast_shape(&multi);
+    let mut values = Vec::with_capacity(rows * cols);
+    for r in 0..rows {
+      for c in 0..cols {
+        let call: Vec<Expr> = args
+          .iter()
+          .zip(&grids)
+          .map(|(a, g)| match g {
+            Some(g) => Expr::Lit(g.at_b(r, c)),
+            None => a.clone(),
+          })
+          .collect();
+        values.push(functions::call(self, name, &call));
+      }
+    }
+    Grid { rows, cols, values }
+  }
+
+  /// An array function (`ARRAY_FUNCTIONS`): wrong argument counts are `#VALUE!`.
+  pub fn call_array(&self, name: &str, args: &[Expr]) -> Grid {
+    if !functions::arity_ok(name, args.len()) {
+      return Grid::error(ErrorKind::Value);
+    }
+    match name {
+      "MAP" | "REDUCE" | "SCAN" | "BYROW" | "BYCOL" | "MAKEARRAY" => self.lambda_helper(name, args),
+      _ => super::arrays::call(self, name, args),
+    }
+  }
+
+  /// The LAMBDA helpers: their last argument is a LAMBDA.
+  fn lambda_helper(&self, name: &str, args: &[Expr]) -> Grid {
+    let (last, rest) = args.split_last().expect("arity checked");
+    let l = match self.lambda_of(last) {
+      Ok(l) => l,
+      Err(k) => return Grid::error(k),
+    };
+    let val = |v: Value| Bound::Val(Rc::new(Grid::scalar(v)));
+    match name {
+      // MAP(array1, ..., lambda): the LAMBDA on each element (one parameter per array).
+      "MAP" => {
+        let grids: Vec<Grid> = rest.iter().map(|a| self.eval_array(a)).collect();
+        let refs: Vec<&Grid> = grids.iter().collect();
+        let (rows, cols) = broadcast_shape(&refs);
+        let mut values = Vec::with_capacity(rows * cols);
+        for r in 0..rows {
+          for c in 0..cols {
+            let binds = grids.iter().map(|g| val(g.at_b(r, c))).collect();
+            values.push(self.call_lambda(&l, binds).first());
+          }
+        }
+        Grid { rows, cols, values }
+      }
+      // REDUCE([initial], array, lambda(acc, value)) / SCAN: accumulate over the elements.
+      "REDUCE" | "SCAN" => {
+        let (init, array) = match rest {
+          [a] => (Grid::scalar(Value::Empty), self.eval_array(a)),
+          [i, a] => (self.eval_array(i), self.eval_array(a)),
+          _ => return Grid::error(ErrorKind::Value),
+        };
+        let mut acc = init;
+        let mut steps = Vec::with_capacity(array.values.len());
+        for v in &array.values {
+          acc = self.call_lambda(&l, vec![Bound::Val(Rc::new(acc)), val(v.clone())]);
+          steps.push(acc.first());
+        }
+        if name == "REDUCE" {
+          acc
+        } else {
+          Grid {
+            rows: array.rows,
+            cols: array.cols,
+            values: steps,
+          }
+        }
+      }
+      // BYROW / BYCOL(array, lambda(row)): one value per row / column.
+      "BYROW" | "BYCOL" => {
+        let g = self.eval_array(&rest[0]);
+        let by_row = name == "BYROW";
+        let n = if by_row { g.rows } else { g.cols };
+        let values = (0..n)
+          .map(|i| {
+            let part = if by_row {
+              Grid {
+                rows: 1,
+                cols: g.cols,
+                values: (0..g.cols).map(|c| g.get(i, c).clone()).collect(),
+              }
+            } else {
+              Grid {
+                rows: g.rows,
+                cols: 1,
+                values: (0..g.rows).map(|r| g.get(r, i).clone()).collect(),
+              }
+            };
+            scalar_of(&self.call_lambda(&l, vec![Bound::Val(Rc::new(part))]))
+          })
+          .collect();
+        if by_row {
+          Grid {
+            rows: n,
+            cols: 1,
+            values,
+          }
+        } else {
+          Grid {
+            rows: 1,
+            cols: n,
+            values,
+          }
+        }
+      }
+      // MAKEARRAY(rows, cols, lambda(r, c)), r and c from 1.
+      _ => {
+        let size = |e: &Expr| self.eval(e).as_number().map(|n| n.trunc());
+        let (rows, cols) = match (size(&rest[0]), size(&rest[1])) {
+          (Ok(r), Ok(c)) if r >= 1.0 && c >= 1.0 && r * c <= 1_000_000.0 => {
+            (r as usize, c as usize)
+          }
+          (Err(k), _) | (_, Err(k)) => return Grid::error(k),
+          _ => return Grid::error(ErrorKind::Value),
+        };
+        let mut values = Vec::with_capacity(rows * cols);
+        for r in 0..rows {
+          for c in 0..cols {
+            let binds = vec![
+              val(Value::Number(r as f64 + 1.0)),
+              val(Value::Number(c as f64 + 1.0)),
+            ];
+            values.push(self.call_lambda(&l, binds).first());
+          }
+        }
+        Grid { rows, cols, values }
+      }
+    }
+  }
+
+  // ---- arguments of range-taking functions
+
   pub fn eval_arg(&self, e: &Expr) -> Arg {
-    if let Expr::Call(f, _) = e
-      && REF_FUNCTIONS.contains(&f.as_str())
+    if let Expr::Call(f, args) = e {
+      if f == "LET" {
+        return self
+          .let_in(args, &mut |c, b| c.eval_arg(b))
+          .unwrap_or_else(|k| Arg::Scalar(Value::Error(k)));
+      }
+      if REF_FUNCTIONS.contains(&f.as_str()) {
+        return match self.reference(e) {
+          Some(Ok((id, lo, hi))) => Arg::Refs(self.block(id, lo, hi)),
+          Some(Err(err)) => Arg::Scalar(Value::Error(err)),
+          None => Arg::Scalar(self.eval(e)),
+        };
+      }
+    }
+    if let Expr::Name(n) = e
+      && let Some(b) = self.var(n)
     {
-      return match self.reference(e) {
-        Some(Ok((id, lo, hi))) => Arg::Refs(self.block(id, lo, hi)),
-        Some(Err(err)) => Arg::Scalar(Value::Error(err)),
-        None => Arg::Scalar(self.eval(e)),
+      return match b {
+        Bound::Val(g) if g.is_scalar() => Arg::Scalar(g.first()),
+        Bound::Val(g) => Arg::Refs(g.values.clone()),
+        Bound::Ref(id, lo, hi) => Arg::Refs(self.block(*id, *lo, *hi)),
+        Bound::Lambda(_) => Arg::Scalar(Value::Error(ErrorKind::Calc)),
       };
     }
     match e {
@@ -135,22 +731,36 @@ impl Ctx<'_> {
         Some(None) => Arg::Scalar(Value::Error(ErrorKind::Ref)),
         None => Arg::Scalar(Value::Error(ErrorKind::Name)),
       },
+      _ if self.could_be_array(e) => {
+        let g = self.eval_array(e);
+        if g.is_scalar() {
+          Arg::Scalar(g.first())
+        } else {
+          Arg::Refs(g.values)
+        }
+      }
       _ => Arg::Scalar(self.eval(e)),
     }
   }
 
-  /// An argument as a rectangle: a range keeps its shape; a reference or a value is 1x1.
+  /// An argument as a rectangle: a range keeps its shape; arrays keep theirs; a reference
+  /// or a value is 1x1.
   pub fn grid(&self, e: &Expr) -> Result<Grid, ErrorKind> {
-    if let Expr::Call(f, _) = e
-      && REF_FUNCTIONS.contains(&f.as_str())
-      && let Some(r) = self.reference(e)
+    if let Expr::Call(f, args) = e {
+      if f == "LET" {
+        return self.let_in(args, &mut |c, b| c.grid(b))?;
+      }
+      if REF_FUNCTIONS.contains(&f.as_str())
+        && let Some(r) = self.reference(e)
+      {
+        let (id, lo, hi) = r?;
+        return Ok(self.grid_of(id, lo, hi));
+      }
+    }
+    if let Expr::Name(n) = e
+      && self.var(n).is_some()
     {
-      let (id, lo, hi) = r?;
-      return Ok(Grid {
-        rows: (hi.row - lo.row + 1) as usize,
-        cols: (hi.col - lo.col + 1) as usize,
-        values: self.block(id, lo, hi),
-      });
+      return Ok(self.eval_array(e));
     }
     match e {
       Expr::Range { sheet, start, end } => {
@@ -170,23 +780,15 @@ impl Ctx<'_> {
           .name(n)
           .ok_or(ErrorKind::Name)?
           .ok_or(ErrorKind::Ref)?;
-        Ok(Grid {
-          rows: (hi.row - lo.row + 1) as usize,
-          cols: (hi.col - lo.col + 1) as usize,
-          values: self.block(id, lo, hi),
-        })
+        Ok(self.grid_of(id, lo, hi))
       }
-      _ => Ok(Grid {
-        rows: 1,
-        cols: 1,
-        values: vec![self.eval(e)],
-      }),
+      _ => Ok(self.eval_array(e)),
     }
   }
 
   /// The cells an expression refers to (sheet, top-left, bottom-right): a reference, a
-  /// range, a name, or what `OFFSET`, `INDIRECT` and `CHOOSE` return. `None` when it is not a
-  /// reference at all.
+  /// range, a name, a spill area (`A1#`), or what `OFFSET`, `INDIRECT`, `CHOOSE` and `LET`
+  /// return. `None` when it is not a reference at all.
   pub fn reference(&self, e: &Expr) -> Option<Result<(SheetId, CellAddr, CellAddr), ErrorKind>> {
     use ErrorKind::{Name, Ref, Value as Val};
     Some(match e {
@@ -200,12 +802,39 @@ impl Ctx<'_> {
         let hi = CellAddr::new(a.col.max(b.col), a.row.max(b.row));
         Ok((self.resolve(sheet).ok_or(Ref)?, lo, hi))
       })(),
-      Expr::Name(n) => match self.book.name(n) {
-        Some(Some(t)) => Ok(t),
-        Some(None) => Err(Ref),
-        None => Err(Name),
-      },
+      // The spill area of the formula in the cell (just the cell when it does not spill).
+      Expr::SpillRef { sheet, cell } => (|| {
+        let a = self.at(cell).ok_or(Ref)?;
+        let id = self.resolve(sheet).ok_or(Ref)?;
+        let hi = match self.book.spill_area(id, a) {
+          Some((rows, cols)) => CellAddr::new(a.col + cols - 1, a.row + rows - 1),
+          None => a,
+        };
+        Ok((id, a, hi))
+      })(),
+      Expr::Name(n) => {
+        if let Some(b) = self.var(n) {
+          return match b {
+            Bound::Ref(id, lo, hi) => Some(Ok((*id, *lo, *hi))),
+            _ => None,
+          };
+        }
+        match self.book.name(n) {
+          Some(Some(t)) => Ok(t),
+          Some(None) => Err(Ref),
+          None => Err(Name),
+        }
+      }
       Expr::RefError => Err(Ref),
+      // A table reference; `@` means the formula's own row.
+      Expr::Structured { table, spec } => {
+        let row = (i64::from(self.cell.row) + self.offset.1).max(0) as u32;
+        match self.book.table_ref(table, spec, row) {
+          Some(Some(t)) => Ok(t),
+          Some(None) => Err(Ref),
+          None => Err(Name),
+        }
+      }
       Expr::Call(f, args) => match f.as_str() {
         "OFFSET" if (3..=5).contains(&args.len()) => self.offset_ref(args),
         "INDIRECT" if (1..=2).contains(&args.len()) => self.indirect_ref(args),
@@ -215,6 +844,10 @@ impl Ctx<'_> {
           }
           Ok(_) => Err(Val),
           Err(e) => Err(e),
+        },
+        "LET" => match self.let_in(args, &mut |c, b| c.reference(b)) {
+          Ok(r) => return r,
+          Err(k) => Err(k),
         },
         _ => return None,
       },
@@ -264,9 +897,10 @@ impl Ctx<'_> {
       sheet: self.sheet,
       cell: self.cell,
       offset: (0, 0),
+      vars: None,
     };
     match &e {
-      Expr::Ref { .. } | Expr::Range { .. } | Expr::Name(_) => {
+      Expr::Ref { .. } | Expr::Range { .. } | Expr::Name(_) | Expr::SpillRef { .. } => {
         ctx.reference(&e).ok_or(ErrorKind::Ref)?
       }
       _ => Err(ErrorKind::Ref),
@@ -282,6 +916,14 @@ impl Ctx<'_> {
       }
     }
     out
+  }
+
+  fn grid_of(&self, id: SheetId, lo: CellAddr, hi: CellAddr) -> Grid {
+    Grid {
+      rows: (hi.row - lo.row + 1) as usize,
+      cols: (hi.col - lo.col + 1) as usize,
+      values: self.block(id, lo, hi),
+    }
   }
 
   fn resolve(&self, sheet: &Option<String>) -> Option<SheetId> {
@@ -310,30 +952,53 @@ impl Ctx<'_> {
     }
     Ok(out)
   }
+}
 
-  fn binary(&self, op: BinOp, a: &Expr, b: &Expr) -> Result<Value, ErrorKind> {
-    let (a, b) = (self.eval(a), self.eval(b));
-    let cmp = |f: fn(Ordering) -> bool| compare(&a, &b).map(|o| Value::Bool(f(o)));
-    match op {
-      BinOp::Concat => Ok(Value::Text(a.as_text()? + &b.as_text()?)),
-      BinOp::Eq => cmp(|o| o.is_eq()),
-      BinOp::Ne => cmp(|o| o.is_ne()),
-      BinOp::Lt => cmp(|o| o.is_lt()),
-      BinOp::Le => cmp(|o| o.is_le()),
-      BinOp::Gt => cmp(|o| o.is_gt()),
-      BinOp::Ge => cmp(|o| o.is_ge()),
-      _ => {
-        let (x, y) = (a.as_number()?, b.as_number()?);
-        Ok(Value::number(match op {
-          BinOp::Add => x + y,
-          BinOp::Sub => x - y,
-          BinOp::Mul => x * y,
-          BinOp::Div if y == 0.0 => return Err(ErrorKind::Div0),
-          BinOp::Div => x / y,
-          BinOp::Pow => x.powf(y),
-          _ => unreachable!(),
-        }))
-      }
+fn unary(op: UnOp, v: &Value) -> Value {
+  match v.as_number() {
+    Ok(n) => Value::number(if op == UnOp::Neg { -n } else { n }),
+    Err(e) => Value::Error(e),
+  }
+}
+
+fn percent(v: &Value) -> Value {
+  match v.as_number() {
+    Ok(n) => Value::number(n / 100.0),
+    Err(e) => Value::Error(e),
+  }
+}
+
+/// A binary operator on two values.
+pub fn binary_values(op: BinOp, a: &Value, b: &Value) -> Value {
+  let cmp = |f: fn(Ordering) -> bool| match compare(a, b) {
+    Ok(o) => Value::Bool(f(o)),
+    Err(e) => Value::Error(e),
+  };
+  match op {
+    BinOp::Concat => match (a.as_text(), b.as_text()) {
+      (Ok(x), Ok(y)) => Value::Text(x + &y),
+      (Err(e), _) | (_, Err(e)) => Value::Error(e),
+    },
+    BinOp::Eq => cmp(|o| o.is_eq()),
+    BinOp::Ne => cmp(|o| o.is_ne()),
+    BinOp::Lt => cmp(|o| o.is_lt()),
+    BinOp::Le => cmp(|o| o.is_le()),
+    BinOp::Gt => cmp(|o| o.is_gt()),
+    BinOp::Ge => cmp(|o| o.is_ge()),
+    _ => {
+      let (x, y) = match (a.as_number(), b.as_number()) {
+        (Ok(x), Ok(y)) => (x, y),
+        (Err(e), _) | (_, Err(e)) => return Value::Error(e),
+      };
+      Value::number(match op {
+        BinOp::Add => x + y,
+        BinOp::Sub => x - y,
+        BinOp::Mul => x * y,
+        BinOp::Div if y == 0.0 => return Value::Error(ErrorKind::Div0),
+        BinOp::Div => x / y,
+        BinOp::Pow => x.powf(y),
+        _ => unreachable!(),
+      })
     }
   }
 }

@@ -46,6 +46,23 @@ pub enum Op {
     old: (BTreeSet<u32>, BTreeSet<u32>),
     new: (BTreeSet<u32>, BTreeSet<u32>),
   },
+  /// The outline groups of a sheet: (rows, columns), old and new.
+  SetGroups {
+    sheet: SheetId,
+    old: (Vec<crate::workbook::Group>, Vec<crate::workbook::Group>),
+    new: (Vec<crate::workbook::Group>, Vec<crate::workbook::Group>),
+  },
+  /// The tables of a sheet (old/new list).
+  SetTables {
+    sheet: SheetId,
+    old: Vec<crate::table::Table>,
+    new: Vec<crate::table::Table>,
+  },
+  /// The workbook's calculation settings.
+  SetCalc {
+    old: crate::workbook::CalcSettings,
+    new: crate::workbook::CalcSettings,
+  },
   /// The merged areas of a sheet (old/new list).
   SetMerges {
     sheet: SheetId,
@@ -166,6 +183,15 @@ impl Op {
       Op::SetPrint { sheet, new, .. } => set_print(wb, *sheet, *new),
       Op::SetPivots { sheet, new, .. } => set_pivots(wb, *sheet, new),
       Op::SetMerges { sheet, new, .. } => set_merges(wb, *sheet, new),
+      Op::SetGroups { sheet, new, .. } => set_groups(wb, *sheet, new),
+      Op::SetTables { sheet, new, .. } => {
+        if let Some(i) = wb.index_of(*sheet) {
+          wb.set_tables(i, new.clone());
+        }
+      }
+      Op::SetCalc { new, .. } => {
+        wb.set_calc(*new);
+      }
       Op::SetRowHeight {
         sheet, row, new, ..
       } => set_row_height(wb, *sheet, *row, *new),
@@ -207,6 +233,15 @@ impl Op {
       Op::SetPrint { sheet, old, .. } => set_print(wb, *sheet, *old),
       Op::SetPivots { sheet, old, .. } => set_pivots(wb, *sheet, old),
       Op::SetMerges { sheet, old, .. } => set_merges(wb, *sheet, old),
+      Op::SetGroups { sheet, old, .. } => set_groups(wb, *sheet, old),
+      Op::SetTables { sheet, old, .. } => {
+        if let Some(i) = wb.index_of(*sheet) {
+          wb.set_tables(i, old.clone());
+        }
+      }
+      Op::SetCalc { old, .. } => {
+        wb.set_calc(*old);
+      }
       Op::SetRowHeight {
         sheet, row, old, ..
       } => set_row_height(wb, *sheet, *row, *old),
@@ -267,6 +302,15 @@ fn set_hidden(wb: &mut Workbook, id: SheetId, (rows, cols): &(BTreeSet<u32>, BTr
 fn set_filter(wb: &mut Workbook, id: SheetId, f: &Option<crate::filter::AutoFilter>) {
   if let Some(i) = wb.index_of(id) {
     wb.sheets[i].filter = f.clone();
+  }
+}
+
+type Groups = (Vec<crate::workbook::Group>, Vec<crate::workbook::Group>);
+
+fn set_groups(wb: &mut Workbook, id: SheetId, g: &Groups) {
+  if let Some(i) = wb.index_of(id) {
+    wb.sheets[i].row_groups = g.0.clone();
+    wb.sheets[i].col_groups = g.1.clone();
   }
 }
 

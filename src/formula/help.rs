@@ -123,7 +123,8 @@ mod tests {
           "SUBSTITUTE",
           "SUMIF",
           "SUMIFS",
-          "SUMSQ"
+          "SUMSQ",
+          "SUBTOTAL"
         ]
       ))
     );

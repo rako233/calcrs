@@ -72,6 +72,38 @@ pub fn rewrite_references(src: &str, mut f: impl FnMut(&RefSite) -> Option<Strin
       }
       continue;
     }
+    // `[...]`: a linked workbook before a sheet name (`[b.sheet.yaml]Sheet1!`), or the
+    // column part of a table reference; copied as it is.
+    if c == '[' {
+      let start = i;
+      let mut depth = 0;
+      while i < n {
+        match chars[i] {
+          '[' => depth += 1,
+          ']' => depth -= 1,
+          _ => {}
+        }
+        i += 1;
+        if depth == 0 {
+          break;
+        }
+      }
+      let bracket = text(start, i);
+      let pos = out.len();
+      out.push_str(&bracket);
+      // `[book]Sheet!`: the whole is the sheet prefix of the next reference.
+      let id_end = ident_end(i);
+      let j = skip_ws(id_end);
+      if id_end > i && chars.get(j) == Some(&'!') {
+        let name = format!("{bracket}{}", text(i, id_end));
+        out.push_str(&text(i, j + 1));
+        i = j + 1;
+        prefix = Some((pos, name));
+      } else {
+        prefix = None;
+      }
+      continue;
+    }
     // Numbers, including exponents like `1e5` (which must not be read as a reference `E5`).
     if c.is_ascii_digit() || (c == '.' && chars.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
       let start = i;
@@ -107,8 +139,8 @@ pub fn rewrite_references(src: &str, mut f: impl FnMut(&RefSite) -> Option<Strin
           i = j + 1;
           continue;
         }
-        // Function name.
-        Some('(') => {
+        // Function name, or a table name (`Table1[Sales]`).
+        Some('(') | Some('[') => {
           out.push_str(&ident);
           prefix = None;
           continue;
@@ -193,6 +225,72 @@ pub fn remove_sheet_references(src: &str, name: &str) -> String {
       .is_some_and(|n| n.eq_ignore_ascii_case(name));
     hit.then(|| "#REF!".to_string())
   })
+}
+
+/// Rename table `old` (case-insensitive) to `new`: the identifier before `[` and the name
+/// alone; text in quotes and inside brackets stays.
+pub fn rename_table_references(src: &str, old: &str, new: &str) -> String {
+  let chars: Vec<char> = src.chars().collect();
+  let mut out = String::with_capacity(src.len());
+  let mut i = 0;
+  while i < chars.len() {
+    let c = chars[i];
+    match c {
+      '"' | '\'' => {
+        // Quoted text or sheet name, the quote doubled inside.
+        out.push(c);
+        i += 1;
+        while i < chars.len() {
+          out.push(chars[i]);
+          if chars[i] == c {
+            if chars.get(i + 1) == Some(&c) {
+              out.push(c);
+              i += 2;
+              continue;
+            }
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+      }
+      '[' => {
+        let mut depth = 0;
+        while i < chars.len() {
+          out.push(chars[i]);
+          match chars[i] {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+          }
+          i += 1;
+          if depth == 0 {
+            break;
+          }
+        }
+      }
+      c if c.is_alphabetic() || c == '_' => {
+        let start = i;
+        while i < chars.len() && (chars[i].is_alphanumeric() || matches!(chars[i], '_' | '.' | '$'))
+        {
+          i += 1;
+        }
+        let ident: String = chars[start..i].iter().collect();
+        let next = chars[i..].iter().find(|c| !c.is_whitespace());
+        // Not a function name or a sheet prefix.
+        if ident.eq_ignore_ascii_case(old) && !matches!(next, Some('(') | Some('!')) {
+          out.push_str(new);
+        } else {
+          out.push_str(&ident);
+        }
+      }
+      c => {
+        out.push(c);
+        i += 1;
+      }
+    }
+  }
+  out
 }
 
 /// A sheet name as written in formulas: bare if it is a plain identifier, otherwise in single

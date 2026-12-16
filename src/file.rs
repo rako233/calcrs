@@ -30,6 +30,9 @@ struct FileData {
   /// Named ranges: name -> `Sheet1!$B$2:$B$13`.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   names: BTreeMap<String, String>,
+  /// Iterative calculation (only when switched on or changed).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  calculation: Option<CalcFile>,
   sheets: Vec<SheetData>,
 }
 
@@ -233,6 +236,17 @@ struct SeriesFile {
   axis: String,
 }
 
+/// A table: name, range (header row first), totals row, banded rows.
+#[derive(Serialize, Deserialize)]
+struct TableFile {
+  name: String,
+  range: String,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  totals: bool,
+  #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+  banded: bool,
+}
+
 /// A pivot table: source (with sheet), fields as column letters of the source sheet.
 #[derive(Serialize, Deserialize)]
 struct PivotFile {
@@ -320,6 +334,24 @@ impl PivotFile {
   }
 }
 
+#[derive(Serialize, Deserialize)]
+struct CalcFile {
+  #[serde(default)]
+  iterative: bool,
+  #[serde(default = "default_iterations")]
+  max_iterations: u32,
+  #[serde(default = "default_change")]
+  max_change: f64,
+}
+
+fn default_iterations() -> u32 {
+  100
+}
+
+fn default_change() -> f64 {
+  0.001
+}
+
 /// Page setup of a sheet; only values that differ from the defaults are written.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -387,6 +419,33 @@ impl PrintFile {
       },
     })
   }
+}
+
+/// `3:5` (rows from 1) or `B:D`, with a trailing `-` when collapsed.
+fn parse_group(s: &str, rows: bool) -> Option<workbook::Group> {
+  let s = s.trim();
+  let (s, collapsed) = match s.strip_suffix('-') {
+    Some(r) => (r, true),
+    None => (s, false),
+  };
+  let (a, b) = s.split_once(':')?;
+  let one = |t: &str| -> Option<u32> {
+    if rows {
+      t.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n >= 1)
+        .map(|n| n - 1)
+    } else {
+      CellAddr::parse(&format!("{}1", t.trim().to_ascii_uppercase())).map(|a| a.col)
+    }
+  };
+  let (a, b) = (one(a)?, one(b)?);
+  Some(workbook::Group {
+    lo: a.min(b),
+    hi: a.max(b),
+    collapsed,
+  })
 }
 
 /// `3` or `1:2` (row numbers from 1) -> 0-based first and last row.
@@ -820,6 +879,13 @@ struct SheetData {
   /// Merged areas: `A1:C1`.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   merges: Vec<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  tables: Vec<TableFile>,
+  /// Outline groups: `3:5` (rows from 1) / `B:D`, a trailing `-` when collapsed.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  row_groups: Vec<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  column_groups: Vec<String>,
   /// Row heights set by hand, in screen lines, by row number (from 1).
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   row_heights: BTreeMap<u32, u16>,
@@ -1004,6 +1070,40 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
           .iter()
           .map(|(lo, hi)| format!("{lo}:{hi}"))
           .collect(),
+        row_groups: s
+          .row_groups
+          .iter()
+          .map(|g| {
+            format!(
+              "{}:{}{}",
+              g.lo + 1,
+              g.hi + 1,
+              if g.collapsed { "-" } else { "" }
+            )
+          })
+          .collect(),
+        column_groups: s
+          .col_groups
+          .iter()
+          .map(|g| {
+            format!(
+              "{}:{}{}",
+              col_to_letters(g.lo),
+              col_to_letters(g.hi),
+              if g.collapsed { "-" } else { "" }
+            )
+          })
+          .collect(),
+        tables: s
+          .tables
+          .iter()
+          .map(|t| TableFile {
+            name: t.name.clone(),
+            range: format!("{}:{}", t.lo, t.hi),
+            totals: t.totals,
+            banded: t.banded,
+          })
+          .collect(),
         validation: s
           .validation
           .iter()
@@ -1043,6 +1143,11 @@ pub fn to_yaml(wb: &Workbook) -> anyhow::Result<String> {
       .iter()
       .map(|n| (n.name.clone(), n.refers_to()))
       .collect(),
+    calculation: (wb.calc != workbook::CalcSettings::default()).then_some(CalcFile {
+      iterative: wb.calc.iterative,
+      max_iterations: wb.calc.max_iterations,
+      max_change: wb.calc.max_change,
+    }),
     sheets,
   };
   Ok(serde_norway::to_string(&data)?)
@@ -1223,6 +1328,45 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
         .iter()
         .map(|p| p.to_pivot(&sheet_name))
         .collect::<anyhow::Result<_>>()?,
+      row_groups: s
+        .row_groups
+        .iter()
+        .map(|g| {
+          parse_group(g, true)
+            .with_context(|| format!("sheet '{sheet_name}': invalid row group '{g}'"))
+        })
+        .collect::<anyhow::Result<_>>()?,
+      col_groups: s
+        .column_groups
+        .iter()
+        .map(|g| {
+          parse_group(g, false)
+            .with_context(|| format!("sheet '{sheet_name}': invalid column group '{g}'"))
+        })
+        .collect::<anyhow::Result<_>>()?,
+      tables: s
+        .tables
+        .iter()
+        .map(|t| {
+          let what = || format!("sheet '{sheet_name}': table '{}'", t.name);
+          if !crate::table::Table::valid_name(&t.name) {
+            bail!("{}: invalid name", what());
+          }
+          let (lo, hi) = parse_range(&t.range.to_ascii_uppercase())
+            .filter(|(lo, hi)| hi.row > lo.row)
+            .with_context(|| format!("{}: invalid range '{}'", what(), t.range))?;
+          if t.totals && hi.row < lo.row + 2 {
+            bail!("{}: a totals row needs a data row above it", what());
+          }
+          Ok(crate::table::Table {
+            name: t.name.clone(),
+            lo,
+            hi,
+            totals: t.totals,
+            banded: t.banded,
+          })
+        })
+        .collect::<anyhow::Result<_>>()?,
       merges: {
         let mut list: Vec<(CellAddr, CellAddr)> = Vec::new();
         for m in &s.merges {
@@ -1271,6 +1415,14 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
         .unwrap_or_default(),
     });
   }
+  // Table names are unique in the workbook.
+  let mut seen: Vec<String> = Vec::new();
+  for t in sheets.iter().flat_map(|s| &s.tables) {
+    if seen.iter().any(|n| n.eq_ignore_ascii_case(&t.name)) {
+      bail!("duplicate table name '{}'", t.name);
+    }
+    seen.push(t.name.clone());
+  }
   let mut wb = Workbook::from_sheets(sheets);
   let mut names: Vec<workbook::NamedRange> = Vec::new();
   for (name, refers) in &data.names {
@@ -1293,6 +1445,20 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
   if !names.is_empty() {
     wb.set_names(names);
   }
+  if let Some(c) = &data.calculation {
+    if c.max_iterations == 0
+      || c.max_iterations > 32_767
+      || c.max_change.is_nan()
+      || c.max_change <= 0.0
+    {
+      bail!("calculation: max_iterations must be 1..=32767 and max_change above 0");
+    }
+    wb.set_calc(workbook::CalcSettings {
+      iterative: c.iterative,
+      max_iterations: c.max_iterations,
+      max_change: c.max_change,
+    });
+  }
   Ok(wb)
 }
 
@@ -1309,7 +1475,13 @@ pub fn parse_range(s: &str) -> Option<(CellAddr, CellAddr)> {
 
 pub fn load(path: &Path) -> anyhow::Result<Workbook> {
   let text = fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-  from_yaml(&text).with_context(|| format!("cannot load {}", path.display()))
+  let mut wb = from_yaml(&text).with_context(|| format!("cannot load {}", path.display()))?;
+  // Linked workbooks are found next to this one: calculate again now that it is known.
+  wb.base_dir = path.parent().map(Path::to_path_buf);
+  if text.contains('[') {
+    wb.refresh_links();
+  }
+  Ok(wb)
 }
 
 pub fn save(wb: &Workbook, path: &Path) -> anyhow::Result<()> {
