@@ -8251,8 +8251,11 @@ mod tests {
       app.handle_mouse(K::Drag(B::Left), x, y);
       app.handle_mouse(K::Up(B::Left), x, y);
     };
-    // Down: 1, 3 continue; A3's "x" is overwritten, not a start value.
+    // No handle without a selection of several cells.
     app.cursor = addr("A1");
+    crate::ui::tests_screen(&mut app, 80, 24);
+    assert_eq!(app.fill_handle.get(), None, "hidden on a single cell");
+    // Down: 1, 3 continue; A3's "x" is overwritten, not a start value.
     press(&mut app, "shift+down");
     let lines = crate::ui::tests_screen(&mut app, 80, 24);
     assert!(
@@ -8293,7 +8296,7 @@ mod tests {
     assert_eq!([raw(&app, "F1"), raw(&app, "G1")], ["Item 2", "Item 3"]);
     assert_eq!([raw(&app, "F2"), raw(&app, "G2")], ["=B2*2", "=C2*2"]);
     // Released inside the block: nothing happens.
-    app.anchor = None;
+    app.anchor = Some(addr("A2"));
     app.cursor = addr("A1");
     drag(&mut app, "A1");
     assert_eq!(raw(&app, "A2"), "3");

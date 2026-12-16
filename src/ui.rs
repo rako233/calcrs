@@ -593,10 +593,11 @@ fn draw_borders(f: &mut Frame, app: &App, layout: &TableLayout) {
 
 /// Cells with a note get a red `◥` in their last character (the gap), like Excel's triangle.
 /// The fill handle `▗` in the last character of the selection's bottom-right cell (on its
-/// last line), in navigate mode with the mouse on; remembered for mouse hits.
+/// last line): only while several cells are selected, in navigate mode with the mouse on;
+/// remembered for mouse hits.
 fn draw_fill_handle(f: &mut Frame, app: &App, layout: &TableLayout) {
   app.fill_handle.set(None);
-  if !app.mouse || app.mode != Mode::Navigate || app.painting() {
+  if !app.mouse || app.mode != Mode::Navigate || app.painting() || !app.has_range() {
     return;
   }
   let (_, hi) = app.selection();
@@ -4139,11 +4140,7 @@ mod tests {
     // Cursor back in the frozen corner: the scrolling part stays where it is.
     app.cursor = CellAddr::new(0, 0);
     let lines = screen(&mut app, 45, 14);
-    // (The fill handle `▗` sits at the cursor cell's corner.)
-    assert!(
-      lines[3].replace('▗', " ").starts_with("   1 A1        I1"),
-      "{lines:#?}"
-    );
+    assert!(lines[3].starts_with("   1 A1        I1"), "{lines:#?}");
     // Moving down from the frozen row continues with the first scrolling row.
     app.cursor = CellAddr::new(1, 1);
     let lines = screen(&mut app, 45, 14);
