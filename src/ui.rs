@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use crate::{
-  address::{CellAddr, col_to_letters},
+  address::{CellAddr, MAX_COLS, MAX_ROWS, col_to_letters},
   app::{App, Mode, PromptKind, TableLayout, command_matches},
   chart::{COLOR_NAMES, ChartKind, ErrorBars, Grid, Stacking},
   conditional::RuleKind,
@@ -27,6 +27,7 @@ use crate::{
   value::Value,
 };
 
+/// Width of the row numbers (up to 9999; see `row_header_width`).
 pub const ROW_HDR_WIDTH: u16 = 5;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -2674,6 +2675,24 @@ fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
   }
 }
 
+/// The width of the row numbers with `lines` rows on screen: enough for the largest number
+/// shown (the same in all split panes, whose columns share their screen positions).
+fn row_header_width(app: &App, lines: u32) -> u16 {
+  let (top, cursor) = (app.scroll.row, app.cursor.row);
+  // The active part scrolls to the cursor when it is drawn.
+  let top = if cursor < top {
+    cursor
+  } else {
+    top.max((cursor + 1).saturating_sub(lines))
+  };
+  let other = app.split.map_or(0, |s| match (s.top, s.active.0) {
+    (None, _) => 0,
+    (Some(_), active) => s.rows[1 - active],
+  });
+  let last = (top.max(other) + lines).min(MAX_ROWS);
+  ROW_HDR_WIDTH.max(last.to_string().len() as u16 + 1)
+}
+
 /// The table, or its split panes: each pane is a table of its own (column header and row
 /// numbers); the active one follows the cursor and is drawn first, so panes sharing its
 /// rows or columns follow it. The layouts are joined: panes side by side show the same
@@ -2681,6 +2700,7 @@ fn draw_edit_line(f: &mut Frame, app: &App, area: Rect) {
 /// joined layout is a cell on screen (mouse, borders and charts work unchanged).
 fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
   app.table_area = area;
+  app.row_hdr_width = row_header_width(app, area.height.into());
   let Some(mut s) = app.split else {
     app.pane_rects.clear();
     return draw_table(f, app, area, true);
@@ -2690,11 +2710,11 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
     .map(|t| t.clamp(2, area.height.saturating_sub(2).max(2)));
   let left = s.left.map(|w| {
     w.clamp(
-      ROW_HDR_WIDTH + 1,
+      app.row_hdr_width + 1,
       area
         .width
-        .saturating_sub(ROW_HDR_WIDTH + 1)
-        .max(ROW_HDR_WIDTH + 1),
+        .saturating_sub(app.row_hdr_width + 1)
+        .max(app.row_hdr_width + 1),
     )
   });
   let rect = |(r, c): (usize, usize)| {
@@ -2760,7 +2780,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) -> TableLayout {
 }
 
 fn draw_table(f: &mut Frame, app: &mut App, area: Rect, follow: bool) -> TableLayout {
-  let avail = area.width.saturating_sub(ROW_HDR_WIDTH);
+  let avail = area.width.saturating_sub(app.row_hdr_width);
   let visible_rows = area.height.saturating_sub(1).max(1) as u32;
   let sheet = app.active_sheet;
   // Hidden columns take no room (and hidden rows none either, see below).
@@ -2811,14 +2831,17 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect, follow: bool) -> TableLa
     if c.col < app.scroll.col {
       app.scroll.col = c.col;
     }
-    while app.scroll.col < c.col
-      && (app.scroll.col..=c.col)
-        .map(|col| width(app, col))
-        .sum::<u16>()
-        > avail_s
-    {
-      app.scroll.col += 1;
+    // The first column from which the cursor's still fits: walk left from the cursor.
+    let mut first = c.col;
+    let mut used = u32::from(width(app, first));
+    while first > app.scroll.col {
+      used += u32::from(width(app, first - 1));
+      if used > u32::from(avail_s) {
+        break;
+      }
+      first -= 1;
     }
+    app.scroll.col = first;
   }
   if follow && c.row >= freeze.row {
     if c.row < app.scroll.row {
@@ -2847,7 +2870,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect, follow: bool) -> TableLa
   // space left).
   let mut cols: Vec<(u32, u16)> = Vec::new();
   if avail_s > 0 {
-    for col in app.scroll.col.. {
+    for col in app.scroll.col..MAX_COLS {
       if app.book.col_hidden(sheet, col) {
         continue;
       }
@@ -2873,7 +2896,10 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect, follow: bool) -> TableLa
   let (sel_lo, sel_hi) = app.selection();
   let mut lines = Vec::with_capacity(visible_rows as usize + 1);
 
-  let mut header = vec![Span::styled(" ".repeat(ROW_HDR_WIDTH as usize), st.header)];
+  let mut header = vec![Span::styled(
+    " ".repeat(app.row_hdr_width as usize),
+    st.header,
+  )];
   for &(col, w) in parts.iter().flatten() {
     let mut label = format!("{:^w$}", col_to_letters(col), w = w as usize);
     // `+` after a collapsed column group.
@@ -2892,7 +2918,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect, follow: bool) -> TableLa
     cols: Vec::new(),
     rows: Vec::new(),
   };
-  let mut x = area.x + ROW_HDR_WIDTH;
+  let mut x = area.x + app.row_hdr_width;
   for &(col, w) in parts.iter().flatten() {
     layout.cols.push((col, x, w));
     x += w;
@@ -2900,7 +2926,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect, follow: bool) -> TableLa
   // Scrolling rows while lines are left (the last one may be cut off).
   let mut scrolling: Vec<u32> = Vec::new();
   let mut left = scroll_rows;
-  for r in (app.scroll.row..).filter(|r| !app.book.row_hidden(sheet, *r)) {
+  for r in (app.scroll.row..MAX_ROWS).filter(|r| !app.book.row_hidden(sheet, *r)) {
     if left == 0 {
       break;
     }
@@ -2928,9 +2954,13 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect, follow: bool) -> TableLa
           ' '
         };
         if row < 999 {
-          format!("{mark}{:>3} ", row + 1)
+          format!(
+            "{mark}{:>w$} ",
+            row + 1,
+            w = usize::from(app.row_hdr_width) - 2
+          )
         } else {
-          format!("{:>4} ", row + 1)
+          format!("{:>w$} ", row + 1, w = usize::from(app.row_hdr_width) - 1)
         }
       },
       hdr((sel_lo.row..=sel_hi.row).contains(&row)),
@@ -2967,7 +2997,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect, follow: bool) -> TableLa
         hidden_left = hidden_spill_sources(app, row, (freeze.col..first).rev(), true);
         if !cut_off {
           let last = part[part.len() - 1].0;
-          hidden_right = hidden_spill_sources(app, row, last + 1..u32::MAX, false);
+          hidden_right = hidden_spill_sources(app, row, last + 1..MAX_COLS, false);
         }
       }
       let skip: usize = hidden_left.iter().map(|c: &RowCell| c.w).sum();
@@ -3001,7 +3031,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect, follow: bool) -> TableLa
         std::mem::take(&mut spans)
       } else {
         vec![Span::styled(
-          " ".repeat(ROW_HDR_WIDTH as usize),
+          " ".repeat(app.row_hdr_width as usize),
           hdr((sel_lo.row..=sel_hi.row).contains(&row)),
         )]
       };
@@ -4108,6 +4138,24 @@ mod tests {
     assert_eq!(&lines[3][..25], "   1 abcdefghijklmnopqrs ", "{lines:#?}");
     assert_eq!(&lines[4][..25], "   2         0123456789ab", "{lines:#?}");
     assert_eq!(&lines[5][..25], "   3 x                   ", "blocked");
+  }
+
+  #[test]
+  fn large_row_numbers_stay_aligned() {
+    let mut app = App::new(crate::config::Settings::default());
+    app.cursor = CellAddr::new(MAX_COLS - 1, MAX_ROWS - 1);
+    app.book.set_cell(0, app.cursor, "x");
+    let lines = screen(&mut app, 45, 14);
+    assert!(lines[2].contains("XFD"), "{}", lines[2]);
+    let row = lines.iter().find(|l| l.starts_with("1048576 ")).unwrap();
+    // The value is under its column's letters.
+    let letters = lines[2].find("XFD").unwrap();
+    let x = row.find('x').unwrap();
+    assert!((x..x + 10).contains(&letters), "{lines:#?}");
+    // Rows up to 9999 keep the narrow header.
+    app.cursor = CellAddr::new(0, 0);
+    let lines = screen(&mut app, 45, 14);
+    assert!(lines[3].starts_with("   1 "), "{}", lines[3]);
   }
 
   #[test]

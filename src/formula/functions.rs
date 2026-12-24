@@ -847,6 +847,9 @@ fn subtotal(ctx: &Ctx, args: &[Expr]) -> R {
   let mut filled = 0usize;
   for a in &args[1..] {
     let (id, lo, hi) = ctx.reference(a).ok_or(ErrorKind::Value)??;
+    let Some((lo, hi)) = ctx.used_part(id, lo, hi)? else {
+      continue;
+    };
     for row in lo.row..=hi.row {
       let hidden = if skip_hidden {
         ctx.book.row_hidden(id, row)
@@ -2191,7 +2194,7 @@ fn replace(ctx: &Ctx, args: &[Expr]) -> R {
     return Err(ErrorKind::Value);
   }
   let a = (start as usize - 1).min(t.len());
-  let b = (a + count as usize).min(t.len());
+  let b = a.saturating_add(count as usize).min(t.len());
   let mut out: String = t[..a].iter().collect();
   out.push_str(&text(ctx, &args[3])?);
   out.extend(&t[b..]);
@@ -2309,7 +2312,7 @@ fn exact(ctx: &Ctx, args: &[Expr]) -> R {
 /// The date `months` months after `start`, the day clamped to the month's length.
 fn add_months(start: f64, months: i64) -> Option<f64> {
   let (y, m, d) = date::ymd(start)?;
-  let total = y as i64 * 12 + (m as i64 - 1) + months;
+  let total = (y as i64 * 12 + (m as i64 - 1)).checked_add(months)?;
   let (ny, nm) = (total.div_euclid(12), total.rem_euclid(12) + 1);
   let last = date::ymd(date::from_ymd(ny, nm + 1, 0)?)?.2;
   date::from_ymd(ny, nm, (d.min(last)) as i64)
@@ -2327,7 +2330,7 @@ fn eomonth(ctx: &Ctx, args: &[Expr]) -> R {
   let start = num(ctx, &args[0])?.floor();
   let months = num(ctx, &args[1])?.trunc() as i64;
   let (y, m, _) = date::ymd(start).ok_or(ErrorKind::Num)?;
-  date::from_ymd(y as i64, m as i64 + months + 1, 0)
+  date::from_ymd(y as i64, (m as i64 + 1).saturating_add(months), 0)
     .map(Value::Number)
     .ok_or(ErrorKind::Num)
 }
@@ -2392,7 +2395,8 @@ fn networkdays(ctx: &Ctx, args: &[Expr]) -> R {
   let (a, b) = (num(ctx, &args[0])?.floor(), num(ctx, &args[1])?.floor());
   let hol = holidays(ctx, args, 2)?;
   let (lo, hi, sign) = if a <= b { (a, b, 1.0) } else { (b, a, -1.0) };
-  if hi - lo > 1e6 {
+  // Also refuses serials that are no dates (adding 1 to a huge number changes nothing).
+  if hi - lo > 1e6 || date::parts(lo).is_none() || date::parts(hi).is_none() {
     return Err(ErrorKind::Num);
   }
   let mut n = 0.0;
@@ -2418,6 +2422,10 @@ fn workday(ctx: &Ctx, args: &[Expr]) -> R {
   let mut left = n.abs();
   while left > 0.0 {
     d += step;
+    // Beyond the last (first) date there are no working days.
+    if date::parts(d).is_none() {
+      return Err(ErrorKind::Num);
+    }
     if is_workday(d, &hol) {
       left -= 1.0;
     }

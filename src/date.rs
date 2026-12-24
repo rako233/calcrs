@@ -135,10 +135,10 @@ pub fn parts(serial: f64) -> Option<Parts> {
 /// roll over (`DATE(2026, 13, 1)` is 2027-01-01, day 0 is the last day of the previous month);
 /// days count in serial numbers, so `DATE(1900, 2, 29)` is the usual serial 60.
 pub fn from_ymd(y: i64, m: i64, d: i64) -> Option<f64> {
-  let months = y * 12 + (m - 1);
+  let months = y.checked_mul(12)?.checked_add(m.checked_sub(1)?)?;
   let (y, m) = (months.div_euclid(12), months.rem_euclid(12) + 1);
   let first = NaiveDate::from_ymd_opt(i32::try_from(y).ok()?, m as u32, 1)?;
-  let serial = from_date(first) + (d - 1) as f64;
+  let serial = from_date(first) + (d as f64 - 1.0);
   parts(serial).map(|_| serial)
 }
 

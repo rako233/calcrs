@@ -5,7 +5,7 @@
 //! stays as it is; only the references change.
 
 use super::parser::CellRef;
-use crate::address::{CellAddr, col_to_letters};
+use crate::address::{CellAddr, MAX_COLS, MAX_ROWS, col_to_letters};
 
 /// A reference found in a formula: optional sheet prefix plus a cell or a range.
 pub struct RefSite {
@@ -309,16 +309,13 @@ pub fn quote_sheet_name(name: &str) -> String {
   }
 }
 
-/// Largest column/row index a shifted reference may have.
-const MAX_INDEX: i64 = u32::MAX as i64 / 2;
-
 fn shift_ref(r: &CellRef, dc: i64, dr: i64) -> Option<String> {
-  let move_by = |v: u32, d: i64, abs: bool| {
+  let move_by = |v: u32, d: i64, abs: bool, axis: Axis| {
     let v = if abs { v as i64 } else { v as i64 + d };
-    (0..=MAX_INDEX).contains(&v).then_some(v as u32)
+    (0..i64::from(axis.size())).contains(&v).then_some(v as u32)
   };
-  let col = move_by(r.addr.col, dc, r.col_abs)?;
-  let row = move_by(r.addr.row, dr, r.row_abs)?;
+  let col = move_by(r.addr.col, dc, r.col_abs, Axis::Col)?;
+  let row = move_by(r.addr.row, dr, r.row_abs, Axis::Row)?;
   Some(ref_text(r, CellAddr::new(col, row)))
 }
 
@@ -411,6 +408,14 @@ pub enum Axis {
 }
 
 impl Axis {
+  /// The number of rows / columns of a sheet.
+  pub fn size(self) -> u32 {
+    match self {
+      Axis::Row => MAX_ROWS,
+      Axis::Col => MAX_COLS,
+    }
+  }
+
   pub fn get(self, a: CellAddr) -> u32 {
     match self {
       Axis::Row => a.row,
@@ -435,15 +440,12 @@ pub struct Shift {
 }
 
 impl Shift {
-  /// New position of index `p`; `None` if it is deleted.
+  /// New position of index `p`; `None` if it is deleted or pushed off the sheet.
   pub fn pos(&self, p: u32) -> Option<u32> {
     let (p64, at) = (p as i64, self.at as i64);
     if self.n >= 0 {
-      return Some(if p >= self.at {
-        (p64 + self.n).min(MAX_INDEX) as u32
-      } else {
-        p
-      });
+      let new = if p >= self.at { p64 + self.n } else { p64 };
+      return (new < i64::from(self.axis.size())).then_some(new as u32);
     }
     let d = -self.n;
     match p64 {
@@ -457,7 +459,9 @@ impl Shift {
   /// some of it is deleted; `None` if all of it is deleted.
   pub fn span(&self, lo: u32, hi: u32) -> Option<(u32, u32)> {
     if self.n >= 0 {
-      return Some((self.pos(lo)?, self.pos(hi)?));
+      // A range reaching the edge is cut there.
+      let last = self.axis.size() - 1;
+      return Some((self.pos(lo)?, self.pos(hi).unwrap_or(last)));
     }
     let end = self.at as i64 - self.n; // first index after the deleted band
     if lo >= self.at && (hi as i64) < end {
@@ -474,7 +478,7 @@ impl Shift {
     let (c64, at) = (c as i64, self.at as i64);
     if self.n >= 0 {
       return if at < c64 {
-        (c64 + self.n).min(MAX_INDEX) as u32
+        (c64 + self.n).min(i64::from(self.axis.size()) - 1) as u32
       } else {
         c
       };

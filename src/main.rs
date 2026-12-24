@@ -39,7 +39,22 @@ use app::App;
 use config::Settings;
 use keymap::Chord;
 
+/// Formulas are parsed and evaluated recursively. The limits of the parser and of LAMBDA calls
+/// (`parser::MAX_NODES`, `eval::MAX_DEPTH`) are made for this stack (reserved, not used memory).
+const STACK: usize = 512 << 20;
+
 fn main() -> anyhow::Result<()> {
+  let app = std::thread::Builder::new()
+    .stack_size(STACK)
+    .spawn(run_app)?;
+  match app.join() {
+    Ok(result) => result,
+    // The panic message is already printed.
+    Err(panic) => std::panic::resume_unwind(panic),
+  }
+}
+
+fn run_app() -> anyhow::Result<()> {
   // Load before touching the terminal, so errors print normally.
   let mut app = App::new(Settings::load());
   if let Some(path) = std::env::args_os().nth(1) {

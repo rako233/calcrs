@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
-use crate::address::{CellAddr, col_to_letters};
+use crate::address::{CellAddr, MAX_COLS, col_to_letters};
 use crate::chart::Chart;
 use crate::conditional::{self, CondFormat, ICON_COLORS, ICON_SETS, RuleKind};
 use crate::filter::{AutoFilter, value_key};
@@ -645,6 +645,18 @@ impl Workbook {
   }
 
   /// Snapshot of a sheet's content (for undoing its deletion).
+  /// Whether rows/columns can be inserted without pushing cells off the sheet (cells with
+  /// content or a format, merged areas and tables count).
+  pub fn room_to_insert(&self, index: usize, shift: Shift) -> bool {
+    let s = &self.sheets[index];
+    let last = (s.cells.keys().chain(s.formats.keys()).copied())
+      .chain(s.merges.iter().map(|m| m.1))
+      .chain(s.tables.iter().map(|t| t.hi))
+      .map(|a| shift.axis.get(a))
+      .max();
+    last.is_none_or(|l| l < shift.at || i64::from(l) + shift.n < i64::from(shift.axis.size()))
+  }
+
   pub fn sheet_data(&self, index: usize) -> SheetData {
     let s = &self.sheets[index];
     let mut cells: Vec<_> = s.cells.iter().map(|(a, c)| (*a, c.raw.clone())).collect();
@@ -1090,7 +1102,8 @@ impl Workbook {
   /// The column whose span contains screen x `x` (counted from column A).
   pub fn col_at_x(&self, sheet: usize, x: u64) -> u32 {
     // Columns are at least MIN_COL_WIDTH wide, so the column is at most x / MIN_COL_WIDTH.
-    let (mut lo, mut hi) = (0u32, (x / MIN_COL_WIDTH as u64) as u32 + 1);
+    let most = (x / MIN_COL_WIDTH as u64 + 1).min(u64::from(MAX_COLS - 1));
+    let (mut lo, mut hi) = (0u32, most as u32);
     while lo < hi {
       let mid = lo + (hi - lo).div_ceil(2);
       if self.col_x(sheet, mid) <= x {
@@ -2022,8 +2035,7 @@ impl Workbook {
       g.first()
     } else {
       let (rows, cols) = (g.rows as u32, g.cols as u32);
-      let fits = u64::from(anchor.col) + u64::from(cols) <= 16_384 * 64
-        && u64::from(anchor.row) + u64::from(rows) <= 1_048_576;
+      let fits = g.values.len() <= MAX_SPILL && anchor.has_room(cols, rows);
       let blocked = !fits
         || (0..rows).any(|r| {
           (0..cols).any(|c| {
@@ -2109,6 +2121,18 @@ impl Lookup for Workbook {
       Some(c) => c.value.clone(),
       None => s.spills.get(&addr).map_or(Value::Empty, |(_, v)| v.clone()),
     }
+  }
+
+  fn last_used(&self, sheet: SheetId) -> Option<CellAddr> {
+    if let Some((book, si)) = self.external_sheet(sheet) {
+      return book.last_used(book.sheets[si].id);
+    }
+    let s = self.sheet_by_id(sheet)?;
+    s.cells
+      .keys()
+      .chain(s.spills.keys())
+      .copied()
+      .reduce(|a, b| CellAddr::new(a.col.max(b.col), a.row.max(b.row)))
   }
 
   fn spill_area(&self, sheet: SheetId, anchor: CellAddr) -> Option<(u32, u32)> {
@@ -2227,6 +2251,9 @@ type RangeUse = (Key, CellAddr, CellAddr);
 const BLOCK_ROWS: u32 = 64;
 const MAX_BLOCKS: u64 = 4096;
 
+/// The most cells an array result may spill into (`#SPILL!` beyond).
+const MAX_SPILL: usize = 1 << 21;
+
 /// The (column, row block) pairs a range covers, unless there are too many.
 fn blocks(lo: CellAddr, hi: CellAddr) -> Option<impl Iterator<Item = (u32, u32)>> {
   let (b0, b1) = (lo.row / BLOCK_ROWS, hi.row / BLOCK_ROWS);
@@ -2342,6 +2369,175 @@ mod tests {
       ("Z1", formula),
     ]);
     val(&wb, "Z1")
+  }
+
+  /// Run with the stack size of the app (tests have only 2 MB).
+  fn with_app_stack(f: fn()) {
+    std::thread::Builder::new()
+      .stack_size(crate::STACK)
+      .spawn(f)
+      .unwrap()
+      .join()
+      .unwrap();
+  }
+
+  fn result(formula: &str) -> String {
+    book(&[("A1", formula)]).value(0, a("A1")).display()
+  }
+
+  #[test]
+  fn deep_formulas_do_not_overflow_the_stack() {
+    with_app_stack(|| {
+      let nest = |n: usize| format!("={}1{}", "(".repeat(n), ")".repeat(n));
+      assert_eq!(result(&nest(8000)), "1");
+      assert_eq!(result(&nest(100_000)), "#PARSE!");
+      assert_eq!(result(&format!("=1{}", "+1".repeat(8000))), "8001");
+      assert_eq!(result(&format!("=1{}", "+1".repeat(50_000))), "#PARSE!");
+      assert_eq!(result(&format!("={}1", "-".repeat(8000))), "1");
+      let abs = format!("={}1{}", "ABS(".repeat(8000), ")".repeat(8000));
+      assert_eq!(result(&abs), "1");
+      let lets = format!("=LET({}x)", "x,1,".repeat(8000));
+      assert_eq!(result(&lets), "1");
+      let lambda = format!(
+        "=LET(f,LAMBDA(g,g(g)+{}1{}),f(f))",
+        "(".repeat(4000),
+        ")".repeat(4000)
+      );
+      assert_eq!(result(&lambda), "#NUM!");
+    });
+  }
+
+  #[test]
+  fn endless_lambdas_stop() {
+    with_app_stack(|| {
+      assert_eq!(result("=LET(f,LAMBDA(g,g(g)),f(f))"), "#NUM!");
+      assert_eq!(result("=LET(f,LAMBDA(g,g(g)+g(g)),f(f))"), "#NUM!");
+      // Real recursion works, also after a failed one.
+      let sum = |n: u32| {
+        result(&format!(
+          "=LET(f,LAMBDA(g,n,IF(n=0,0,n+g(g,n-1))),f(f,{n}))"
+        ))
+      };
+      assert_eq!(sum(500), "125250");
+      assert_eq!(sum(1_000_000), "#NUM!");
+      assert_eq!(sum(10), "55");
+    });
+  }
+
+  #[test]
+  fn nested_lifted_functions_are_evaluated_once() {
+    // Doubling the work per level would take 2^40 steps.
+    let f = format!("=LET(x,-2,{}x{})", "ABS(".repeat(40), ")".repeat(40));
+    assert_eq!(result(&f), "2");
+  }
+
+  #[test]
+  fn if_with_one_condition_gives_the_chosen_array() {
+    let wb = book(&[
+      ("A1", "1"),
+      ("A2", "2"),
+      ("B1", "5"),
+      ("B2", "6"),
+      ("B3", "7"),
+      ("D1", "=IF(A1=1,A1:A2,B1:B3)"),
+      ("E1", "=IF(A1:A2=1,\"y\",\"n\")"),
+    ]);
+    let v = |x: &str| wb.value(0, a(x)).display();
+    assert_eq!([v("D1"), v("D2"), v("D3")], ["1", "2", ""]);
+    assert_eq!([v("E1"), v("E2")], ["y", "n"]);
+  }
+
+  #[test]
+  fn references_end_with_the_sheet() {
+    use crate::formula::{Axis, Shift, adjust_references, shift_references};
+    assert_eq!(result("=XFD1048576"), "");
+    assert_eq!(result("=XFE1"), "#NAME?");
+    assert_eq!(result("=ROWS(OFFSET(B1,0,0,1048576))"), "1048576");
+    assert_eq!(result("=OFFSET(B1,1048576,0)"), "#REF!");
+    assert_eq!(result("=OFFSET(B1,0,16383)"), "#REF!");
+    assert_eq!(result("=SEQUENCE(1,16385)"), "#SPILL!");
+    assert_eq!(shift_references("XFD1", 1, 0), "#REF!");
+    assert_eq!(shift_references("A1048576", 0, 1), "#REF!");
+    let insert = |src: &str| {
+      let shift = Shift {
+        axis: Axis::Row,
+        at: 0,
+        n: 1,
+      };
+      adjust_references(src, |_| true, shift)
+    };
+    assert_eq!(insert("A1048576"), "#REF!");
+    assert_eq!(insert("SUM(A2:A1048576)"), "SUM(A3:A1048576)");
+  }
+
+  #[test]
+  fn huge_ranges_and_arrays() {
+    let mut wb = book(&[("B1", "1"), ("C9", "2")]);
+    for (f, want) in [
+      ("=SUM(B1:ZZ1000000)", "3"),
+      ("=SUM(D1:ZZ1000000)", "0"),
+      ("=SUBTOTAL(9,B1:ZZ1000000)", "3"),
+      ("=AGGREGATE(9,4,B1:ZZ1000000)", "3"),
+      ("=COUNTBLANK(B1:ZZ1000000)", "#NUM!"),
+      ("=SUM(SEQUENCE(1000000)+SEQUENCE(1,1000000))", "#NUM!"),
+      ("=B1:Z1000000", "#SPILL!"),
+    ] {
+      wb.set_cell(0, a("A1"), f);
+      assert_eq!(wb.value(0, a("A1")).display(), want, "{f}");
+    }
+  }
+
+  #[test]
+  fn huge_arguments_end_quickly() {
+    for (f, want) in [
+      ("=COMBIN(1E15,5E14)", "#NUM!"),
+      ("=COMBIN(1E15,2)*0+COMBIN(10,3)", "120"),
+      ("=PERMUT(1E15,5E14)", "#NUM!"),
+      ("=BINOM.DIST(5E14,1E15,0.5,TRUE)", "#NUM!"),
+      (
+        "=ROUND(BINOM.DIST(5000000,10000000,0.5,TRUE),6)",
+        "0.500126",
+      ),
+      ("=ROUND(BINOM.DIST(6,10,0.5,TRUE),10)", "0.828125"),
+      ("=BINOM.DIST(3,10,0,TRUE)+BINOM.DIST(3,10,1,TRUE)", "1"),
+      ("=BINOM.INV(10000000,0.5,0.5)", "5000000"),
+      ("=NETWORKDAYS(1E300,1E300)", "#NUM!"),
+      ("=WORKDAY(DATE(9999,12,1),100)", "#NUM!"),
+      ("=EDATE(1,1E300)", "#NUM!"),
+      ("=EOMONTH(1,-1E300)", "#NUM!"),
+      ("=DATE(1E300,1E300,-1E300)", "#NUM!"),
+      ("=OFFSET(B2,1E300,-1E300)", "#REF!"),
+    ] {
+      assert_eq!(result(f), want, "{f}");
+    }
+  }
+
+  /// Every function with extreme arguments: no panic (debug builds check overflow).
+  #[test]
+  fn functions_survive_extreme_arguments() {
+    let args = [
+      "1E300", "-1E300", "1E15", "-1", "0", "1", "0.5", "2958465", "\"\"", "\"é1\"", "C1:D3", "",
+    ];
+    let mut wb = book(&[("C1", "3"), ("C2", "x"), ("D3", "-1E300")]);
+    let names: Vec<_> = crate::formula::function_names().collect();
+    let mut bad = std::collections::BTreeMap::new();
+    for name in names {
+      for n in 1..=5 {
+        for i in 0..args.len() {
+          // The same value everywhere, and mixed with its neighbours in the list.
+          for step in [0, 1, 5] {
+            let list: Vec<_> = (0..n).map(|j| args[(i + j * step) % args.len()]).collect();
+            let f = format!("={name}({})", list.join(","));
+            let start = std::time::Instant::now();
+            let run = std::panic::AssertUnwindSafe(|| wb.set_cell(0, a("A9"), &f));
+            if std::panic::catch_unwind(run).is_err() || start.elapsed().as_secs() >= 5 {
+              bad.entry(name).or_insert(f);
+            }
+          }
+        }
+      }
+    }
+    assert!(bad.is_empty(), "panic or too slow: {bad:#?}");
   }
 
   #[test]

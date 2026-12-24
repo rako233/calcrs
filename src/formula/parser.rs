@@ -105,7 +105,11 @@ pub struct ParseError(pub String);
 
 pub fn parse(src: &str) -> Result<Expr, ParseError> {
   let toks = tokenize(src).map_err(ParseError)?;
-  let mut p = Parser { toks, pos: 0 };
+  let mut p = Parser {
+    toks,
+    pos: 0,
+    nodes: 0,
+  };
   let e = p.expr(0)?;
   match p.peek() {
     None => Ok(e),
@@ -136,9 +140,15 @@ fn infix(t: &Token) -> Option<(BinOp, u8, u8)> {
   })
 }
 
+/// The most operators, parentheses and calls in one formula. It bounds the depth of the
+/// expression tree, which is walked recursively.
+pub const MAX_NODES: usize = 8192;
+
 struct Parser {
   toks: Vec<Token>,
   pos: usize,
+  /// Operators, parentheses and calls so far.
+  nodes: usize,
 }
 
 impl Parser {
@@ -159,6 +169,14 @@ impl Parser {
     }
   }
 
+  fn node(&mut self) -> Result<(), ParseError> {
+    self.nodes += 1;
+    if self.nodes > MAX_NODES {
+      return Err(ParseError("formula too long".into()));
+    }
+    Ok(())
+  }
+
   fn expr(&mut self, min_bp: u8) -> Result<Expr, ParseError> {
     let mut lhs = self.prefix()?;
     while let Some(t) = self.peek() {
@@ -167,6 +185,7 @@ impl Parser {
           break;
         }
         self.next();
+        self.node()?;
         lhs = Expr::Percent(Box::new(lhs));
         continue;
       }
@@ -177,6 +196,7 @@ impl Parser {
         break;
       }
       self.next();
+      self.node()?;
       let rhs = self.expr(rbp)?;
       lhs = Expr::Binary(op, Box::new(lhs), Box::new(rhs));
     }
@@ -184,6 +204,12 @@ impl Parser {
   }
 
   fn prefix(&mut self) -> Result<Expr, ParseError> {
+    if matches!(
+      self.peek(),
+      Some(Token::Minus | Token::Plus | Token::LParen | Token::LBrace)
+    ) {
+      self.node()?;
+    }
     match self.next() {
       Some(Token::Number(n)) => Ok(Expr::Number(n)),
       Some(Token::Text(s)) => Ok(Expr::Text(s)),
@@ -298,6 +324,7 @@ impl Parser {
   }
 
   fn call(&mut self, name: String) -> Result<Expr, ParseError> {
+    self.node()?;
     let mut args = Vec::new();
     if self.peek() == Some(&Token::RParen) {
       self.next();

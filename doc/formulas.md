@@ -250,3 +250,13 @@ While you type a formula, the status line helps:
   may follow.
 
 When no function name is being typed, `Tab` confirms the cell as usual.
+
+## Limits
+
+| What | Limit | Beyond it |
+|---|---|---|
+| Size of a sheet | 1,048,576 rows, 16,384 columns (last cell `XFD1048576`) | `#REF!` for shifted references; pasting or inserting over the edge is refused |
+| Operators, parentheses and calls in one formula | 8192 | `#PARSE!` |
+| Nested `LAMBDA` calls (recursion) | about 700 for a small function | `#NUM!` |
+| Cells of one range or array | about 33.5 million | `#NUM!`; `SUM`, `AVERAGE`, `COUNT` and others that skip empty cells only count the used part of the sheet |
+| Cells an array spills into | about 2 million | `#SPILL!` |

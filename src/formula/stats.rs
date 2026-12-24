@@ -277,11 +277,37 @@ fn binom_pmf(k: f64, n: f64, p: f64) -> f64 {
 }
 
 fn binom_cdf(k: f64, n: f64, p: f64) -> f64 {
-  ((0..=k as u64)
-    .map(|i| binom_pmf(i as f64, n, p))
-    .sum::<f64>())
-  .min(1.0)
+  if p == 0.0 || k >= n {
+    return 1.0;
+  }
+  if p == 1.0 {
+    return 0.0;
+  }
+  // Sum the smaller side, from its largest term outwards until the terms no longer count
+  // (about ten standard deviations, however large n is).
+  let odds = p / (1.0 - p);
+  if k <= n * p {
+    let (mut i, mut term, mut total) = (k, binom_pmf(k, n, p), 0.0);
+    while term > total * 1e-17 {
+      total += term;
+      term *= i / ((n - i + 1.0) * odds);
+      i -= 1.0;
+    }
+    total.min(1.0)
+  } else {
+    let (mut i, mut total) = (k + 1.0, 0.0);
+    let mut term = binom_pmf(i, n, p);
+    while term > total * 1e-17 {
+      total += term;
+      term *= (n - i) * odds / (i + 1.0);
+      i += 1.0;
+    }
+    (1.0 - total).max(0.0)
+  }
 }
+
+/// Above this many trials ln Γ is too inexact for binomial probabilities (`#NUM!`).
+const MAX_TRIALS: f64 = 1e10;
 
 // ---- argument helpers
 
@@ -766,7 +792,7 @@ pub fn binom_dist(ctx: &Ctx, args: &[Expr]) -> R {
     int(ctx, &args[1])?,
     num(ctx, &args[2])?,
   );
-  need(n >= 0.0 && k >= 0.0 && k <= n && (0.0..=1.0).contains(&p))?;
+  need(n <= MAX_TRIALS && k >= 0.0 && k <= n && (0.0..=1.0).contains(&p))?;
   ok(if bool_arg(ctx, args, 3, true)? {
     binom_cdf(k, n, p)
   } else {
@@ -782,15 +808,17 @@ pub fn binom_inv(ctx: &Ctx, args: &[Expr]) -> R {
     num(ctx, &args[1])?,
     num(ctx, &args[2])?,
   );
-  need(n >= 0.0 && (0.0..=1.0).contains(&p) && a > 0.0 && a < 1.0)?;
-  let mut total = 0.0;
-  for k in 0..=n as u64 {
-    total += binom_pmf(k as f64, n, p);
-    if total >= a - 1e-12 {
-      return ok(k as f64);
+  need((0.0..=MAX_TRIALS).contains(&n) && (0.0..=1.0).contains(&p) && a > 0.0 && a < 1.0)?;
+  let (mut lo, mut hi) = (0, n as u64);
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2;
+    if binom_cdf(mid as f64, n, p) >= a - 1e-12 {
+      hi = mid;
+    } else {
+      lo = mid + 1;
     }
   }
-  ok(n)
+  ok(lo as f64)
 }
 
 /// POISSON.DIST(x, mean, cumulative); POISSON the same.
@@ -854,6 +882,9 @@ pub fn aggregate(ctx: &Ctx, args: &[Expr]) -> R {
   for a in refs {
     match ctx.reference(a) {
       Some(Ok((id, lo, hi))) => {
+        let Some((lo, hi)) = ctx.used_part(id, lo, hi)? else {
+          continue;
+        };
         for row in lo.row..=hi.row {
           if skip_hidden && ctx.book.row_hidden(id, row) {
             continue;

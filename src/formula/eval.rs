@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use super::functions;
 use super::parser::{BinOp, CellRef, Expr, UnOp};
-use crate::address::CellAddr;
+use crate::address::{CellAddr, MAX_COLS, MAX_ROWS};
 use crate::value::{ErrorKind, Value, compare};
 use crate::workbook::SheetId;
 
@@ -41,6 +41,8 @@ pub trait Lookup {
   fn row_filtered(&self, _sheet: SheetId, _row: u32) -> bool {
     false
   }
+  /// The last used column and row of a sheet; `None` when it is empty.
+  fn last_used(&self, sheet: SheetId) -> Option<CellAddr>;
   /// Whether the cell's formula uses `SUBTOTAL` (`SUBTOTAL` skips such cells).
   fn is_subtotal(&self, _sheet: SheetId, _addr: CellAddr) -> bool {
     false
@@ -115,6 +117,16 @@ impl Grid {
 }
 
 /// The shape of several grids broadcast together.
+fn cells_in(lo: CellAddr, hi: CellAddr) -> u64 {
+  (u64::from(hi.row - lo.row) + 1) * (u64::from(hi.col - lo.col) + 1)
+}
+
+/// `broadcast_shape`, or `None` when the result has more than `MAX_CELLS`.
+fn checked_shape(grids: &[&Grid]) -> Option<(usize, usize)> {
+  let (rows, cols) = broadcast_shape(grids);
+  (rows.checked_mul(cols)? <= MAX_CELLS).then_some((rows, cols))
+}
+
 pub fn broadcast_shape(grids: &[&Grid]) -> (usize, usize) {
   let rows = grids.iter().map(|g| g.rows).max().unwrap_or(1);
   let cols = grids.iter().map(|g| g.cols).max().unwrap_or(1);
@@ -135,6 +147,8 @@ pub struct Lambda {
   pub body: Expr,
   /// Visible bindings at creation, innermost first.
   pub captured: Vec<(String, Bound)>,
+  /// Levels a call adds to the evaluation (see `MAX_DEPTH`).
+  depth: usize,
 }
 
 /// A chain of LET/LAMBDA bindings (innermost first).
@@ -180,8 +194,72 @@ pub const ARRAY_FUNCTIONS: &[&str] = &[
   "MAKEARRAY",
 ];
 
-/// Largest 0-based row/column index a computed reference may reach.
-const MAX_INDEX: i64 = 1_048_575;
+/// The most cells of a range or array held at once (larger ones are `#NUM!`).
+pub const MAX_CELLS: usize = 1 << 25;
+
+/// How deep LAMBDA calls may nest, in levels of the expression trees being evaluated
+/// (`Lambda::depth` added up over the active calls); beyond it the result is `#NUM!`.
+pub const MAX_DEPTH: usize = 10_000;
+
+/// The most LAMBDA calls made by one outermost call (a LAMBDA calling itself twice would
+/// otherwise run forever within `MAX_DEPTH`).
+const MAX_CALLS: usize = 5_000_000;
+
+/// The active LAMBDA calls of this thread.
+#[derive(Clone, Copy, Default)]
+struct Calls {
+  depth: usize,
+  count: usize,
+  /// A limit was reached: every further call fails until the outermost one has returned.
+  failed: bool,
+}
+
+thread_local! {
+  static CALLS: std::cell::Cell<Calls> = const {
+    std::cell::Cell::new(Calls { depth: 0, count: 0, failed: false })
+  };
+}
+
+/// One active LAMBDA call; leaving it (drop) frees its levels.
+struct ActiveCall(usize);
+
+impl ActiveCall {
+  /// `None` when a limit is reached.
+  fn enter(levels: usize) -> Option<Self> {
+    let mut c = CALLS.get();
+    c.count += 1;
+    c.failed |= c.depth + levels > MAX_DEPTH || c.count > MAX_CALLS;
+    if !c.failed {
+      c.depth += levels;
+    }
+    // A refused outermost call leaves nothing behind.
+    CALLS.set(if c.depth == 0 { Calls::default() } else { c });
+    // Not `then_some`: it would build (and drop) the guard in either case.
+    (!c.failed).then(|| Self(levels))
+  }
+}
+
+impl Drop for ActiveCall {
+  fn drop(&mut self) {
+    let mut c = CALLS.get();
+    c.depth -= self.0;
+    CALLS.set(if c.depth == 0 { Calls::default() } else { c });
+  }
+}
+
+/// The number of levels of an expression tree.
+fn depth_of(e: &Expr) -> usize {
+  let most = |es: &[Expr]| es.iter().map(depth_of).max().unwrap_or(0);
+  1 + match e {
+    Expr::Unary(_, x) | Expr::Percent(x) => depth_of(x),
+    Expr::Binary(_, a, b) => depth_of(a).max(depth_of(b)),
+    // Every LET name is a level of its own.
+    Expr::Call(_, args) => most(args) + args.len(),
+    Expr::Invoke(f, args) => depth_of(f).max(most(args)) + args.len(),
+    Expr::Array(rows) => rows.iter().map(|r| most(r)).max().unwrap_or(0),
+    _ => 0,
+  }
+}
 
 /// A single value from an array result: `#VALUE!` for more than one cell (no implicit
 /// intersection).
@@ -220,10 +298,8 @@ impl Ctx<'_> {
     } else {
       r.addr.row as i64 + dr
     };
-    Some(CellAddr::new(
-      u32::try_from(col).ok()?,
-      u32::try_from(row).ok()?,
-    ))
+    let a = CellAddr::new(u32::try_from(col).ok()?, u32::try_from(row).ok()?);
+    a.has_room(1, 1).then_some(a)
   }
 
   // ---- scopes
@@ -337,6 +413,7 @@ impl Ctx<'_> {
       s = scope.parent;
     }
     Ok(Lambda {
+      depth: depth_of(body) + names.len() + captured.len() + 1,
       params: names,
       body: body.clone(),
       captured,
@@ -375,6 +452,9 @@ impl Ctx<'_> {
     if values.len() != l.params.len() {
       return Grid::error(ErrorKind::Value);
     }
+    let Some(_active) = ActiveCall::enter(l.depth) else {
+      return Grid::error(ErrorKind::Num);
+    };
     let mut binds: Vec<(String, Bound)> = l.captured.iter().rev().cloned().collect();
     binds.extend(l.params.iter().cloned().zip(values));
     let base = Ctx {
@@ -507,7 +587,9 @@ impl Ctx<'_> {
         if ga.is_scalar() && gb.is_scalar() {
           return Grid::scalar(binary_values(*op, &ga.first(), &gb.first()));
         }
-        let (rows, cols) = broadcast_shape(&[&ga, &gb]);
+        let Some((rows, cols)) = checked_shape(&[&ga, &gb]) else {
+          return Grid::error(ErrorKind::Num);
+        };
         let mut values = Vec::with_capacity(rows * cols);
         for r in 0..rows {
           for c in 0..cols {
@@ -544,6 +626,19 @@ impl Ctx<'_> {
         if ARRAY_FUNCTIONS.contains(&n) {
           return self.call_array(n, args);
         }
+        // A single condition: only the chosen branch is evaluated (a recursive LAMBDA ends
+        // here), and its array is the result.
+        if n == "IF" && (2..=3).contains(&args.len()) {
+          let cond = self.eval_array(&args[0]);
+          if cond.is_scalar() {
+            return match (cond.first().as_bool(), args.get(2)) {
+              (Ok(true), _) => self.eval_array(&args[1]),
+              (Ok(false), Some(other)) => self.eval_array(other),
+              (Ok(false), None) => Grid::scalar(Value::Bool(false)),
+              (Err(k), _) => Grid::error(k),
+            };
+          }
+        }
         if functions::liftable(n) {
           return self.lift(n, args, e);
         }
@@ -562,10 +657,19 @@ impl Ctx<'_> {
       .map(|a| self.could_be_array(a).then(|| self.eval_array(a)))
       .collect();
     let multi: Vec<&Grid> = grids.iter().flatten().filter(|g| !g.is_scalar()).collect();
-    if multi.is_empty() {
+    if grids.iter().all(Option::is_none) {
       return Grid::scalar(self.eval(whole));
     }
-    let (rows, cols) = broadcast_shape(&multi);
+    // Without a larger array this is one call with the values found: evaluating the arguments
+    // again would double the work at every level of nesting.
+    let shape = if multi.is_empty() {
+      Some((1, 1))
+    } else {
+      checked_shape(&multi)
+    };
+    let Some((rows, cols)) = shape else {
+      return Grid::error(ErrorKind::Num);
+    };
     let mut values = Vec::with_capacity(rows * cols);
     for r in 0..rows {
       for c in 0..cols {
@@ -607,7 +711,9 @@ impl Ctx<'_> {
       "MAP" => {
         let grids: Vec<Grid> = rest.iter().map(|a| self.eval_array(a)).collect();
         let refs: Vec<&Grid> = grids.iter().collect();
-        let (rows, cols) = broadcast_shape(&refs);
+        let Some((rows, cols)) = checked_shape(&refs) else {
+          return Grid::error(ErrorKind::Num);
+        };
         let mut values = Vec::with_capacity(rows * cols);
         for r in 0..rows {
           for c in 0..cols {
@@ -713,7 +819,7 @@ impl Ctx<'_> {
       }
       if REF_FUNCTIONS.contains(&f.as_str()) {
         return match self.reference(e) {
-          Some(Ok((id, lo, hi))) => Arg::Refs(self.block(id, lo, hi)),
+          Some(Ok((id, lo, hi))) => self.refs(id, lo, hi),
           Some(Err(err)) => Arg::Scalar(Value::Error(err)),
           None => Arg::Scalar(self.eval(e)),
         };
@@ -725,18 +831,19 @@ impl Ctx<'_> {
       return match b {
         Bound::Val(g) if g.is_scalar() => Arg::Scalar(g.first()),
         Bound::Val(g) => Arg::Refs(g.values.clone()),
-        Bound::Ref(id, lo, hi) => Arg::Refs(self.block(*id, *lo, *hi)),
+        Bound::Ref(id, lo, hi) => self.refs(*id, *lo, *hi),
         Bound::Lambda(_) => Arg::Scalar(Value::Error(ErrorKind::Calc)),
       };
     }
     match e {
       Expr::Ref { .. } => Arg::Refs(vec![self.eval(e)]),
-      Expr::Range { sheet, start, end } => match self.range(sheet, start, end) {
-        Ok(vals) => Arg::Refs(vals),
-        Err(err) => Arg::Scalar(Value::Error(err)),
+      Expr::Range { .. } => match self.reference(e) {
+        Some(Ok((id, lo, hi))) => self.refs(id, lo, hi),
+        Some(Err(err)) => Arg::Scalar(Value::Error(err)),
+        None => Arg::Scalar(Value::Error(ErrorKind::Ref)),
       },
       Expr::Name(n) => match self.book.name(n) {
-        Some(Some((id, lo, hi))) => Arg::Refs(self.block(id, lo, hi)),
+        Some(Some((id, lo, hi))) => self.refs(id, lo, hi),
         Some(None) => Arg::Scalar(Value::Error(ErrorKind::Ref)),
         None => Arg::Scalar(Value::Error(ErrorKind::Name)),
       },
@@ -763,7 +870,7 @@ impl Ctx<'_> {
         && let Some(r) = self.reference(e)
       {
         let (id, lo, hi) = r?;
-        return Ok(self.grid_of(id, lo, hi));
+        return self.checked_grid(id, lo, hi);
       }
     }
     if let Expr::Name(n) = e
@@ -772,16 +879,9 @@ impl Ctx<'_> {
       return Ok(self.eval_array(e));
     }
     match e {
-      Expr::Range { sheet, start, end } => {
-        let (a, b) = (
-          self.at(start).ok_or(ErrorKind::Ref)?,
-          self.at(end).ok_or(ErrorKind::Ref)?,
-        );
-        Ok(Grid {
-          rows: (a.row.abs_diff(b.row) + 1) as usize,
-          cols: (a.col.abs_diff(b.col) + 1) as usize,
-          values: self.range(sheet, start, end)?,
-        })
+      Expr::Range { .. } => {
+        let (id, lo, hi) = self.reference(e).ok_or(ErrorKind::Ref)??;
+        self.checked_grid(id, lo, hi)
       }
       Expr::Name(n) => {
         let (id, lo, hi) = self
@@ -789,7 +889,7 @@ impl Ctx<'_> {
           .name(n)
           .ok_or(ErrorKind::Name)?
           .ok_or(ErrorKind::Ref)?;
-        Ok(self.grid_of(id, lo, hi))
+        self.checked_grid(id, lo, hi)
       }
       _ => Ok(self.eval_array(e)),
     }
@@ -879,9 +979,12 @@ impl Ctx<'_> {
     if h < 1 || w < 1 {
       return Err(ErrorKind::Ref);
     }
-    let (r, c) = (i64::from(lo.row) + dr, i64::from(lo.col) + dc);
-    let (r2, c2) = (r + h - 1, c + w - 1);
-    if r < 0 || c < 0 || r2 > MAX_INDEX || c2 > MAX_INDEX {
+    let (r, c) = (
+      i64::from(lo.row).saturating_add(dr),
+      i64::from(lo.col).saturating_add(dc),
+    );
+    let (r2, c2) = (r.saturating_add(h - 1), c.saturating_add(w - 1));
+    if r < 0 || c < 0 || r2 >= i64::from(MAX_ROWS) || c2 >= i64::from(MAX_COLS) {
       return Err(ErrorKind::Ref);
     }
     Ok((
@@ -928,10 +1031,51 @@ impl Ctx<'_> {
   }
 
   fn grid_of(&self, id: SheetId, lo: CellAddr, hi: CellAddr) -> Grid {
-    Grid {
+    self.checked_grid(id, lo, hi).unwrap_or_else(Grid::error)
+  }
+
+  /// The values of a rectangle with its shape; `#NUM!` above `MAX_CELLS`.
+  fn checked_grid(&self, id: SheetId, lo: CellAddr, hi: CellAddr) -> Result<Grid, ErrorKind> {
+    if cells_in(lo, hi) > MAX_CELLS as u64 {
+      return Err(ErrorKind::Num);
+    }
+    Ok(Grid {
       rows: (hi.row - lo.row + 1) as usize,
       cols: (hi.col - lo.col + 1) as usize,
       values: self.block(id, lo, hi),
+    })
+  }
+
+  /// The values of a rectangle for functions that skip empty cells (`used_part`).
+  fn refs(&self, id: SheetId, lo: CellAddr, hi: CellAddr) -> Arg {
+    match self.used_part(id, lo, hi) {
+      Ok(Some((lo, hi))) => Arg::Refs(self.block(id, lo, hi)),
+      Ok(None) => Arg::Refs(Vec::new()),
+      Err(k) => Arg::Scalar(Value::Error(k)),
+    }
+  }
+
+  /// A rectangle above `MAX_CELLS` cut to the used part of its sheet (`None`: nothing in
+  /// it), smaller ones as they are; `#NUM!` when even the used part is too large.
+  pub fn used_part(
+    &self,
+    id: SheetId,
+    lo: CellAddr,
+    hi: CellAddr,
+  ) -> Result<Option<(CellAddr, CellAddr)>, ErrorKind> {
+    if cells_in(lo, hi) <= MAX_CELLS as u64 {
+      return Ok(Some((lo, hi)));
+    }
+    let Some(last) = self.book.last_used(id) else {
+      return Ok(None);
+    };
+    let hi = CellAddr::new(hi.col.min(last.col), hi.row.min(last.row));
+    if hi.col < lo.col || hi.row < lo.row {
+      Ok(None)
+    } else if cells_in(lo, hi) > MAX_CELLS as u64 {
+      Err(ErrorKind::Num)
+    } else {
+      Ok(Some((lo, hi)))
     }
   }
 
@@ -940,26 +1084,6 @@ impl Ctx<'_> {
       None => Some(self.sheet),
       Some(name) => self.book.sheet_by_name(name),
     }
-  }
-
-  fn range(
-    &self,
-    sheet: &Option<String>,
-    start: &CellRef,
-    end: &CellRef,
-  ) -> Result<Vec<Value>, ErrorKind> {
-    let id = self.resolve(sheet).ok_or(ErrorKind::Ref)?;
-    let (a, b) = (
-      self.at(start).ok_or(ErrorKind::Ref)?,
-      self.at(end).ok_or(ErrorKind::Ref)?,
-    );
-    let mut out = Vec::new();
-    for row in a.row.min(b.row)..=a.row.max(b.row) {
-      for col in a.col.min(b.col)..=a.col.max(b.col) {
-        out.push(self.book.value(id, CellAddr::new(col, row)));
-      }
-    }
-    Ok(out)
   }
 }
 

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::address::{CellAddr, col_to_letters, split_rect};
+use crate::address::{CellAddr, MAX_COLS, MAX_ROWS, col_to_letters, split_rect};
 use crate::chart::{self, CellKind, Chart};
 use crate::clipboard;
 use crate::conditional::{CondFormat, RuleKind};
@@ -490,6 +490,8 @@ pub struct App {
   pub scroll: CellAddr,
   /// Visible table rows, set by the UI; used for page up/down.
   pub page_rows: u32,
+  /// Width of the row numbers in the last frame.
+  pub row_hdr_width: u16,
   /// Scroll state of a drop-down taller than the screen: (menu, first visible item), kept by
   /// the UI.
   pub menu_scroll: std::cell::Cell<(usize, usize)>,
@@ -619,6 +621,7 @@ impl App {
       anchor: None,
       scroll: CellAddr::default(),
       page_rows: 20,
+      row_hdr_width: crate::ui::ROW_HDR_WIDTH,
       menu_scroll: Default::default(),
       context_box: Default::default(),
       menu_box: Default::default(),
@@ -1607,7 +1610,7 @@ impl App {
       }
       Action::PageDown => {
         self.move_to(0, page, false);
-        self.scroll.row += page as u32;
+        self.scroll.row = (self.scroll.row + page as u32).min(MAX_ROWS - 1);
       }
       Action::RowStart => {
         self.anchor = None;
@@ -2470,6 +2473,9 @@ impl App {
       return;
     };
     if let Some(src_id) = clip.cut {
+      if !self.check_room(self.selection().0, clip.width, clip.height) {
+        return;
+      }
       self.clipboard = None;
       self.move_block(&clip, src_id, kind);
       return;
@@ -2482,6 +2488,9 @@ impl App {
     } else {
       (clip.width, clip.height)
     };
+    if !self.check_room(lo, w, h) {
+      return;
+    }
     let content = kind != PasteKind::Format;
     let format = kind != PasteKind::Content;
     let mut ops = Vec::new();
@@ -2542,6 +2551,9 @@ impl App {
         let lo = self.selection().0;
         let mut ops = Vec::new();
         let width = rows.iter().map(Vec::len).max().unwrap_or(1) as u32;
+        if !self.check_room(lo, width, rows.len() as u32) {
+          return;
+        }
         for (r, row) in rows.iter().enumerate() {
           for (c, field) in row.iter().enumerate() {
             let addr = CellAddr::new(lo.col + c as u32, lo.row + r as u32);
@@ -2553,6 +2565,15 @@ impl App {
       }
       _ => {}
     }
+  }
+
+  /// Whether a block fits on the sheet from `lo` on; says so when it does not.
+  fn check_room(&mut self, lo: CellAddr, w: u32, h: u32) -> bool {
+    let ok = lo.has_room(w, h);
+    if !ok {
+      self.message = Some(no_room(lo, w, h));
+    }
+    ok
   }
 
   /// Select a pasted block.
@@ -2960,6 +2981,12 @@ impl App {
     let result = file::to_yaml(&self.book).and_then(|yaml| {
       if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir)?;
+        // The workbook may be private: only the user may read the copies.
+        #[cfg(unix)]
+        {
+          use std::os::unix::fs::PermissionsExt;
+          std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
       }
       file::write_bytes_atomic(
         &target,
@@ -3124,6 +3151,9 @@ impl App {
     } else {
       sel
     };
+    if !self.check_room(lo, w, h) {
+      return;
+    }
     let mut ops = Vec::new();
     for r in 0..h {
       for c in 0..w {
@@ -3186,12 +3216,11 @@ impl App {
       cursor_col = l
         .cols
         .iter()
-        .find(|(_, x, _)| *x >= area.x + area.width / 2 + crate::ui::ROW_HDR_WIDTH)
+        .find(|(_, x, _)| *x >= area.x + area.width / 2 + self.row_hdr_width)
         .map_or(self.scroll.col, |(c, _, _)| *c);
     }
     let top = top.filter(|t| *t >= 2 && *t + 2 <= area.height);
-    let left =
-      left.filter(|w| *w > crate::ui::ROW_HDR_WIDTH && *w + crate::ui::ROW_HDR_WIDTH < area.width);
+    let left = left.filter(|w| *w > self.row_hdr_width && *w + self.row_hdr_width < area.width);
     if top.is_none() && left.is_none() {
       self.message = Some("The window is too small to split".into());
       return;
@@ -3753,6 +3782,9 @@ impl App {
     // The totals row: switched on below the data, switched off removes it.
     if d.totals && !had_totals {
       let row = hi.row + 1;
+      if row == MAX_ROWS {
+        return Err("No row left for the totals: the table ends in the last one".into());
+      }
       if (lo.col..=hi.col).any(|c| !self.book.raw(sheet, CellAddr::new(c, row)).is_empty()) {
         return Err(format!("The totals row needs row {} to be empty", row + 1));
       }
@@ -4140,6 +4172,9 @@ impl App {
       .ok_or_else(|| format!("Invalid destination: {}", d.dest))?;
     let rows = self.split_rows(d)?;
     let width = rows.iter().map(Vec::len).max().unwrap_or(0).max(1) as u32;
+    if !dest.has_room(width, rows.len() as u32) {
+      return Err(no_room(dest, width, rows.len() as u32));
+    }
     // Cells in the target area other than the source cells.
     let busy = (0..rows.len() as u32)
       .flat_map(|r| (0..width).map(move |c| CellAddr::new(dest.col + c, dest.row + r)))
@@ -4340,6 +4375,10 @@ impl App {
     p: &Pivot,
   ) -> Result<Pivot, String> {
     let (cells, hi) = p.build(&self.book)?;
+    let (w, h) = (hi.col - p.anchor.col + 1, hi.row - p.anchor.row + 1);
+    if !p.anchor.has_room(w, h) {
+      return Err(no_room(p.anchor, w, h));
+    }
     // Cells with content in the new area that are not the old output would be lost.
     let mut busy = Vec::new();
     for row in p.anchor.row..=hi.row {
@@ -5663,6 +5702,14 @@ impl App {
       self.message = Some("Nothing to import".into());
       return false;
     }
+    let from = if d.new_sheet {
+      CellAddr::default()
+    } else {
+      self.cursor
+    };
+    if !self.check_room(from, width, grid.len() as u32) {
+      return false;
+    }
     let mut ops = Vec::new();
     let (sheet, at) = if d.new_sheet {
       // A new sheet named after the file.
@@ -6938,7 +6985,7 @@ impl App {
     let Some(c) = charts.get(item).cloned() else {
       return;
     };
-    let anchor = CellAddr::new(c.anchor.col + 1, c.anchor.row + 2);
+    let anchor = CellAddr::new(c.anchor.col + 1, c.anchor.row + 2).on_sheet();
     charts.push(Chart { anchor, ..c });
     let item = charts.len() - 1;
     self.change_charts(charts);
@@ -7010,14 +7057,14 @@ impl App {
       return;
     }
     let c = &mut self.book.sheets[sheet].charts[item];
-    let step = |v: u32, d: i64| (v as i64 + d).clamp(0, u32::MAX as i64 / 2) as u32;
+    let step = |v: u32, d: i64, size: u32| (v as i64 + d).clamp(0, i64::from(size) - 1) as u32;
     let size =
       |v: u16, d: i32, min: u16| (v as i32 + d).clamp(min as i32, chart::MAX_SIZE as i32) as u16;
     match a {
-      Action::ChartLeft => c.anchor.col = step(c.anchor.col, -1),
-      Action::ChartRight => c.anchor.col = step(c.anchor.col, 1),
-      Action::ChartUp => c.anchor.row = step(c.anchor.row, -1),
-      Action::ChartDown => c.anchor.row = step(c.anchor.row, 1),
+      Action::ChartLeft => c.anchor.col = step(c.anchor.col, -1, MAX_COLS),
+      Action::ChartRight => c.anchor.col = step(c.anchor.col, 1, MAX_COLS),
+      Action::ChartUp => c.anchor.row = step(c.anchor.row, -1, MAX_ROWS),
+      Action::ChartDown => c.anchor.row = step(c.anchor.row, 1, MAX_ROWS),
       Action::ChartWider => c.width = size(c.width, 2, chart::MIN_WIDTH),
       Action::ChartNarrower => c.width = size(c.width, -2, chart::MIN_WIDTH),
       Action::ChartTaller => c.height = size(c.height, 1, chart::MIN_HEIGHT),
@@ -7153,7 +7200,7 @@ impl App {
           }
           _ => {
             // A new chart goes right of its data.
-            c.anchor = CellAddr::new(c.hi.col + 2, c.lo.row);
+            c.anchor = CellAddr::new(c.hi.col + 2, c.lo.row).on_sheet();
             charts.push(c);
             charts.len() - 1
           }
@@ -7281,6 +7328,12 @@ impl App {
     };
     let loc = self.location();
     let index = self.active_sheet;
+    if insert && !self.book.room_to_insert(index, shift) {
+      self.message = Some(format!(
+        "Not inserted: cells at the end of the sheet (XFD{MAX_ROWS}) would be lost"
+      ));
+      return;
+    }
     let old = self.book.sheet_data(index);
     let mut ops = Vec::new();
     self.apply_shift(index, shift, &mut ops);
@@ -7522,6 +7575,15 @@ impl App {
     if groups.is_empty() {
       self.book.replace_sheet_content(index, &before);
       return Err("No data rows below the header".into());
+    }
+    let all = Shift {
+      axis: Axis::Row,
+      at: lo.row + 1,
+      n: groups.len() as i64 + 1,
+    };
+    if !self.book.room_to_insert(index, all) {
+      self.book.replace_sheet_content(index, &before);
+      return Err("No room for the subtotal rows: the sheet would end".into());
     }
     // Insert from the bottom, so the rows above keep their numbers.
     for g in groups.iter().rev() {
@@ -7940,12 +8002,16 @@ impl App {
   /// columns are skipped); stops at row/column 1 (or the last visible one before it).
   fn move_cursor(&mut self, dc: i64, dr: i64) {
     let sheet = self.active_sheet;
-    let step = |mut pos: u32, d: i64, hidden: &dyn Fn(u32) -> bool| -> u32 {
+    let step = |mut pos: u32, d: i64, size: u32, hidden: &dyn Fn(u32) -> bool| -> u32 {
       let mut left = d.unsigned_abs();
       let mut last_visible = pos;
       while left > 0 {
         if d < 0 && pos == 0 {
           break;
+        }
+        // The end of the sheet: stay at the last visible one.
+        if d > 0 && pos + 1 >= size {
+          return last_visible;
         }
         pos = if d < 0 { pos - 1 } else { pos + 1 };
         if !hidden(pos) {
@@ -7960,19 +8026,23 @@ impl App {
       pos
     };
     let from = self.cursor;
-    self.cursor.col = step(self.cursor.col, dc, &|c| self.book.col_hidden(sheet, c));
-    self.cursor.row = step(self.cursor.row, dr, &|r| self.book.row_hidden(sheet, r));
+    self.cursor.col = step(self.cursor.col, dc, MAX_COLS, &|c| {
+      self.book.col_hidden(sheet, c)
+    });
+    self.cursor.row = step(self.cursor.row, dr, MAX_ROWS, &|r| {
+      self.book.row_hidden(sheet, r)
+    });
     // Moving from a merged cell in a direction leaves the whole area.
     if let Some((lo, hi)) = self.book.merge_at(sheet, from)
       && self.book.merge_at(sheet, self.cursor) == Some((lo, hi))
     {
       if dc > 0 {
-        self.cursor.col = hi.col + 1;
+        self.cursor.col = (hi.col + 1).min(MAX_COLS - 1);
       } else if dc < 0 && lo.col > 0 {
         self.cursor.col = lo.col - 1;
       }
       if dr > 0 {
-        self.cursor.row = hi.row + 1;
+        self.cursor.row = (hi.row + 1).min(MAX_ROWS - 1);
       } else if dr < 0 && lo.row > 0 {
         self.cursor.row = lo.row - 1;
       }
@@ -8023,6 +8093,11 @@ fn expand_path_ext(s: &str, ext: &str) -> PathBuf {
   p
 }
 
+/// Why a block of cells cannot be written.
+fn no_room(at: CellAddr, w: u32, h: u32) -> String {
+  format!("{w} x {h} cells do not fit at {at}: the sheet ends at XFD{MAX_ROWS}")
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -8055,6 +8130,47 @@ mod tests {
 
   fn addr(s: &str) -> CellAddr {
     CellAddr::parse(s).unwrap()
+  }
+
+  #[test]
+  fn the_sheet_ends_at_xfd1048576() {
+    let last = CellAddr::new(MAX_COLS - 1, MAX_ROWS - 1);
+    let mut app = app();
+    app.go_to_target("XFD1048576");
+    assert_eq!(app.cursor, last);
+    // The cursor stays on the sheet.
+    for k in ["right", "down", "pagedown", "tab"] {
+      press(&mut app, k);
+      assert_eq!(app.cursor, last, "{k}");
+    }
+    type_str(&mut app, "7");
+    assert_eq!(app.cursor, last);
+    assert_eq!(app.book.raw(0, last), "7");
+    // Inserting would push that cell off the sheet.
+    app.cursor = CellAddr::new(0, 0);
+    for a in [Axis::Row, Axis::Col] {
+      app.insert_delete(a, true);
+      assert_eq!(app.book.raw(0, last), "7");
+      assert!(app.message.take().unwrap().starts_with("Not inserted"));
+    }
+    // A block that does not fit is refused as a whole; a cut stays pending.
+    app.book.set_cell(0, CellAddr::new(0, 0), "a");
+    app.book.set_cell(0, CellAddr::new(1, 1), "b");
+    for key in ["ctrl+c", "ctrl+x"] {
+      app.cursor = CellAddr::new(0, 0);
+      app.anchor = Some(CellAddr::new(1, 1));
+      press(&mut app, key);
+      app.anchor = None;
+      app.cursor = last;
+      press(&mut app, "ctrl+v");
+      assert!(app.message.take().unwrap().contains("do not fit"));
+      assert_eq!(app.book.raw(0, last), "7");
+      assert_eq!(app.book.raw(0, CellAddr::new(1, 1)), "b");
+      assert!(app.clipboard.is_some());
+    }
+    app.paste_text("1\t2");
+    assert!(app.message.take().unwrap().contains("do not fit"));
+    assert_eq!(app.book.raw(0, last), "7");
   }
 
   #[test]

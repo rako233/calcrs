@@ -125,7 +125,7 @@ The paired functions need ranges of the same size (`#N/A` otherwise).
 
 `cumulative` TRUE gives the distribution function (probability up to x), FALSE the density
 (or the probability of exactly x for the discrete ones). The old names without dots
-(`NORMDIST`, `NORMSINV`, `TDIST`, `TINV`, `CHIDIST`, `CHIINV`, `BINOMDIST`, `CRITBINOM`,
+(`NORMDIST`, `NORMINV`, `NORMSINV`, `TDIST`, `TINV`, `CHIDIST`, `CHIINV`, `BINOMDIST`, `CRITBINOM`,
 `POISSON`, `EXPONDIST`, `CONFIDENCE`, `TTEST`) work too.
 
 | Function | Result |

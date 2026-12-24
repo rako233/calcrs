@@ -82,11 +82,15 @@ pub fn ppmt(ctx: &Ctx, args: &[Expr]) -> R {
 }
 
 /// CUMIPMT / CUMPRINC(rate, nper, pv, start, end, type): summed interest / principal parts.
+/// The most periods added up one by one (`#NUM!` beyond).
+const MAX_PERIODS: f64 = 1e6;
+
 fn cumulative(ctx: &Ctx, args: &[Expr], principal: bool) -> R {
   let v: Vec<f64> = args.iter().map(|e| num(ctx, e)).collect::<Result<_, _>>()?;
   let (r, n, pv, start, end, t) = (v[0], v[1], v[2], v[3].trunc(), v[4].trunc(), v[5]);
   need(r > 0.0 && n > 0.0 && pv > 0.0 && start >= 1.0 && end >= start && end <= n)?;
   need(t == 0.0 || t == 1.0)?;
+  need(end - start <= MAX_PERIODS)?;
   let p = payment(r, n, pv, 0.0, t);
   let mut total = 0.0;
   for per in start as u64..=end as u64 {
@@ -140,6 +144,7 @@ pub fn db(ctx: &Ctx, args: &[Expr]) -> R {
   );
   let m = opt(ctx, args, 4, 12.0)?.trunc();
   need(c >= 0.0 && s >= 0.0 && l > 0.0 && p > 0.0 && (1.0..=12.0).contains(&m))?;
+  need(p <= MAX_PERIODS)?;
   need(p <= l + if m < 12.0 { 1.0 } else { 0.0 })?;
   if c == 0.0 {
     return ok(0.0);

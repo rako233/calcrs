@@ -139,6 +139,14 @@ From top to bottom:
 
 - Cells are addressed as `<COL><ROW>`: column letters followed by row number, e.g. `A1`, `C12`,
   `AA100`. Columns are base-26 letters (`A`..`Z`, `AA`..`ZZ`, `AAA`...), rows start at 1.
+- A sheet has 1,048,576 rows and 16,384 columns (last cell `XFD1048576`; `address::MAX_ROWS`,
+  `MAX_COLS`; decided 2026-12-24). Addresses beyond are invalid (`#NAME?` in formulas, a load
+  error in files), references shifted or computed beyond are `#REF!`, ranges are cut at the
+  edge. The cursor and the table stop there. Pasting, importing, splitting, pivot tables and
+  the format painter refuse blocks that do not fit (`CellAddr::has_room`), inserting rows or
+  columns (also subtotals) is refused when filled or formatted cells, merged areas or tables
+  would leave the sheet (`Workbook::room_to_insert`). The row numbers get wider from row 10000
+  on (`ui::row_header_width`).
 - Ranges: `A1:C5`.
 - Absolute references with `$`: `$A$1`, `A$1`, `$A1` (matters when copying formulas).
 - References to other sheets: `Sheet2!A1`, `'My Sheet'!A1:B3` (quotes when the name contains
@@ -454,6 +462,28 @@ expected: called directly `LAMBDA(x, x*2)(21)` (`Expr::Invoke`, also after a nam
 Wrong parameter count `#VALUE!`; a lambda as a cell's result `#CALC!`. `BYROW`/`BYCOL`
 lambdas must return single values (`#VALUE!` otherwise).
 
+### Calculation limits
+
+Decided 2026-12-24: no formula may crash the app or run forever.
+
+- The app runs in a thread with a 512 MB stack (`main::STACK`, reserved, not used memory).
+  A formula has at most `parser::MAX_NODES` (8192) operators, parentheses and calls
+  (`#PARSE!`), which bounds the depth of the tree. Tests with deep formulas need
+  `with_app_stack`.
+- LAMBDA calls nest up to `eval::MAX_DEPTH` (10000) tree levels (`Lambda.depth` added up;
+  about 700 calls of a small recursive function) and one outermost call makes at most 5
+  million calls; beyond it `#NUM!` (`ActiveCall`, per thread).
+- `IF` with a single condition evaluates only the chosen branch, also inside array
+  formulas, so recursion ends; lifted functions evaluate their arguments once.
+- Ranges and arrays hold at most `eval::MAX_CELLS` (2^25) cells (`#NUM!`). For functions
+  that skip empty cells (`eval_arg`, `SUBTOTAL`, `AGGREGATE`) larger ranges are cut to the
+  sheet's used part (`Ctx::used_part`, `Lookup::last_used`). A spill has at most 2^21
+  cells (`#SPILL!`).
+- Loops over an argument's size stop at infinity (`COMBIN`, `PERMUT`) or are limited
+  (`#NUM!`): binomial functions 1e10 trials, `CUMIPMT`/`CUMPRINC`/`DB` 1e6 periods,
+  `NETWORKDAYS`/`WORKDAY` 1e6 days and valid dates.
+- The test `functions_survive_extreme_arguments` calls every function with extreme values.
+
 ### Iterative calculation
 
 Decided 2026-12-16, the common spreadsheet option. `Workbook.calc: CalcSettings { iterative,
@@ -734,7 +764,9 @@ Rules that keep it robust and extendable:
   any name. A cell referencing an undefined style is a load error. A cell may have only a style
   and no `value` (formatted but empty).
 - Saving writes to a temp file in the same directory and renames it (atomic save, no corrupt file
-  on crash).
+  on crash). Symbolic links are followed (the file behind the link is replaced, not the link) and
+  an existing file keeps its permissions (decided 2026-12-24; all writes through
+  `file::write_bytes_atomic`). The autosave folder is readable by the user only (0700).
 
 Example. The writer emits block style, not the flow style `{ value: ... }` shown here; both are
 valid.

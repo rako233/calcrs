@@ -10,7 +10,7 @@ use anyhow::{Context, bail};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::address::{CellAddr, col_from_letters, col_to_letters};
+use crate::address::{CellAddr, MAX_ROWS, col_from_letters, col_to_letters};
 use crate::chart::{self, Chart, ChartKind};
 use crate::conditional::{CondFormat, RuleKind};
 use crate::format::{
@@ -434,7 +434,7 @@ fn parse_group(s: &str, rows: bool) -> Option<workbook::Group> {
       t.trim()
         .parse::<u32>()
         .ok()
-        .filter(|n| *n >= 1)
+        .filter(|n| (1..=MAX_ROWS).contains(n))
         .map(|n| n - 1)
     } else {
       CellAddr::parse(&format!("{}1", t.trim().to_ascii_uppercase())).map(|a| a.col)
@@ -454,7 +454,7 @@ pub fn parse_rows(s: &str) -> Option<(u32, u32)> {
     t.trim()
       .parse::<u32>()
       .ok()
-      .filter(|n| *n >= 1)
+      .filter(|n| (1..=MAX_ROWS).contains(n))
       .map(|n| n - 1)
   };
   match s.split_once(':') {
@@ -963,8 +963,11 @@ impl<'de> Deserialize<'de> for Cells {
     let map = Option::<HashMap<String, CellData>>::deserialize(d)?.unwrap_or_default();
     let mut out = Vec::with_capacity(map.len());
     for (k, v) in map {
-      let addr = CellAddr::parse(&k)
-        .ok_or_else(|| serde::de::Error::custom(format!("invalid cell address '{k}'")))?;
+      let addr = CellAddr::parse(&k).ok_or_else(|| {
+        serde::de::Error::custom(format!(
+          "invalid cell address '{k}' (a sheet ends at XFD{MAX_ROWS})"
+        ))
+      })?;
       out.push((addr, v));
     }
     Ok(Cells(out))
@@ -1250,6 +1253,7 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
       .iter()
       .map(|r| match r {
         0 => bail!("sheet '{sheet_name}': hidden row 0 (rows count from 1)"),
+        r if *r > MAX_ROWS => bail!("sheet '{sheet_name}': hidden row {r} is beyond {MAX_ROWS}"),
         r => Ok(r - 1),
       })
       .collect::<anyhow::Result<_>>()?;
@@ -1387,7 +1391,7 @@ pub fn from_yaml(text: &str) -> anyhow::Result<Workbook> {
         .row_heights
         .iter()
         .map(|(r, h)| {
-          if *r == 0 || !(1..=workbook::MAX_ROW_HEIGHT).contains(h) {
+          if !(1..=MAX_ROWS).contains(r) || !(1..=workbook::MAX_ROW_HEIGHT).contains(h) {
             bail!(
               "sheet '{sheet_name}': row height {r}: {h} must be 1..={} lines (rows from 1)",
               workbook::MAX_ROW_HEIGHT
@@ -1550,8 +1554,24 @@ fn write_atomic(path: &Path, text: &str) -> anyhow::Result<()> {
   write_bytes_atomic(path, text.as_bytes())
 }
 
+/// The file a path leads to: symbolic links are followed (also to a file that does not exist
+/// yet), so saving replaces the file behind a link and not the link.
+fn link_target(path: &Path) -> std::path::PathBuf {
+  let mut p = path.to_path_buf();
+  // The kernel's limit for links in a path is 40, too.
+  for _ in 0..40 {
+    match fs::read_link(&p) {
+      Ok(to) => p = p.parent().unwrap_or(Path::new("")).join(to),
+      Err(_) => break,
+    }
+  }
+  p
+}
+
 /// Write a file via a temp file in the same directory and a rename (no half-written file).
+/// Symbolic links are followed and an existing file's permissions are kept.
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+  let path = &link_target(path);
   let dir = path
     .parent()
     .filter(|p| !p.as_os_str().is_empty())
@@ -1563,6 +1583,10 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
   let tmp = dir.join(format!(".{name}.tmp"));
   let result = (|| {
     let mut f = fs::File::create(&tmp)?;
+    // An existing file keeps its permissions (set before the content is written).
+    if let Ok(old) = fs::metadata(path) {
+      f.set_permissions(old.permissions())?;
+    }
     f.write_all(bytes)?;
     f.sync_all()?;
     fs::rename(&tmp, path)
@@ -1579,6 +1603,34 @@ mod tests {
 
   fn a(s: &str) -> CellAddr {
     CellAddr::parse(s).unwrap()
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn saving_keeps_links_and_permissions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = std::env::temp_dir().join(format!("calcrs-links-{}", std::process::id()));
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let real = dir.join("sub/real.yaml");
+    fs::write(&real, "old").unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+    // A link to a link, both relative.
+    symlink("real.yaml", dir.join("sub/inner.yaml")).unwrap();
+    symlink("sub/inner.yaml", dir.join("link.yaml")).unwrap();
+    write_atomic(&dir.join("link.yaml"), "new").unwrap();
+    let is_link = |p: &str| fs::symlink_metadata(dir.join(p)).unwrap().is_symlink();
+    assert!(is_link("link.yaml") && is_link("sub/inner.yaml"));
+    assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+    assert_eq!(
+      fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+      0o600
+    );
+    // A link to a file that does not exist yet creates that file.
+    symlink("sub/later.yaml", dir.join("later.yaml")).unwrap();
+    write_atomic(&dir.join("later.yaml"), "x").unwrap();
+    assert!(is_link("later.yaml"));
+    assert_eq!(fs::read_to_string(dir.join("sub/later.yaml")).unwrap(), "x");
+    fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]

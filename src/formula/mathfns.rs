@@ -259,12 +259,23 @@ pub fn factdouble(ctx: &Ctx, a: &[Expr]) -> R {
   ok(acc)
 }
 
+/// The product of factors >= 1, given as (numerator, denominator). It stops when the result
+/// is infinite, so huge arguments end quickly.
+fn product(factors: impl Iterator<Item = (f64, f64)>) -> f64 {
+  let mut acc: f64 = 1.0;
+  for (a, b) in factors {
+    acc = acc * a / b;
+    if acc.is_infinite() {
+      break;
+    }
+  }
+  acc
+}
+
 /// The number of k-combinations of n (`n >= k >= 0`).
 fn choose(n: f64, k: f64) -> f64 {
   let k = k.min(n - k);
-  (1..=k as u64)
-    .fold(1.0, |acc, i| acc * (n - k + i as f64) / i as f64)
-    .round()
+  product((1..=k as u64).map(|i| (n - k + i as f64, i as f64))).round()
 }
 
 /// COMBIN(n, k) and COMB: combinations without repetition.
@@ -295,7 +306,9 @@ pub fn permut(ctx: &Ctx, a: &[Expr]) -> R {
     None => n,
   };
   need(k <= n)?;
-  ok(((n - k + 1.0) as u64..=n as u64).fold(1.0, |acc, i| acc * i as f64))
+  ok(product(
+    ((n - k + 1.0) as u64..=n as u64).map(|i| (i as f64, 1.0)),
+  ))
 }
 
 /// PERMUTATIONA(n, k): permutations with repetition, n^k.

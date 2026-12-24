@@ -4,6 +4,10 @@
 
 use std::fmt;
 
+/// The size of a sheet: the last cell is `XFD1048576`.
+pub const MAX_ROWS: u32 = 1_048_576;
+pub const MAX_COLS: u32 = 16_384;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct CellAddr {
   pub col: u32,
@@ -15,7 +19,18 @@ impl CellAddr {
     Self { col, row }
   }
 
-  /// Parse `A1`, `aa100` (case-insensitive). `$` markers are handled by the formula parser.
+  /// Whether a block of `width` x `height` cells from here on lies on the sheet.
+  pub fn has_room(self, width: u32, height: u32) -> bool {
+    u64::from(self.col) + u64::from(width) <= u64::from(MAX_COLS)
+      && u64::from(self.row) + u64::from(height) <= u64::from(MAX_ROWS)
+  }
+
+  /// This cell, or the nearest one on the sheet when it lies beyond the edge.
+  pub fn on_sheet(self) -> Self {
+    Self::new(self.col.min(MAX_COLS - 1), self.row.min(MAX_ROWS - 1))
+  }
+
+  /// Parse `A1`, `aa100` (case-insensitive); `None` beyond the last row or column. `$` markers are handled by the formula parser.
   pub fn parse(s: &str) -> Option<Self> {
     let split = s.find(|c: char| !c.is_ascii_alphabetic())?;
     let (letters, digits) = s.split_at(split);
@@ -24,7 +39,7 @@ impl CellAddr {
       return None;
     }
     let row: u32 = digits.parse().ok()?;
-    if row == 0 {
+    if row == 0 || row > MAX_ROWS {
       return None;
     }
     Some(Self::new(col, row - 1))
@@ -64,7 +79,7 @@ impl fmt::Display for CellAddr {
   }
 }
 
-/// `A` -> 0, `Z` -> 25, `AA` -> 26.
+/// `A` -> 0, `Z` -> 25, `AA` -> 26; `None` beyond the last column (`XFD`).
 pub fn col_from_letters(s: &str) -> Option<u32> {
   if s.is_empty() {
     return None;
@@ -77,7 +92,7 @@ pub fn col_from_letters(s: &str) -> Option<u32> {
     let d = (b.to_ascii_uppercase() - b'A') as u32 + 1;
     n = n.checked_mul(26)?.checked_add(d)?;
   }
-  Some(n - 1)
+  (n <= MAX_COLS).then(|| n - 1)
 }
 
 /// 0 -> `A`, 25 -> `Z`, 26 -> `AA`.
@@ -126,6 +141,13 @@ mod tests {
     for s in ["", "A", "1", "A0", "1A", "A1B", "A-1", "Ä1"] {
       assert_eq!(CellAddr::parse(s), None, "{s}");
     }
+    // The last cell of a sheet.
+    let last = CellAddr::new(MAX_COLS - 1, MAX_ROWS - 1);
+    assert_eq!(CellAddr::parse("XFD1048576"), Some(last));
+    for s in ["XFE1", "A1048577", "AAAA1", "A99999999999"] {
+      assert_eq!(CellAddr::parse(s), None, "{s}");
+    }
+    assert!(last.has_room(1, 1) && !last.has_room(2, 1) && !last.has_room(1, 2));
   }
 
   #[test]
