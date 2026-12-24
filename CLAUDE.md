@@ -104,6 +104,11 @@ From top to bottom:
   getting started, editing, formulas, functions, formatting, conditional formatting, charts,
   data and files, settings, key reference). Added 2026-12-09. Keep it in sync with the code: a
   change to keys, menus, functions, dialogs or file format updates the matching page.
+  The Markdown files are the source of truth (decided 2026-12-24); `doc/calcrs-manual.pdf` is
+  generated from them by `python3 doc/make-pdf.py` (needs `pandoc` and `weasyprint`; chapters
+  in the order of the contents list in `doc/README.md`, links between files become links in
+  the PDF, a missing file or heading is an error). Never edit the PDF; regenerate it when a
+  page in `doc/` or the version changes.
 - `examples/`: example workbooks (decided 2026-12-16), described in `examples/README.md`.
   `charts.sheet.yaml`: an Overview sheet, then one sheet per chart type (13) with its data
   from A3 (title in A1, note in A2) and the chart at F3 (64x20) showing typical options.

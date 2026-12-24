@@ -95,7 +95,8 @@ Each menu item shows its key on the right.
 
 ## Documentation
 
-The user documentation is in [`doc/`](doc/README.md):
+The user documentation is in [`doc/`](doc/README.md), also as one PDF,
+[`calcrs-manual.pdf`](doc/calcrs-manual.pdf) (made from the Markdown files):
 
 - [Getting started](doc/getting-started.md)
 - [Working with cells](doc/editing.md)
