@@ -22,6 +22,7 @@ character. To start a cell entry with `:`, press `Enter` or `F2` first.
   `:quit!` leaves without saving.
 - File names without a folder belong to the folder in which calcrs was started. `~/` is your
   home folder.
+- [`:help sort`](#help) shows the entries about sorting while you work.
 - Every change can be taken back with [`undo`](#undo), as one step, except what is written to
   files.
 
@@ -95,7 +96,7 @@ The keys shown are the defaults. You can give any command [a key of your own](se
   [`edit_chart`](#edit_chart), [`delete_chart`](#delete_chart), [`copy_chart`](#copy_chart),
   [`paste_chart`](#paste_chart), [`duplicate_chart`](#duplicate_chart),
   [`export_chart`](#export_chart)
-- **[Menus and settings](#menus-and-settings)**: [`menu`](#menu),
+- **[Help, menus and settings](#help-menus-and-settings)**: [`help`](#help), [`menu`](#menu),
   [`menu_file`](#menu_file-menu_edit-menu_sheet-menu_format-menu_data),
   [`menu_edit`](#menu_file-menu_edit-menu_sheet-menu_format-menu_data),
   [`menu_sheet`](#menu_file-menu_edit-menu_sheet-menu_format-menu_data),
@@ -2720,7 +2721,31 @@ Writes the chart at the cursor as a PNG image. An existing file is replaced only
 
 Writes `units.png`; the status line tells its size in pixels.
 
-## Menus and settings
+## Help, menus and settings
+
+### help
+
+```
+help [word]
+```
+
+Searches this manual and shows the best match with a list of the others: functions, commands and all
+other sections. The word may be incomplete or misspelled, and several words narrow the search. See
+[Help](getting-started.md#help).
+
+**Key:** `F1`, `<leader> ?` · **Menu:** File › Help…
+
+**Arguments**
+
+- `word` (optional): what to look for. Without it, the list holds all topics
+
+**Example**
+
+```
+:help vlokup
+```
+
+The entry of the function `VLOOKUP` (mode `HELP`), although the word is misspelled.
 
 ### menu
 

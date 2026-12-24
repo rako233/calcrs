@@ -30,6 +30,7 @@ use crate::formula::{
 use crate::graphics::Graphics;
 use crate::history::{History, Location, Op};
 use crate::keymap::{Action, Chord, KeyMode, Keymap, sequence_to_string};
+use crate::manual::HelpView;
 use crate::menu::{CONTEXT, MENUS};
 use crate::pdf;
 use crate::pivot::Pivot;
@@ -106,6 +107,8 @@ pub enum Mode {
   Rule,
   /// The setup dialog (`App::settings_dialog`).
   Settings,
+  /// The help window (`App::help_view`).
+  Help,
   /// A chart of the active sheet is selected (`item`): arrows move it, shift+arrows resize.
   Chart {
     item: usize,
@@ -225,6 +228,7 @@ impl Mode {
       Mode::Conditional { .. } => "CONDITIONAL",
       Mode::Rule => "RULE",
       Mode::Settings => "SETTINGS",
+      Mode::Help => "HELP",
       Mode::Chart { .. } => "CHART",
       Mode::ChartDialog => "CHART SETUP",
       Mode::Transfer { export: true } => "EXPORT",
@@ -258,6 +262,7 @@ impl Mode {
       | Mode::Conditional { .. }
       | Mode::Rule
       | Mode::Settings
+      | Mode::Help
       | Mode::ChartDialog
       | Mode::Transfer { .. }
       | Mode::Names { .. }
@@ -582,6 +587,8 @@ pub struct App {
   pub chart_dialog: Option<ChartDialog>,
   /// The copied chart and the sheet it came from.
   chart_clip: Option<(SheetId, Chart)>,
+  /// The open help window.
+  pub help_view: Option<HelpView>,
   /// The existing file that Save as may replace (the user was asked about it).
   overwrite_ok: Option<PathBuf>,
   /// Set while a chart is selected (`Mode::Chart`, also while its dialog is open).
@@ -665,6 +672,7 @@ impl App {
       heights_key: None,
       pick_items: Vec::new(),
       chart_clip: None,
+      help_view: None,
       overwrite_ok: None,
       chart_session: None,
       mouse: settings.mouse,
@@ -1011,6 +1019,11 @@ impl App {
         }
       }
       Mode::Pick { .. } => {}
+      Mode::Help => {
+        if let Some(v) = self.help_view.as_mut() {
+          v.type_char(c);
+        }
+      }
     }
   }
 
@@ -1126,6 +1139,7 @@ impl App {
       Mode::GoalSeek => self.run_goal_seek(a),
       Mode::Solver => self.run_solver(a),
       Mode::Pick { item } => self.run_pick(a, item),
+      Mode::Help => self.run_help(a),
     }
   }
 
@@ -1626,6 +1640,7 @@ impl App {
       Action::GoTo => self.start_prompt(PromptKind::GoTo, ""),
       Action::Command => self.start_prompt(PromptKind::Command, ""),
       Action::Settings => self.open_settings(),
+      Action::Help => self.open_help(""),
       Action::PrintPdf => self.open_print_dialog(),
       Action::ExportCsv => {
         let name = self.csv_suggestion();
@@ -2584,6 +2599,16 @@ impl App {
         }
         self.history.record(ops, loc);
         self.select_pasted(lo, width, rows.len() as u32);
+      }
+      Mode::Help => {
+        if let Some(v) = self.help_view.as_mut() {
+          text
+            .trim()
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .for_each(|c| v.query.push(c));
+          self.help_view = self.help_view.take().map(|v| HelpView::new(&v.query));
+        }
       }
       _ => {}
     }
@@ -4956,6 +4981,9 @@ impl App {
       }
       return;
     }
+    if a == Action::Help {
+      return self.open_help(arg);
+    }
     let discards = matches!(a, Action::Quit | Action::NewFile | Action::Open);
     if discards && self.is_modified() && !force {
       self.message = Some(format!(
@@ -5083,6 +5111,39 @@ impl App {
           );
         }
         self.validation_dialog = None;
+        self.mode = Mode::Navigate;
+      }
+      _ => {}
+    }
+  }
+
+  // ---- help
+
+  /// The help window with the topics matching `query` (all for an empty one).
+  fn open_help(&mut self, query: &str) {
+    self.help_view = Some(HelpView::new(query));
+    self.mode = Mode::Help;
+  }
+
+  /// Keys of the help window: the list of matches with a preview, or (after `enter`) the
+  /// text on its own.
+  fn run_help(&mut self, a: Action) {
+    let Some(v) = self.help_view.as_mut() else {
+      self.mode = Mode::Navigate;
+      return;
+    };
+    match a {
+      Action::DialogNext if v.reading => v.scroll_by(1),
+      Action::DialogPrev if v.reading => v.scroll_by(-1),
+      Action::DialogNext => v.select(1),
+      Action::DialogPrev => v.select(-1),
+      Action::DialogPageDown => v.scroll_page(1),
+      Action::DialogPageUp => v.scroll_page(-1),
+      Action::DialogDelete => v.delete(),
+      Action::DialogOk => v.reading = !v.reading && v.topic().is_some(),
+      Action::DialogCancel if v.reading => v.reading = false,
+      Action::DialogCancel => {
+        self.help_view = None;
         self.mode = Mode::Navigate;
       }
       _ => {}
@@ -6476,6 +6537,15 @@ impl App {
   /// scrolls; dragging a chart moves it, its bottom-right corner (or the frame's corner of
   /// the selected chart) resizes it. Ignored in other modes.
   pub fn handle_mouse(&mut self, kind: MouseEventKind, x: u16, y: u16) {
+    // The wheel scrolls the text of the help window.
+    if let (Mode::Help, Some(v)) = (self.mode, self.help_view.as_mut()) {
+      match kind {
+        MouseEventKind::ScrollUp => v.scroll_by(-3),
+        MouseEventKind::ScrollDown => v.scroll_by(3),
+        _ => {}
+      }
+      return;
+    }
     // The menu bar: a click on a title opens that menu (closes it when it is open), a click
     // beside the titles closes an open menu.
     let menus_allowed = matches!(
@@ -12477,6 +12547,59 @@ mod tests {
     press(&mut app, "ctrl+g x");
     assert!(app.message.as_deref().unwrap().contains("not bound"));
     assert_eq!(app.mode, Mode::Navigate);
+  }
+
+  #[test]
+  fn help_window() {
+    let mut app = app();
+    chars(&mut app, ":");
+    type_str(&mut app, "help vlokup");
+    assert_eq!(app.mode, Mode::Help);
+    let title = |app: &App| {
+      let v = app.help_view.as_ref().unwrap();
+      v.topic().map(|t| t.title.clone()).unwrap_or_default()
+    };
+    assert_eq!(title(&app), "VLOOKUP");
+    for w in [40, 80, 140] {
+      let lines = crate::ui::tests_screen(&mut app, w, 24).join("\n");
+      assert!(
+        lines.contains("vlokup") && lines.contains("VLOOKUP("),
+        "{lines}"
+      );
+    }
+    // Typing searches on; down selects the next match.
+    for _ in 0..6 {
+      press(&mut app, "backspace");
+    }
+    chars(&mut app, "sort");
+    assert_eq!(title(&app), "SORT");
+    press(&mut app, "down");
+    assert_ne!(title(&app), "SORT");
+    press(&mut app, "up up");
+    assert_eq!(title(&app), "SORT");
+    // Reading: the keys scroll, not beyond the end.
+    press(&mut app, "enter");
+    crate::ui::tests_screen(&mut app, 80, 12);
+    press(&mut app, "down");
+    assert_eq!(app.help_view.as_ref().unwrap().scroll, 1);
+    for _ in 0..20 {
+      press(&mut app, "pagedown");
+    }
+    let v = app.help_view.as_ref().unwrap();
+    assert!(v.reading && v.scroll == v.lines - v.page);
+    press(&mut app, "esc");
+    assert_eq!(app.mode, Mode::Help);
+    chars(&mut app, "xqzj");
+    let lines = crate::ui::tests_screen(&mut app, 80, 24).join("\n");
+    assert!(lines.contains("Nothing found"), "{lines}");
+    press(&mut app, "enter esc");
+    assert_eq!(app.mode, Mode::Navigate);
+    press(&mut app, "f1");
+    assert_eq!(app.mode, Mode::Help);
+    // Tiny windows do not crash.
+    for (w, h) in [(5, 5), (12, 6), (30, 8)] {
+      crate::ui::tests_screen(&mut app, w, h);
+    }
   }
 
   #[test]

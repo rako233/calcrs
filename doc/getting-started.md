@@ -78,6 +78,18 @@ Sheet, Format and Data directly. Left/Right switch menus, Up/Down choose, `Enter
 item, the underlined letter runs an item directly. Each item shows its key binding on the
 right, so the menu is also a way to learn the keys.
 
+## Help
+
+`F1` (or `<leader> ?`, File › Help…) searches this manual inside calcrs. From the command
+line, `:help word` starts with that word: `:help round`, `:help pivot table`.
+
+- The list shows the matching functions, commands and sections, the best match first, with
+  its text next to it. Keep typing to search for something else.
+- Misspelled and shortened words are found too: `:help vlokup` finds `VLOOKUP`, `:help srtdsc`
+  finds `sort_descending`. With several words, all of them must fit.
+- `Up` / `Down` choose an entry, `PageUp` / `PageDown` or the mouse wheel scroll its text.
+  `Enter` shows the text in the whole window, `Esc` goes back and closes.
+
 ## First steps
 
 1. Type `Rent`, press `Tab`, type `1200`, press `Enter`.

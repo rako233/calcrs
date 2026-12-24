@@ -92,6 +92,7 @@ From top to bottom:
   - `formula/stats`, `formula/finance`: the fifth function set (statistics with
     distributions; finance)
   - `table`: tables (`Table`, structured reference resolution)
+  - `manual`: the built-in help (topics from `doc/`, fuzzy search, text layout)
   - `solver`: goal seek (secant/bisection) and the solver (Nelder–Mead)
 - `assets/themes/`: bundled themes `dark.yaml`, `light.yaml` (dark blue text on white, white on gray headers) and
   `tokyo-night.yaml` (Tokyo Night, night variant; decided 2026-12-09), embedded in the binary
@@ -950,7 +951,7 @@ Decided 2026-12-15. A dedicated import/export of ranges and sheets as CSV, YAML 
 - Theme elements: `menu`, `menu_key`, `menu_active`, `menu_selected`, `menu_disabled`,
   `edit_address`, `edit_content`, `header`, `header_active`,
   `cell`, `cell_cursor`, `cell_selected`, `cell_error`, `tabs`, `tab_active`, `status`,
-  `table_band` (background of banded table rows; default dark gray), `chart` (chart images: `fg` text/axes, `bg` background, only `#rrggbb` counts; default
+  `help_code` (code in the help window; default cyan), `table_band` (background of banded table rows; default dark gray), `chart` (chart images: `fg` text/axes, `bg` background, only `#rrggbb` counts; default
   black on white like matplotlib; `Styles.chart_colors`). Elements missing in a theme
   file use the built-in default. `cell_error` and `cell_cursor` are applied on top of `cell`.
 - The built-in default theme uses only reverse video, bold, underline and basic ANSI colors
@@ -1006,7 +1007,7 @@ No vim-style text editing. There are distinct modes, shown in the status line:
 - **Dialog** (status `FORMAT` / `RANGES` / `SORT` / `CONDITIONAL` / `RULE` / `SETTINGS` /
   `CHART SETUP` / `EXPORT` / `IMPORT` / `NAMES` / `NAME` / `REPLACE` / `FILTER` /
   `VALIDATION` / `PICK` / `PRINT` / `PIVOT` / `DUPLICATES` / `SPLIT` / `CALCULATION` /
-  `TABLE` / `GOAL SEEK` / `SOLVER` / `SUBTOTALS`): the Format dialog, the range manager (see "Formatting"), the Sort
+  `HELP` / `TABLE` / `GOAL SEEK` / `SOLVER` / `SUBTOTALS`): the Format dialog, the range manager (see "Formatting"), the Sort
   dialog (see "Sorting"), the conditional formats manager and rule dialog (see "Conditional
   formatting"), the Settings dialog, the Chart dialog (see "Charts"), import/export, the
   name manager and name dialog, Find & Replace, the AutoFilter column dialog, the
@@ -1072,7 +1073,7 @@ layer. Current actions:
   `rename_sheet`, `delete_sheet`, `move_sheet_left`, `move_sheet_right`, `freeze_panes`,
   `freeze_top_row`, `freeze_first_column`, `go_to`, `find`, `find_next`, `find_previous`,
   `fill_down`, `fill_right`, `fill_series_down`, `fill_series_right`, `command`, `export_csv`,
-  `export`, `import`, `print_pdf`, `settings`, `conditional_formats`, `replace`,
+  `export`, `import`, `print_pdf`, `settings`, `help`, `conditional_formats`, `replace`,
   `define_name`, `names`, `hide_rows`, `hide_columns`, `unhide`, `unhide_all`,
   `autofilter`, `filter_column`, `clear_filters`, `validation`, `pick_from_list`,
   `edit_note`, `delete_note`, `border_outline`, `border_all`, `border_bottom`, `border_top`,
@@ -1096,7 +1097,8 @@ layer. Current actions:
   `chart_edit`, `chart_delete`, `chart_copy`, `chart_duplicate`, `chart_export`,
   `chart_done`.
 - Dialog: `dialog_next`, `dialog_prev`, `dialog_left`, `dialog_right`, `dialog_delete`,
-  `dialog_move_up`, `dialog_move_down`, `dialog_new`, `dialog_ok`, `dialog_cancel`.
+  `dialog_move_up`, `dialog_move_down`, `dialog_new`, `dialog_ok`, `dialog_cancel`,
+  `dialog_page_up`, `dialog_page_down` (help window).
 - Edit: `commit_down`, `commit_right`, `cancel`, `cursor_left/right`, `cursor_word_left/right`,
   `cursor_line_start/end`, `delete_back`, `delete_forward`.
 
@@ -1206,6 +1208,27 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
   (`quit!`, `open! file`) discards the changes.
 - While typing the name, the matching names are shown dimmed after the input; `tab`
   completes to their longest common prefix (plus a space when unique).
+
+### Help
+
+Decided 2026-12-24, like neovim's `:help` (`manual.rs`). `:help word`, `f1`, `<leader> ?` or
+File › Help… (action `help`, mode `HELP`, dialog keymap, `App.help_view: HelpView`).
+
+- Content: the pages of `doc/` (without `README.md`) embedded with `include_str!`
+  (`manual::PAGES`, in the order of the contents; a test checks that all are there), cut into
+  one topic per heading; the entries of `functions.md` / `commands.md` have the kind
+  `function` / `command`, others their page's title. So documenting something also adds it to
+  the help; there is no separate help text.
+- Search (`manual::search`): all words must match; per word, best first: title starts with it,
+  a word of the title does, inside the title, misspelled (edit distance 1, from 8 letters 2),
+  letters left out (from 5 letters), in the text. The whole query being a name comes first; shorter titles win
+  ties. `_` and `-` count as spaces; a leading `=`/`:` and trailing `(` are ignored.
+- Window: search line (typing goes on searching), matches (beside the text from 90 columns
+  on, else above it) and the text of the selected one. `up`/`down` choose, `pageup`/
+  `pagedown` (`dialog_page_up/down`) and the mouse wheel scroll, `enter` shows the text alone
+  (there `up`/`down` scroll; `esc` or typing goes back), `esc` closes. Colors: `cell`, the
+  chosen match `cell_cursor`, code `help_code`. Links are shown as text only. The keys are on the window's
+  lower border.
 
 ### Go to, Find, Fill
 
@@ -2145,7 +2168,7 @@ Concept (2026-12-09), implemented.
 ### Menu
 
 - Menus (in `menu.rs`): **File** (New, Open…, Save, Save as…, Import…, Export…, Export CSV…,
-  Print to PDF…, Recover autosave, Command…, Settings…, Quit), **Edit** (Undo, Redo, Cut, Copy,
+  Print to PDF…, Recover autosave, Command…, Settings…, Help…, Quit), **Edit** (Undo, Redo, Cut, Copy,
   Paste, Paste content only, Paste format only, Format painter, Insert rows, Insert
   columns, Delete rows,
   Delete columns, Edit cell, Clear contents, Fill down, Fill right, Fill down by series, Fill

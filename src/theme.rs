@@ -240,6 +240,8 @@ theme! {
   cell_error,
   /// Every second data row of a table (`bg`, applied on top of `cell`).
   table_band,
+  /// Code, formulas and keys in the help window (applied on top of `cell`).
+  help_code,
   /// Sheet tab line.
   tabs,
   /// Active sheet tab.
@@ -286,6 +288,10 @@ impl Default for Theme {
       },
       cell_error: StyleDef {
         fg: Some(ColorDef::Named(Color::Red)),
+        ..Default::default()
+      },
+      help_code: StyleDef {
+        fg: Some(ColorDef::Named(Color::Cyan)),
         ..Default::default()
       },
       table_band: StyleDef {

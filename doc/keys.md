@@ -109,6 +109,7 @@ key bindings and on the command line.
 | `<leader> e c` | export the sheet as CSV (quick) | `export_csv` |
 | `<leader> e p` | print to PDF (Print dialog) | `print_pdf` |
 | `<leader> o` | settings | `settings` |
+| `F1`, `<leader> ?` | help: search the manual | `help` |
 | `:`, `<leader> :` | command line | `command` |
 | `Ctrl+Q`, `<leader> q` | quit | `quit` |
 | `F10`, `<leader> m` | menu | `menu` |
@@ -163,7 +164,7 @@ conditional rule…, Insert rows, Insert columns, Delete rows, Delete columns, E
 
 **File**: New, Open…, Save, Save as…, Import…, Export…, Export CSV…, Print to PDF…, Recover
 autosave,
-Command…, Settings…, Quit
+Command…, Settings…, Help…, Quit
 **Edit**: Undo, Redo, Cut, Copy, Paste, Paste content only, Paste format only, Format
 painter, Insert rows,
 Insert columns, Delete rows, Delete columns, Edit cell, Clear contents, Fill down, Fill
@@ -195,6 +196,7 @@ Export chart as PNG… · Define name…, Names…
 | `Delete` / `Backspace` | inherit, remove, or delete a character |
 | `Shift+Up` / `Shift+Down` | move an entry (range and rule lists) |
 | `Insert` (or `n`) | new entry (rule list) |
+| `PageUp` / `PageDown` | scroll the text (help window) |
 | `Enter` | OK |
 | `Esc` | cancel |
 

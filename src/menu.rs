@@ -93,6 +93,7 @@ pub static MENUS: &[Menu] = &[
       sep(),
       item("Co&mmand…", Action::Command),
       item("Se&ttings…", Action::Settings),
+      item("&Help…", Action::Help),
       sep(),
       item("&Quit", Action::Quit),
     ],
@@ -362,8 +363,8 @@ mod tests {
     let file = &MENUS[0];
     assert_eq!(file.first_item(), 0);
     assert_eq!(file.next_item(1, 1), 3, "skips separator");
-    assert_eq!(file.next_item(0, -1), 14, "wraps to Quit");
-    assert_eq!(file.item_for_key('Q'), Some(14));
+    assert_eq!(file.next_item(0, -1), 15, "wraps to Quit");
+    assert_eq!(file.item_for_key('Q'), Some(15));
     static ITEMS: [MenuItem; 3] = [todo("&Later"), sep(), todo("&Never")];
     let disabled = Menu {
       title: "&Test",

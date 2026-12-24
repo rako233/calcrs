@@ -67,7 +67,7 @@ palette:
 - Colors: `"#rrggbb"`, a number 0..255, or a name (`red`, `light_blue`, `darkgray`,
   `default`, ...). Attributes: `bold`, `italic`, `underline`, `reverse`.
 - Elements: `menu`, `menu_key` (underlined letters), `menu_active` (open menu title),
-  `menu_selected`, `menu_disabled`, `edit_address`, `edit_content`, `header`,
+  `menu_selected`, `menu_disabled`, `help_code`, `edit_address`, `edit_content`, `header`,
   `header_active` (headers of the selection), `cell`, `cell_cursor`, `cell_selected`,
   `cell_error`, `tabs`, `tab_active`, `status`, `chart` (chart images: `fg` text and axes,
   `bg` background, `#rrggbb` only; default black on white). Elements left out use the

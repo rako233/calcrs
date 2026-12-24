@@ -13,6 +13,7 @@ mod formula;
 mod graphics;
 mod history;
 mod keymap;
+mod manual;
 mod menu;
 mod numfmt;
 mod pdf;

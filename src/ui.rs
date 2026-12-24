@@ -2,6 +2,7 @@
 
 use ratatui::{
   Frame,
+  crossterm::event::{KeyCode, KeyModifiers},
   layout::{Constraint, Layout, Position, Rect},
   style::{Modifier, Style},
   text::{Line, Span},
@@ -20,7 +21,7 @@ use crate::{
   },
   formula::help,
   graphics,
-  keymap::{Action, KeyMode},
+  keymap::{Action, Chord, KeyMode},
   menu::{CONTEXT, MENUS, Menu, SEPARATOR, plain_label, split_label},
   theme::Styles,
   transfer::DataFormat,
@@ -89,6 +90,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     Mode::Solver => draw_solver_dialog(f, app),
     Mode::Split => draw_split_dialog(f, app),
     Mode::Pick { item } => draw_pick(f, app, item),
+    Mode::Help => draw_help(f, app),
     _ => {}
   }
 }
@@ -1376,6 +1378,150 @@ fn draw_print_dialog(f: &mut Frame, app: &App) {
   ];
   let inner = popup(f, "Print to PDF", 72, lines.len() as u16 + 2, st.menu);
   f.render_widget(Paragraph::new(lines).style(st.menu), inner);
+}
+
+/// The help window: search line, matches and the text of the chosen one beside them (below
+/// them in a narrow window), or the text alone while reading.
+fn draw_help(f: &mut Frame, app: &mut App) {
+  let hints = help_hints(app, app.help_view.as_ref().is_some_and(|v| v.reading));
+  let st = &app.styles;
+  let base = st.cell;
+  let dim = base.add_modifier(Modifier::DIM);
+  let chosen = base.patch(st.cell_cursor);
+  let Some(v) = app.help_view.as_mut() else {
+    return;
+  };
+  let screen = f.area();
+  let w = screen.width.saturating_sub(4).min(130);
+  let h = screen.height.saturating_sub(4);
+  let inner = popup(f, "Help", w, h, base);
+  // The keys on the lower border.
+  if inner.height > 0 && inner.width > 4 {
+    let line = Rect::new(inner.x + 1, inner.bottom(), inner.width - 2, 1);
+    let hints: String = format!(" {hints} ")
+      .chars()
+      .take(line.width as usize)
+      .collect();
+    f.render_widget(Paragraph::new(hints).style(base), line.intersection(screen));
+  }
+  let count = format!("{} topics ", v.hits.len());
+  let [search, rule, body] = Layout::vertical([
+    Constraint::Length(1),
+    Constraint::Length(1),
+    Constraint::Min(0),
+  ])
+  .areas(inner);
+  let line = vec![
+    Span::styled(" Search: ", base.add_modifier(Modifier::BOLD)),
+    Span::styled(format!("{}█", v.query), base),
+  ];
+  f.render_widget(Paragraph::new(Line::from(line)).style(base), search);
+  let [_, right] = Layout::horizontal([
+    Constraint::Min(0),
+    Constraint::Length(count.chars().count() as u16),
+  ])
+  .areas(search);
+  if w >= 60 {
+    f.render_widget(Paragraph::new(count).style(dim), right);
+  }
+  let line = "─".repeat(rule.width as usize);
+  f.render_widget(Paragraph::new(line).style(base), rule);
+
+  let (list, text) = if v.reading {
+    (Rect::ZERO, body)
+  } else if body.width >= 90 {
+    let [list, _, text] = Layout::horizontal([
+      Constraint::Length(38),
+      Constraint::Length(1),
+      Constraint::Min(0),
+    ])
+    .areas(body);
+    (list, text)
+  } else {
+    let [list, line, text] = Layout::vertical([
+      Constraint::Length((body.height / 3).clamp(1, 8)),
+      Constraint::Length(1),
+      Constraint::Min(0),
+    ])
+    .areas(body);
+    let rule = "─".repeat(line.width as usize);
+    f.render_widget(Paragraph::new(rule).style(base), line);
+    (list, text)
+  };
+
+  let rows = list.height as usize;
+  let first = v.selected.saturating_sub(rows.saturating_sub(1));
+  let topics = crate::manual::topics();
+  let cut = |s: &str, n: usize| -> String {
+    if s.chars().count() <= n {
+      return format!("{s:<n$}");
+    }
+    let start: String = s.chars().take(n.saturating_sub(1)).collect();
+    format!("{start}…")
+  };
+  let lines: Vec<Line> = v
+    .hits
+    .iter()
+    .enumerate()
+    .skip(first)
+    .take(rows)
+    .map(|(i, t)| {
+      let t = &topics[*t];
+      let room = (list.width as usize).saturating_sub(3);
+      let kind = cut(&t.kind, t.kind.chars().count().min(room / 2));
+      let title = cut(&t.title, room - kind.chars().count());
+      if i == v.selected {
+        return Line::from(Span::styled(format!(" {title} {kind} "), chosen));
+      }
+      Line::from(vec![
+        Span::styled(format!(" {title} "), base),
+        Span::styled(format!("{kind} "), dim),
+      ])
+    })
+    .collect();
+  f.render_widget(Paragraph::new(lines).style(base), list);
+
+  // One column of space on both sides; lines longer than about 100 are hard to read.
+  let width = (text.width as usize).saturating_sub(2).clamp(1, 100);
+  let lines = match v.topic() {
+    Some(t) => crate::manual::layout(t, width),
+    None => vec![vec![(
+      "Nothing found".to_string(),
+      crate::manual::Look::Text,
+    )]],
+  };
+  v.page = text.height as usize;
+  v.lines = lines.len();
+  v.scroll = v.scroll.min(v.lines.saturating_sub(v.page));
+  let lines: Vec<Line> = lines
+    .into_iter()
+    .skip(v.scroll)
+    .take(v.page)
+    .map(|l| {
+      let mut spans = vec![Span::styled(" ", base)];
+      spans.extend(l.into_iter().map(|(t, look)| {
+        use crate::manual::Look;
+        let style = match look {
+          Look::Text => base,
+          Look::Strong => base.add_modifier(Modifier::BOLD),
+          Look::Code => base.patch(st.help_code),
+          Look::Heading => base.add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        };
+        Span::styled(t, style)
+      }));
+      Line::from(spans)
+    })
+    .collect();
+  f.render_widget(Paragraph::new(lines).style(base), text);
+  // More text above or below.
+  let edge = |y: u16| Rect::new(text.right().saturating_sub(1), y, 1, 1).intersection(text);
+  if v.scroll > 0 {
+    f.render_widget(Paragraph::new("▲").style(base), edge(text.y));
+  }
+  if v.scroll + v.page < v.lines {
+    let last = text.bottom().saturating_sub(1);
+    f.render_widget(Paragraph::new("▼").style(base), edge(last));
+  }
 }
 
 fn draw_pick(f: &mut Frame, app: &App, selected: usize) {
@@ -3631,6 +3777,34 @@ fn key_hints(app: &App) -> String {
   .filter_map(|(a, label)| app.hint(*a).map(|k| format!("{k} {label}")))
   .collect::<Vec<_>>()
   .join("  ")
+}
+
+/// The help window: its keys.
+fn help_hints(app: &App, reading: bool) -> String {
+  let key = |a| app.keymap.key_for(KeyMode::Dialog, a).unwrap_or_default();
+  // The arrows rather than `tab`, unless they are bound to something else.
+  let arrow = |code, a| {
+    let chord = Chord::new(code, KeyModifiers::NONE);
+    if app.keymap.lookup(KeyMode::Dialog, &[chord]).exact == Some(a) {
+      chord.to_string()
+    } else {
+      key(a)
+    }
+  };
+  let up = arrow(KeyCode::Up, Action::DialogPrev);
+  let down = arrow(KeyCode::Down, Action::DialogNext);
+  let (ok, esc) = (key(Action::DialogOk), key(Action::DialogCancel));
+  let pages = format!(
+    "{}/{}",
+    key(Action::DialogPageUp),
+    key(Action::DialogPageDown)
+  )
+  .replace("PageUp/PageDown", "PageUp/Down");
+  if reading {
+    format!("{up}/{down}, {pages} scroll  {esc} back to the list")
+  } else {
+    format!("type: search  {up}/{down} choose  {pages} scroll  {ok} read  {esc} close")
+  }
 }
 
 /// Chart mode: which chart, its size, and the keys.

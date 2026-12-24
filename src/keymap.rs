@@ -263,6 +263,7 @@ actions! {
     NewConditionalRule = "new_conditional_rule",
     ExportCsv = "export_csv",
     Settings = "settings",
+    Help = "help",
     GoTo = "go_to",
     Find = "find",
     FindNext = "find_next",
@@ -421,6 +422,8 @@ actions! {
     DialogNew = "dialog_new",
     DialogOk = "dialog_ok",
     DialogCancel = "dialog_cancel",
+    DialogPageUp = "dialog_page_up",
+    DialogPageDown = "dialog_page_down",
   }
   Edit {
     CommitDown = "commit_down",
@@ -604,6 +607,8 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("<leader> s shift+l", "move_sheet_right"),
   (":", "command"),
   ("<leader> :", "command"),
+  ("f1", "help"),
+  ("<leader> ?", "help"),
   ("<leader> s f", "freeze_panes"),
   ("<leader> s t", "freeze_top_row"),
   ("<leader> s c", "freeze_first_column"),
@@ -647,6 +652,8 @@ const DEFAULT_DIALOG: &[(&str, &str)] = &[
   ("insert", "dialog_new"),
   ("enter", "dialog_ok"),
   ("esc", "dialog_cancel"),
+  ("pageup", "dialog_page_up"),
+  ("pagedown", "dialog_page_down"),
 ];
 
 const DEFAULT_CHART: &[(&str, &str)] = &[

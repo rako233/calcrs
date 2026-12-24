@@ -57,7 +57,9 @@ spreadsheet one: a menu line, an edit line and the table. It stores workbooks as
   colour with a fallback to 256 colours, and number separators, currency and date format.
 - **Keys:** all key bindings can be changed, including key sequences. Most commands are under
   a leader key (`Ctrl+Space`), so they don't clash with the terminal, tmux or the window
-  manager. A command line runs any action by name.
+  manager. A command line (`:`) runs any action by name.
+- **Help:** `F1` or `:help word` searches the whole manual inside the app; misspelled words are
+  found too.
 
 ## Installation
 
