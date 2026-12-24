@@ -161,6 +161,11 @@ conditional rule): each cell can have a line on its top, bottom, left and right 
 - In the terminal a right or left border is a thin line (`▕`) in the space between the
   columns, a bottom border underlines the cell and a top border underlines the row above.
   So a bottom border and underlined text look the same on screen.
+- If the side lines stick out a little below the bottom line, your terminal draws underlines
+  above the lower edge of the characters. calcrs cannot change that, but some terminals can.
+  In Ghostty, add `adjust-underline-position = 2` to `~/.config/ghostty/config` (`2` fits
+  JetBrainsMono at 12 pt; with another font or size try `1` or `3`). It moves the underlines
+  in all Ghostty windows.
 - In PDFs they are real thin lines.
 - The quick commands add sides to what the cells already show (outline: only the outer
   edges of the selection); `<leader> t n` removes all of them.
