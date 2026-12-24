@@ -1771,8 +1771,9 @@ and in conditional rules.
   outline, Borders all, Border bottom, No borders. Format dialog field "Border" (inherit,
   none, all, single sides, top+bottom, left+right).
 - Terminal (`ui::draw_borders`, after the table, before filter/note marks): right border =
-  `│` in the cell's gap character, left = in the previous column's gap (the row header for
-  the first one), bottom = underline of the cell's characters, top = underline of the row
+  `▕` in the cell's gap character, left = in the previous column's gap (the row header for
+  the first one; `▕` lies on the edge where the underlines begin and end, so corners close,
+  unlike `│` in the middle; decided 2026-12-24), bottom = underline of the cell's characters, top = underline of the row
   above on screen. Skipped when no level of the sheet sets a border
   (`Workbook::has_borders`).
 - PDF: 0.6 pt black lines on the cell edges. File: style

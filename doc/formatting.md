@@ -158,7 +158,7 @@ format code. It replaces Number, Decimals and Thousands.
 Borders are a format attribute like the others (cell, range, sheet level, or from a
 conditional rule): each cell can have a line on its top, bottom, left and right side.
 
-- In the terminal a right or left border is drawn as `│` in the space between the
+- In the terminal a right or left border is a thin line (`▕`) in the space between the
   columns, a bottom border underlines the cell and a top border underlines the row above.
   So a bottom border and underlined text look the same on screen.
 - In PDFs they are real thin lines.

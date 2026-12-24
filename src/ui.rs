@@ -542,9 +542,10 @@ fn draw_settings_dialog(f: &mut Frame, app: &App) {
 }
 
 /// The AutoFilter's header cells get `▾` in their last character (`▼` when filtered).
-/// Cell borders in a character grid: a right border is `│` in the cell's gap (its last
+/// Cell borders in a character grid: a right border is `▕` in the cell's gap (its last
 /// character), a left one in the gap of the column before; a bottom border underlines the
-/// cell, a top one the row above it on screen.
+/// cell, a top one the row above it on screen. `▕` is at the right edge of its character,
+/// where the underlines begin and end, so the corners close (`│` is in the middle).
 fn draw_borders(f: &mut Frame, app: &App, layout: &TableLayout) {
   use crate::format::border::*;
   let (book, sheet) = (&app.book, app.active_sheet);
@@ -589,7 +590,7 @@ fn draw_borders(f: &mut Frame, app: &App, layout: &TableLayout) {
   }
   for (x, y) in bars {
     if let Some(cell) = buf.cell_mut((x, y)) {
-      cell.set_symbol("│");
+      cell.set_symbol("▕");
     }
   }
 }
@@ -4124,8 +4125,15 @@ mod tests {
     terminal.draw(|f| draw(f, &mut app)).unwrap();
     let buf = terminal.backend().buffer().clone();
     // Row 2 is on screen line 4, column B at x 15..25 (gap at 24), A's gap at 14.
-    assert_eq!(buf[(24, 4)].symbol(), "│", "right");
-    assert_eq!(buf[(14, 4)].symbol(), "│", "left: A's gap");
+    assert_eq!(buf[(24, 4)].symbol(), "▕", "right");
+    assert_eq!(buf[(14, 4)].symbol(), "▕", "left: A's gap");
+    // Closed corners: the lines go from the edge right of A's gap to that of B's.
+    for y in [3, 4] {
+      let line: Vec<u16> = (0..40)
+        .filter(|x| buf[(*x, y)].modifier.contains(Modifier::UNDERLINED))
+        .collect();
+      assert_eq!(line, (15..25).collect::<Vec<u16>>());
+    }
     assert!(
       buf[(18, 4)].modifier.contains(Modifier::UNDERLINED),
       "bottom"
