@@ -8199,6 +8199,126 @@ mod tests {
     assert_eq!(app.book.format(0, addr("A1")).bold, Some(true));
   }
 
+  /// `doc/functions.md`: every function has an entry with its signature, all its arguments
+  /// described and an example, is linked in the list at the top, and every example gives the
+  /// documented result with the example data. `CALCRS_DOC_DUMP=1` prints each example with
+  /// its result.
+  #[test]
+  fn function_reference() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("doc/functions.md");
+    let doc = std::fs::read_to_string(path).unwrap();
+    let mut app = app();
+    let mut ops = Vec::new();
+    let data = doc.split("\n## Example data\n").nth(1).unwrap();
+    let mut cols: Vec<&str> = Vec::new();
+    for line in data.split("\n## ").next().unwrap().lines() {
+      let Some(row) = line.strip_prefix('|').and_then(|l| l.strip_suffix('|')) else {
+        continue;
+      };
+      let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+      if cells[0].is_empty() {
+        cols = cells;
+      } else if cells[0].parse::<u32>().is_ok() {
+        for (col, text) in cols
+          .iter()
+          .zip(&cells)
+          .skip(1)
+          .filter(|(_, t)| !t.is_empty())
+        {
+          let at = addr(&format!("{col}{}", cells[0]));
+          app.store_typed(&mut ops, 0, at, text);
+        }
+      }
+    }
+    assert!(ops.len() > 40, "the example data");
+
+    let show = |v: &Value| match v {
+      Value::Text(t) => format!("\"{t}\""),
+      v => v.display(),
+    };
+    let dump = std::env::var_os("CALCRS_DOC_DUMP").is_some();
+    let at = addr("L1");
+    let mut calculate = |formula: &str| -> String {
+      app.book.set_cell(0, at, formula);
+      let shown = match app.book.sheets[0].spill_areas.get(&at) {
+        Some(&(rows, cols, blocked)) => {
+          assert!(!blocked, "{formula}");
+          let row = |r: u32| {
+            let cells: Vec<String> = (0..cols)
+              .map(|c| show(app.book.value(0, CellAddr::new(at.col + c, at.row + r))))
+              .collect();
+            cells.join(", ")
+          };
+          format!("{{{}}}", (0..rows).map(row).collect::<Vec<_>>().join("; "))
+        }
+        None => {
+          let format = app.book.effective_format(0, at);
+          crate::format::display_value(app.book.value(0, at), &format, &app.numbers)
+        }
+      };
+      app.book.set_cell(0, at, "");
+      shown
+    };
+
+    let list = doc.split("\n## All functions\n").nth(1).unwrap();
+    let list = list.split("\n## ").next().unwrap();
+    let mut wrong: Vec<String> = Vec::new();
+    let mut covered: Vec<&str> = Vec::new();
+    for entry in doc.split("\n### ").skip(1) {
+      let entry = entry.split("\n## ").next().unwrap();
+      let (title, body) = entry.split_once('\n').unwrap();
+      let mut parts = body.splitn(3, "```");
+      assert_eq!(parts.next().unwrap().trim(), "", "{title}");
+      let signatures: Vec<&str> = parts.next().unwrap().trim().lines().collect();
+      let text = parts.next().unwrap();
+      assert_eq!(signatures.len(), title.split(", ").count(), "{title}");
+      let (description, rest) = text.split_once("**Arguments").expect(title);
+      assert!(!description.trim().is_empty(), "{title}: no description");
+      let (arguments, examples) = rest.split_once("**Example**").expect(title);
+      for (name, signature) in title.split(", ").zip(signatures) {
+        let args = crate::formula::signature(name).expect(name);
+        if signature != format!("{name}({args})") {
+          wrong.push(format!("{name}: the signature is {name}({args})"));
+        }
+        for arg in args.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+          if !arg.is_empty() && !arguments.contains(&format!("`{arg}`")) {
+            wrong.push(format!("{name}: the argument {arg} is not described"));
+          }
+        }
+        if !list.contains(&format!("[{name}](#")) {
+          wrong.push(format!("{name} is missing in the list of all functions"));
+        }
+        covered.push(name);
+      }
+      let mut count = 0;
+      for line in examples.lines().filter(|l| l.starts_with("- `")) {
+        count += 1;
+        let (formula, result) = line[2..].split_once(" → ").expect(line);
+        let formula = formula.trim_matches('`').trim();
+        let shown = calculate(formula);
+        if dump {
+          eprintln!("{formula}\t{shown}");
+        }
+        // The results of TODAY and NOW are only examples.
+        if let Some(r) = result.strip_prefix('`') {
+          let expected = r.split('`').next().unwrap();
+          if shown != expected {
+            wrong.push(format!("{formula} gives {shown}, not {expected}"));
+          }
+        } else {
+          assert!(result.starts_with("for example "), "{line}");
+        }
+      }
+      assert!(count > 0, "{title}: no example");
+    }
+    for f in crate::formula::function_names() {
+      if covered.iter().filter(|c| **c == f).count() != 1 {
+        wrong.push(format!("{f} needs one entry"));
+      }
+    }
+    assert!(wrong.is_empty(), "doc/functions.md:\n{}", wrong.join("\n"));
+  }
+
   /// The files in `examples/` load; the chart example has one sheet per chart type, and
   /// every chart finds numbers in its data and renders. With `CALCRS_EXAMPLE_PNGS=<dir>`
   /// the charts are written there as PNG files (to look at them).

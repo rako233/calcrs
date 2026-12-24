@@ -109,6 +109,14 @@ From top to bottom:
   in the order of the contents list in `doc/README.md`, links between files become links in
   the PDF, a missing file or heading is an error). Never edit the PDF; regenerate it when a
   page in `doc/` or the version changes.
+  `doc/functions.md` (decided 2026-12-24) has one entry per function (aliases share one): a
+  `###` heading with the name(s), the signature(s) as in `SIGNATURES` in a code block, a
+  description, `**Arguments**` (a list; `**Arguments:** none`) and `**Example**` with lines
+  ``- `=FORMULA` → `result` (note)``. The examples use the tables of the section "Example
+  data"; array results are written `{1, 2; 3, 4}` with texts in quotes. The test
+  `app::tests::function_reference` checks that every function has an entry, a link in "All
+  functions", the signature of the code and every argument described, and calculates all
+  examples; `CALCRS_DOC_DUMP=1` prints their results. A new function needs an entry there.
 - `examples/`: example workbooks (decided 2026-12-16), described in `examples/README.md`.
   `charts.sheet.yaml`: an Overview sheet, then one sheet per chart type (13) with its data
   from A3 (title in A1, note in A2) and the chart at F3 (64x20) showing typical options.

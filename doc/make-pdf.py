@@ -42,6 +42,9 @@ h1 { string-set: chapter content(); font-size: 22pt; line-height: 1.2; margin: 0
 h1, h2, h3, h4 { color: #1f3a5f; break-after: avoid; }
 h2 { font-size: 14pt; margin: 8mm 0 2.5mm; border-bottom: .5pt solid #c5cfdb; }
 h3 { font-size: 11.5pt; margin: 6mm 0 2mm; }
+.entry { break-inside: avoid; }
+.entry ul, .entry pre { margin-bottom: 1.5mm; }
+.entry p { margin-bottom: 1mm; }
 h4 { font-size: 10pt; margin: 4mm 0 1mm; }
 p { margin: 0 0 2.5mm; orphans: 2; widows: 2; }
 ul, ol { margin: 0 0 2.5mm; padding-left: 6mm; }
@@ -118,6 +121,10 @@ def main() -> None:
     for stem in chapters:
         text = intro if stem == "README" else (DOC / f"{stem}.md").read_text(encoding="utf-8")
         part = fix_links(pandoc(text, stem), stem, chapters)
+        if stem == "functions":
+            # Each function stays on one page.
+            entry = r"(<h3 .*?)(?=<h[23] |\Z)"
+            part = re.sub(entry, r'<div class="entry">\1</div>\n', part, flags=re.S)
         body.append(f'<section id="{stem}">\n{part}</section>')
         heads = re.findall(r'<h([12]) id="([^"]*)">(.*?)</h\1>', part, re.S)
         title = next(t for level, _, t in heads if level == "1")

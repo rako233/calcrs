@@ -15,6 +15,8 @@ mod stats;
 pub use eval::{Ctx, Grid, Lookup};
 #[cfg(test)]
 pub use functions::names as function_names;
+#[cfg(test)]
+pub use functions::signature;
 pub use functions::{VOLATILE, criterion_matches};
 
 /// Finance functions whose result is an amount of money (shown as currency, like common spreadsheets).

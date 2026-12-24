@@ -14,7 +14,8 @@ they are readable and work well with git, and sheets can be printed to PDF.
 3. [Formulas](formulas.md): references, named ranges, operators, dynamic arrays and
    spilling, LET and LAMBDA, tables, links to other workbooks, iterative calculation,
    errors, dates and times, formula help
-4. [Function reference](functions.md): all functions with their arguments
+4. [Function reference](functions.md): every function with its signature,
+   description, arguments and examples
 5. [Formatting](formatting.md): text attributes, colors, number formats, merged cells,
    wrapped text, borders, column widths,
    the Format dialog, range formats
