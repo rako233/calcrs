@@ -160,7 +160,10 @@ pub enum Mode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptKind {
-  SaveAs,
+  /// File name to save to; `overwrite` once the user was told the file exists.
+  SaveAs {
+    overwrite: bool,
+  },
   Open,
   RenameSheet,
   GoTo,
@@ -187,7 +190,8 @@ pub enum PromptKind {
 impl PromptKind {
   pub fn label(self) -> &'static str {
     match self {
-      PromptKind::SaveAs => "Save as: ",
+      PromptKind::SaveAs { overwrite: false } => "Save as: ",
+      PromptKind::SaveAs { overwrite: true } => "File exists, Enter overwrites: ",
       PromptKind::Open => "Open: ",
       PromptKind::RenameSheet => "Rename sheet: ",
       PromptKind::GoTo => "Go to: ",
@@ -578,6 +582,8 @@ pub struct App {
   pub chart_dialog: Option<ChartDialog>,
   /// The copied chart and the sheet it came from.
   chart_clip: Option<(SheetId, Chart)>,
+  /// The existing file that Save as may replace (the user was asked about it).
+  overwrite_ok: Option<PathBuf>,
   /// Set while a chart is selected (`Mode::Chart`, also while its dialog is open).
   chart_session: Option<ChartSession>,
   /// Mouse input is on (`mouse` in config.yaml).
@@ -659,6 +665,7 @@ impl App {
       heights_key: None,
       pick_items: Vec::new(),
       chart_clip: None,
+      overwrite_ok: None,
       chart_session: None,
       mouse: settings.mouse,
       table_layout: TableLayout::default(),
@@ -1573,7 +1580,7 @@ impl App {
           .as_ref()
           .map(|p| p.display().to_string())
           .unwrap_or_default();
-        self.start_prompt(PromptKind::SaveAs, &current);
+        self.start_prompt(PromptKind::SaveAs { overwrite: false }, &current);
       }
       Action::Open => {
         if self.confirmed(Confirm::Open, confirm, a) {
@@ -2016,10 +2023,7 @@ impl App {
     }
     let path = expand_path(text.trim());
     match kind {
-      PromptKind::SaveAs => {
-        self.path = Some(path);
-        self.save();
-      }
+      PromptKind::SaveAs { overwrite } => self.save_as(path, overwrite),
       PromptKind::RenameSheet
       | PromptKind::GoTo
       | PromptKind::Find
@@ -2034,6 +2038,24 @@ impl App {
         }
       }
     }
+  }
+
+  /// Save under a new name. An existing file other than the workbook's own is replaced only
+  /// after asking; the answer counts for the file that was asked about (`overwrite_ok`).
+  fn save_as(&mut self, path: PathBuf, overwrite: bool) {
+    let own = self.path.as_ref().is_some_and(|p| {
+      *p == path || matches!((p.canonicalize(), path.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    });
+    let agreed = overwrite && self.overwrite_ok.as_ref() == Some(&path);
+    self.overwrite_ok = None;
+    if path.exists() && !own && !agreed {
+      let name = self.prompt.as_string();
+      self.overwrite_ok = Some(path);
+      self.start_prompt(PromptKind::SaveAs { overwrite: true }, &name);
+      return;
+    }
+    self.path = Some(path);
+    self.save();
   }
 
   fn start_prompt(&mut self, kind: PromptKind, initial: &str) {
@@ -4945,7 +4967,11 @@ impl App {
     let prompt = match a {
       Action::GoTo => Some(PromptKind::GoTo),
       Action::Find => Some(PromptKind::Find),
-      Action::SaveAs => Some(PromptKind::SaveAs),
+      Action::SaveAs => {
+        // `save_as! file` does not ask.
+        self.overwrite_ok = (force && !arg.is_empty()).then(|| expand_path(arg));
+        Some(PromptKind::SaveAs { overwrite: force })
+      }
       Action::Open => Some(PromptKind::Open),
       Action::RenameSheet => Some(PromptKind::RenameSheet),
       Action::EditNote => Some(PromptKind::Note),
@@ -7956,7 +7982,7 @@ impl App {
 
   fn save(&mut self) {
     let Some(path) = self.path.clone() else {
-      self.start_prompt(PromptKind::SaveAs, "");
+      self.start_prompt(PromptKind::SaveAs { overwrite: false }, "");
       return;
     };
     // The previous version as `<file>.bak` (setting `backup_on_save`).
@@ -12454,6 +12480,46 @@ mod tests {
   }
 
   #[test]
+  fn save_as_asks_before_replacing_a_file() {
+    let dir = std::env::temp_dir().join(format!("calcrs-save-as-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |n: &str| dir.join(format!("{n}.sheet.yaml"));
+    let command = |app: &mut App, name: &str, n: &str| {
+      app.run_command(&format!("{name} {}", file(n).display()));
+    };
+    let read = |n: &str| std::fs::read_to_string(file(n)).unwrap();
+    for n in ["a", "b", "c"] {
+      std::fs::write(file(n), "old").unwrap();
+    }
+    let asking = Mode::Prompt(PromptKind::SaveAs { overwrite: true });
+    let mut app = app();
+    type_str(&mut app, "1");
+    // Refused with Esc: nothing changes, and the next time it asks again.
+    for _ in 0..2 {
+      command(&mut app, "save_as", "a");
+      assert_eq!(app.mode, asking);
+      press(&mut app, "esc");
+      assert_eq!((read("a").as_str(), &app.path), ("old", &None));
+    }
+    // Another existing name typed at the question: asked about that one.
+    command(&mut app, "save_as", "a");
+    app.prompt.start(&file("b").display().to_string());
+    press(&mut app, "enter");
+    assert_eq!((app.mode, read("b").as_str()), (asking, "old"));
+    press(&mut app, "enter");
+    assert_eq!(app.mode, Mode::Navigate);
+    assert!(read("b").contains("format_version"));
+    assert_eq!((read("a").as_str(), &app.path), ("old", &Some(file("b"))));
+    // Its own file, a new one and `save_as!`: no question.
+    for (name, n) in [("save_as", "b"), ("save_as", "new"), ("save_as!", "c")] {
+      command(&mut app, name, n);
+      assert_eq!(app.mode, Mode::Navigate, "{name} {n}");
+      assert!(read(n).contains("format_version"));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
   fn prompt_save_as_and_open() {
     let dir = std::env::temp_dir().join(format!("calcrs-app-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -12461,7 +12527,10 @@ mod tests {
     let mut app = app();
     type_str(&mut app, "42");
     press(&mut app, "ctrl+s");
-    assert_eq!(app.mode, Mode::Prompt(PromptKind::SaveAs));
+    assert_eq!(
+      app.mode,
+      Mode::Prompt(PromptKind::SaveAs { overwrite: false })
+    );
     type_str(&mut app, &base.display().to_string());
     assert!(!app.is_modified(), "{:?}", app.message);
     assert!(dir.join("book.sheet.yaml").exists());

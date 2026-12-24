@@ -202,11 +202,11 @@ The status line shows `Saved commands.sheet.yaml`.
 ### save_as
 
 ```
-save_as [file]
+save_as[!] [file]
 ```
 
-Saves the workbook under a new name; later saves go to that file too. **An existing file is replaced
-without a question.**
+Saves the workbook under a new name; later saves go to that file too. Another file that exists
+already is replaced only after pressing `Enter` once more.
 
 **Key:** `F12` · **Menu:** File › Save as…
 
@@ -214,6 +214,7 @@ without a question.**
 
 - `file` (optional): the new name. `~/` is understood, and a name without extension gets
   `.sheet.yaml`. Without it, the command asks, starting with the current name
+- `!` (optional): with a file name: replace an existing file without asking
 
 **Example**
 

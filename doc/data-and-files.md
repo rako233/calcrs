@@ -224,6 +224,8 @@ message saying what is allowed) or *warn* (the value is taken, the status line w
 | `Ctrl+Q` | quit |
 
 - File names: `~/` is understood, a name without extension gets `.sheet.yaml`.
+- Save as asks before it replaces another existing file: `Enter` again overwrites it, `Esc`
+  cancels.
 - With unsaved changes, quit, open and new warn first; pressing the same key again directly
   afterwards discards the changes.
 - Saving is safe: the file is written to a temporary file first and then renamed, so a

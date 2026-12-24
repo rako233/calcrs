@@ -833,6 +833,9 @@ Opening and saving:
 - `Ctrl+S` saves; without a file name it asks with a "Save as" prompt in the status line.
   `Ctrl+O` asks for a file to open. In prompts `~/` is expanded, and a name without extension
   gets `.sheet.yaml`.
+- Save as (also the first save) asks before replacing an existing file other than the workbook's
+  own ("File exists, Enter overwrites"; asked again when another existing name is typed there);
+  `save_as! file` does not ask (decided 2026-12-24).
 - Quitting (`Ctrl+Q`) or opening another file with unsaved changes shows a warning; pressing the
   same key again directly afterwards discards the changes.
 - The status line shows the file name and `[+]` when there are unsaved changes.
