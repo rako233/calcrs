@@ -40,7 +40,8 @@ range or the sheet. While the mouse is on, the terminal's own right-click menu n
 
 ## Editing a cell
 
-- Just **type**: the content is replaced by what you type.
+- Just **type**: the content is replaced by what you type. Only `:` opens the
+  [command line](commands.md) instead; for a text that starts with it, press `Enter` first.
 - `Enter` or `F2`: edit the existing content.
 - In the edit line: arrows, `Home`/`End`, `Ctrl+Left/Right` (word jump), `Backspace`,
   `Delete`. `Enter` confirms and moves down, `Tab` confirms and moves right, `Esc` cancels.

@@ -95,7 +95,9 @@ keymap:
   `backtab`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`,
   `down`, `left`, `right`, `space`, `f1`..`f12`. Several keys separated by spaces form a
   sequence.
-- A binding must start with ctrl/alt or a special key: plain characters always type text.
+- A binding must start with ctrl/alt or a special key: plain characters always type text. The
+  one exception is `:` in navigate mode, which opens the command line; `":": null` makes it
+  type text again.
 - Your entries are added to the defaults. The action names are those of the
   [key reference](keys.md) and the [command reference](commands.md); the generated
   `config.yaml` lists every default binding.

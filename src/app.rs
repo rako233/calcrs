@@ -12480,6 +12480,41 @@ mod tests {
   }
 
   #[test]
+  fn colon_opens_the_command_line() {
+    let mut app = app();
+    chars(&mut app, ":");
+    assert_eq!(app.mode, Mode::Prompt(PromptKind::Command));
+    // Ordinary text in the prompt, in edit mode and inside an entry.
+    type_str(&mut app, "go_to B2:C3");
+    assert_eq!(app.selection(), (addr("B2"), addr("C3")));
+    press(&mut app, "esc enter");
+    type_str(&mut app, ":a:b");
+    assert_eq!(app.book.raw(0, addr("B2")), ":a:b");
+    type_str(&mut app, "14:30");
+    assert_eq!(app.book.raw(0, addr("B3")), "14:30");
+    // Unbound it types text; other characters and sequences cannot be bound.
+    let mut user = KeymapConfig::default();
+    user.navigate.insert(":".into(), None);
+    let (map, warnings) = crate::keymap::Keymap::new(&user, crate::keymap::DEFAULT_LEADER);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    app.keymap = map;
+    type_str(&mut app, ":x");
+    assert_eq!(app.book.raw(0, addr("B4")), ":x");
+    for (key, edit) in [("; ", false), (": q", false), (":", true)] {
+      let mut user = KeymapConfig::default();
+      let map = if edit {
+        &mut user.edit
+      } else {
+        &mut user.navigate
+      };
+      let action = if edit { "cancel" } else { "quit" };
+      map.insert(key.into(), Some(action.into()));
+      let (_, warnings) = crate::keymap::Keymap::new(&user, crate::keymap::DEFAULT_LEADER);
+      assert_eq!(warnings.len(), 1, "{key}");
+    }
+  }
+
+  #[test]
   fn save_as_asks_before_replacing_a_file() {
     let dir = std::env::temp_dir().join(format!("calcrs-save-as-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -109,7 +109,7 @@ key bindings and on the command line.
 | `<leader> e c` | export the sheet as CSV (quick) | `export_csv` |
 | `<leader> e p` | print to PDF (Print dialog) | `print_pdf` |
 | `<leader> o` | settings | `settings` |
-| `<leader> :` | command line | `command` |
+| `:`, `<leader> :` | command line | `command` |
 | `Ctrl+Q`, `<leader> q` | quit | `quit` |
 | `F10`, `<leader> m` | menu | `menu` |
 | `Shift+F10`, `<leader> .` | context menu at the cursor | `context_menu` |
@@ -200,7 +200,7 @@ Export chart as PNG… · Define name…, Names…
 
 ## Command line
 
-`<leader> :` (File › Command…) runs any navigate action by its name, for example
+`:` (also `<leader> :` or File › Command…) runs any navigate action by its name, for example
 `:freeze_top_row`, `:go_to B7` or `:export data.json`. While you type, the matching names are
 shown; `Tab` completes. The [command reference](commands.md) describes every command with its
 arguments and an example.

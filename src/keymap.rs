@@ -602,6 +602,7 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
   ("<leader> s d", "delete_sheet"),
   ("<leader> s shift+h", "move_sheet_left"),
   ("<leader> s shift+l", "move_sheet_right"),
+  (":", "command"),
   ("<leader> :", "command"),
   ("<leader> s f", "freeze_panes"),
   ("<leader> s t", "freeze_top_row"),
@@ -832,8 +833,11 @@ fn bind(
   leader: Chord,
 ) -> Result<(Vec<Chord>, Option<Action>), String> {
   let seq = parse_sequence_with(key, Some(leader))?;
-  // Plain characters type text; they cannot be bound or start a sequence.
-  if seq[0].is_printable() {
+  // Plain characters type text; they cannot be bound or start a sequence. The only exception
+  // is `:` on its own in navigate mode (the command line).
+  let colon =
+    mode == KeyMode::Navigate && seq == [Chord::new(KeyCode::Char(':'), KeyModifiers::NONE)];
+  if seq[0].is_printable() && !colon {
     return Err(format!(
       "'{key}': a binding must start with a modifier (ctrl/alt) or a special key"
     ));

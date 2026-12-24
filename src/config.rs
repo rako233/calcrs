@@ -360,7 +360,8 @@ number:
 # Keys: ctrl+, alt+, shift+ combined with a character or a key name (enter, esc, tab, backtab,
 # backspace, delete, insert, home, end, pageup, pagedown, up, down, left, right, space,
 # f1..f12). A key sequence is several keys separated by spaces. A binding must start with
-# ctrl/alt or a special key: plain characters always type text.
+# ctrl/alt or a special key: plain characters always type text. The one exception is ":" in
+# navigate mode (default: command line; ":": null makes it type text again).
 #
 # Examples:
 #   navigate:

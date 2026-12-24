@@ -5,8 +5,9 @@ example. For functions in formulas see the [function reference](functions.md).
 
 ## Using the command line
 
-`<leader> :` (`Ctrl+Space`, then `:`) or File › Command… opens the command line at the bottom
-of the window. Type a command and press `Enter`; `Esc` closes it.
+`:` opens the command line at the bottom of the window (also `<leader> :` or File › Command…).
+Type a command and press `Enter`; `Esc` closes it. While you edit a cell, `:` is an ordinary
+character. To start a cell entry with `:`, press `Enter` or `F2` first.
 
 - While you type, the names that match are shown. `Tab` completes the name.
 - A unique beginning is enough: `:sort_d` does not work, because `sort_descending` and
@@ -2820,7 +2821,7 @@ command
 Opens the command line. It is meant for a key binding; typed as a command, it just opens an empty
 command line again.
 
-**Key:** `<leader> :` · **Menu:** File › Command…
+**Key:** `:`, `<leader> :` · **Menu:** File › Command…
 
 **Arguments:** none
 

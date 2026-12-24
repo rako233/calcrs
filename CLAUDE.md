@@ -1050,7 +1050,10 @@ keymap:
 - **Policy for defaults:** only widely known shortcuts are bound directly (`ctrl+s/o/n/q/z/y/b/u`,
   arrows, F-keys, `alt+<menu letter>`); everything else goes under the leader. No `alt+` defaults
   besides the menus (window managers often take `alt` combos).
-- **A binding must start with ctrl/alt or a special key.** Plain characters always type text (in
+- **`:` on its own in navigate mode** opens the command line (decided 2026-12-24): the one plain
+  character that can be bound (`keymap::bind`; no sequences starting with it, no other mode);
+  `":": null` makes it type text again. An entry starting with `:` needs `enter`/`f2` first.
+- **Otherwise a binding must start with ctrl/alt or a special key.** Plain characters always type text (in
   Navigate mode they start editing), so they can neither be bound nor start a sequence. `g g` is
   therefore not allowed; use e.g. `ctrl+g g`.
 - Sequences: while the keys typed so far are the start of a longer binding, the app waits (pending
@@ -1191,7 +1194,7 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
 
 ### Command line
 
-- `<leader> :` or File › Command… opens a prompt (`:`) that runs any navigate action by name
+- `:` in navigate mode, `<leader> :` or File › Command… opens a prompt (`:`) that runs any navigate action by name
   (the names of the keymap): `freeze_top_row`, `sort-descending`, `UNDO`. `-` counts as `_`,
   case is ignored, a unique prefix is enough; an ambiguous prefix lists the candidates.
 - Every command is described in `doc/commands.md`.
