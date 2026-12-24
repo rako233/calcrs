@@ -200,21 +200,7 @@ Export chart as PNG… · Define name…, Names…
 
 ## Command line
 
-`<leader> :` (File › Command…) runs any navigate action by its name:
-
-```
-:freeze_top_row
-:sort-desc            (- works like _, a unique beginning is enough)
-:go_to B7
-:find invoice
-:save_as ~/plans/2027
-:open budget
-:rename_sheet Summary
-:export_csv out.csv
-:print_pdf report      (.pdf is added; print_pdf! overwrites)
-:edit_note Check this  (the note of the cursor cell)
-:export data.json      (also import data.csv; the format comes from the extension)
-:quit!                (! discards unsaved changes; also open!, new_file!, export_csv! overwrites)
-```
-
-While typing, the matching names are shown; `Tab` completes.
+`<leader> :` (File › Command…) runs any navigate action by its name, for example
+`:freeze_top_row`, `:go_to B7` or `:export data.json`. While you type, the matching names are
+shown; `Tab` completes. The [command reference](commands.md) describes every command with its
+arguments and an example.

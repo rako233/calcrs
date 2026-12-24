@@ -27,7 +27,9 @@ they are readable and work well with git, and sheets can be printed to PDF.
    opening, printing to PDF, import/export, the file format
 9. [Settings and themes](settings.md): the Settings dialog, `config.yaml`, themes, own key
    bindings
-10. [Key reference](keys.md): all default keys, menus and the command line
+10. [Key reference](keys.md): all default keys and menus
+11. [Command reference](commands.md): every command of the command line with its arguments and
+    an example
 
 Example workbooks are in [`examples/`](../examples/README.md): every chart type in
 `examples/charts.sheet.yaml`, and every function with examples (one sheet per function,

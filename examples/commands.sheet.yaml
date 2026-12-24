@@ -1,0 +1,95 @@
+format_version: 1
+styles:
+  bold: { bold: true }
+  header: { bold: true, border: bottom }
+  total: { bold: true, border: top }
+names:
+  Units: Sales!$C$2:$C$6
+sheets:
+  - name: Sales
+    validation:
+      - { range: B2:B6, type: list, value: 'North, South' }
+    cells:
+      A1: { value: Product, style: bold }
+      B1: { value: Region, style: bold }
+      C1: { value: Units, style: bold }
+      D1: { value: Price, style: bold }
+      E1: { value: Total, style: bold }
+      A2: { value: Apples }
+      B2: { value: North }
+      C2: { value: '120' }
+      D2: { value: '1.5' }
+      E2: { value: =C2*D2 }
+      A3: { value: Pears }
+      B3: { value: South }
+      C3: { value: '80' }
+      D3: { value: '2' }
+      E3: { value: =C3*D3 }
+      A4: { value: Plums }
+      B4: { value: North }
+      C4: { value: '45' }
+      D4: { value: '3.2', note: New price since May }
+      E4: { value: =C4*D4 }
+      A5: { value: Apples }
+      B5: { value: South }
+      C5: { value: '60' }
+      D5: { value: '1.5' }
+      E5: { value: =C5*D5 }
+      A6: { value: Pears }
+      B6: { value: North }
+      C6: { value: '100' }
+      D6: { value: '2' }
+      E6: { value: =C6*D6 }
+  - name: Stock
+    filter:
+      range: A1:B5
+      columns:
+        B: { condition: '>20' }
+    tables:
+      - { name: Stock, range: A1:B5 }
+    cells:
+      A1: { value: Product }
+      B1: { value: Pieces }
+      A2: { value: Apples }
+      B2: { value: '40' }
+      A3: { value: Pears }
+      B3: { value: '25' }
+      A4: { value: Plums }
+      B4: { value: '12' }
+      A5: { value: Grapes }
+      B5: { value: '30' }
+  - name: Regions
+    column_widths: { A: 14 }
+    row_groups: ['2:6', '2:3', '5:5']
+    cells:
+      A1: { value: Region, style: bold }
+      B1: { value: Units, style: bold }
+      A2: { value: North }
+      B2: { value: '120' }
+      A3: { value: North }
+      B3: { value: '45' }
+      A4: { value: North Total, style: bold }
+      B4: { value: '=SUBTOTAL(9,B2:B3)', style: bold }
+      A5: { value: South }
+      B5: { value: '80' }
+      A6: { value: South Total, style: bold }
+      B6: { value: '=SUBTOTAL(9,B5:B5)', style: bold }
+      A7: { value: Grand Total, style: bold }
+      B7: { value: '=SUBTOTAL(9,B2:B6)', style: bold }
+  - name: Report
+    column_widths: { B: 14 }
+    pivots:
+      - { source: Sales!A1:E6, rows: A, values: [{ field: C, function: sum }], anchor: A1, output: A1:B5 }
+    charts:
+      - { type: column, data: A1:B4, anchor: D2, size: 40x12, header: true, labels: true, title: Units sold, legend: false }
+    cells:
+      A1: { value: Product, style: header }
+      B1: { value: Sum of Units, style: header }
+      A2: { value: Apples, style: bold }
+      B2: { value: '=SUMIFS(Sales!$C$2:$C$6, Sales!$A$2:$A$6, "=Apples")' }
+      A3: { value: Pears, style: bold }
+      B3: { value: '=SUMIFS(Sales!$C$2:$C$6, Sales!$A$2:$A$6, "=Pears")' }
+      A4: { value: Plums, style: bold }
+      B4: { value: '=SUMIFS(Sales!$C$2:$C$6, Sales!$A$2:$A$6, "=Plums")' }
+      A5: { value: Total, style: total }
+      B5: { value: '=SUM(Sales!$C$2:$C$6)', style: total }

@@ -324,7 +324,8 @@ text. An existing file is overwritten only after pressing `Enter` again.
 
 `:export file` and `:import file` run directly: the format comes from the extension, export
 writes the selection (or the sheet) as values (YAML/JSON as rows), import goes to the
-cursor. `:export! file` overwrites an existing file.
+cursor. `:export! file` overwrites an existing file. See the entries [`export`](commands.md#export)
+and [`import`](commands.md#import) in the command reference.
 
 ## CSV export (quick)
 

@@ -105,7 +105,7 @@ The user documentation is in [`doc/`](doc/README.md), also as one PDF,
 - [Charts](doc/charts.md)
 - [Data and files](doc/data-and-files.md)
 - [Settings and themes](doc/settings.md)
-- [Key reference](doc/keys.md)
+- [Key reference](doc/keys.md) and [command reference](doc/commands.md)
 
 ## Configuration
 

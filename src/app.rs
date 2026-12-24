@@ -8319,6 +8319,206 @@ mod tests {
     assert!(wrong.is_empty(), "doc/functions.md:\n{}", wrong.join("\n"));
   }
 
+  /// `doc/commands.md`: every command has an entry with its keys and menu item, is linked in
+  /// the list at the top, takes an argument only when documented, and its example runs with
+  /// `examples/commands.sheet.yaml`. What the text below an example says in one of the forms
+  /// "the status line shows `…`", "mode `…`", "cursor (is) on `B7`", "`A1:B2` is selected" and
+  /// "`B7` shows `…`" is checked. `CALCRS_DOC_DUMP=1` prints what each example did.
+  #[test]
+  fn command_reference() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let doc = std::fs::read_to_string(root.join("doc/commands.md")).unwrap();
+    let dir = std::env::temp_dir().join(format!("calcrs-commands-{}", std::process::id()));
+    let dump = std::env::var_os("CALCRS_DOC_DUMP").is_some();
+    // A fresh folder and the example workbook, drawn once (panes and pages need the layout).
+    let start = || {
+      let _ = std::fs::remove_dir_all(&dir);
+      std::fs::create_dir_all(&dir).unwrap();
+      let book = dir.join("commands.sheet.yaml");
+      std::fs::copy(root.join("examples/commands.sheet.yaml"), &book).unwrap();
+      std::fs::copy(&book, dir.join("budget.sheet.yaml")).unwrap();
+      std::fs::write(dir.join("prices.csv"), "Item,Price\nTea,2.5\n").unwrap();
+      let mut app = app();
+      app.open(&book).unwrap();
+      app.message = None;
+      crate::ui::tests_screen(&mut app, 100, 30);
+      app
+    };
+    // Files of the examples are in that folder.
+    let run = |app: &mut App, line: &str| {
+      let (name, arg) = line.split_once(' ').unwrap_or((line, ""));
+      let files = [
+        "open",
+        "save_as",
+        "export",
+        "import",
+        "export_csv",
+        "print_pdf",
+        "export_chart",
+      ];
+      let line = if files.contains(&name.trim_end_matches('!')) && !arg.is_empty() {
+        format!("{name} {}", dir.join(arg).display())
+      } else {
+        line.to_string()
+      };
+      app.message = None;
+      app.run_command(&line);
+      crate::ui::tests_screen(app, 100, 30);
+    };
+    let code = |s: &str| s.split('`').next().unwrap().to_string();
+
+    let keys = |name: &str| {
+      let show = |key: &str| {
+        let one = |k: &str| match k {
+          "<leader>" => k.to_string(),
+          "backtab" => "Shift+Tab".to_string(),
+          _ => Chord::parse(k).unwrap().to_string(),
+        };
+        let keys: Vec<String> = key.split(' ').map(one).collect();
+        format!("`{}`", keys.join(" "))
+      };
+      let keys: Vec<String> = KeyMode::Navigate
+        .defaults()
+        .iter()
+        .filter(|(_, a)| *a == name)
+        .map(|(k, _)| show(k))
+        .collect();
+      let item = crate::menu::MENUS.iter().find_map(|m| {
+        let item = m
+          .items
+          .iter()
+          .find(|i| i.action.is_some_and(|a| a.name() == name))?;
+        let label = crate::menu::plain_label;
+        Some(format!(
+          "**Menu:** {} › {}",
+          label(m.title),
+          label(item.label)
+        ))
+      });
+      let keys = (!keys.is_empty()).then(|| format!("**Key:** {}", keys.join(", ")));
+      let parts: Vec<String> = keys.into_iter().chain(item).collect();
+      parts.join(" · ")
+    };
+
+    let list = doc.split("\n## All commands\n").nth(1).unwrap();
+    let list = list.split("\n## ").next().unwrap();
+    let mut wrong: Vec<String> = Vec::new();
+    let mut covered: Vec<&str> = Vec::new();
+    for entry in doc.split("\n### ").skip(1) {
+      let entry = entry.split("\n## ").next().unwrap();
+      let (title, body) = entry.split_once('\n').unwrap();
+      let mut parts = body.splitn(3, "```");
+      assert_eq!(parts.next().unwrap().trim(), "", "{title}");
+      let signatures: Vec<&str> = parts.next().unwrap().trim().lines().collect();
+      let (description, rest) = parts
+        .next()
+        .unwrap()
+        .split_once("**Arguments")
+        .expect(title);
+      let (arguments, example) = rest.split_once("**Example**").expect(title);
+      let names: Vec<&str> = title.split(", ").collect();
+      assert_eq!(signatures.len(), names.len(), "{title}");
+      let about = description.trim().lines().next().unwrap_or("");
+      assert!(!about.is_empty() && !about.contains("**Key"), "{title}");
+      for (name, signature) in names.iter().zip(signatures) {
+        covered.push(name);
+        let (keys, flat) = (keys(name), description.replace('\n', " "));
+        if !flat.contains(&keys) {
+          wrong.push(format!("{name}: keys and menu are {keys}"));
+        }
+        if !list.contains(&format!("[`{name}`](#")) {
+          wrong.push(format!("{name} is missing in the list of all commands"));
+        }
+        // Does it take an argument? (`!`: past the question about unsaved changes.)
+        let mut app = start();
+        run(&mut app, &format!("{name}! zz"));
+        let refused = app.message == Some(format!("{name} takes no argument"));
+        let argument = signature.split(" [").nth(1);
+        if argument.is_none() != refused {
+          wrong.push(format!("{name}: the signature {signature}"));
+        }
+        for a in signature.split('[').skip(1) {
+          let a = a.split(']').next().unwrap();
+          if !arguments.contains(&format!("- `{a}`")) {
+            wrong.push(format!("{name}: {a} is not described"));
+          }
+        }
+      }
+
+      let mut parts = example.splitn(3, "```");
+      assert_eq!(parts.next().unwrap().trim(), "", "{title}");
+      let lines: Vec<&str> = parts.next().unwrap().trim().lines().collect();
+      let text = parts.next().expect(title).trim().replace('\n', " ");
+      assert!(!text.is_empty(), "{title}: what does the example do?");
+      let mut app = start();
+      let mut used = Vec::new();
+      for line in &lines {
+        let line = line.strip_prefix(':').expect(title);
+        let word = line.split(' ').next().unwrap().trim_end_matches('!');
+        used.push(word);
+        assert_eq!(command_matches(word).len(), 1, "{title}: {line}");
+        run(&mut app, line);
+        let said = app.message.clone().unwrap_or_default();
+        if word == "go_to" && !said.is_empty() {
+          wrong.push(format!("{title}: {line}: {said}"));
+        }
+      }
+      if !names.iter().any(|n| used.contains(n)) {
+        wrong.push(format!("{title}: the example does not use it"));
+      }
+      let said = app.message.clone().unwrap_or_default();
+      let said = said.replace(&format!("{}/", dir.display()), "");
+      let (lo, hi) = app.selection();
+      if dump {
+        let sheet = &app.book.sheets[app.active_sheet];
+        eprintln!(
+          "{}\n    {} {}!{lo}:{hi} at {} | {said}\n    {text}",
+          lines.join(" "),
+          app.mode.label(),
+          sheet.name,
+          app.cursor
+        );
+      }
+      let mut check = |what: &str, expected: String, is: String| {
+        if expected != is {
+          wrong.push(format!("{title}: {what} {is}, not {expected}"));
+        }
+      };
+      if let Some((_, m)) = text.split_once("status line shows `") {
+        check("the status line shows", code(m), said);
+      }
+      if let Some((_, m)) = text.split_once("mode `") {
+        check("the mode is", code(m), app.mode.label().into());
+      }
+      if let Some((_, m)) = text
+        .split_once("cursor on `")
+        .or(text.split_once("cursor is on `"))
+      {
+        check("the cursor is on", code(m), app.cursor.to_string());
+      }
+      if let Some((range, _)) = text.split_once("` is selected") {
+        let range = range.rsplit('`').next().unwrap();
+        check("selected is", range.into(), format!("{lo}:{hi}"));
+      }
+      let words: Vec<&str> = text.split('`').collect();
+      for w in words.windows(3) {
+        if let (Some(a), " shows ") = (CellAddr::parse(w[0]), w[1]) {
+          let sheet = app.active_sheet;
+          let format = app.book.display_format(sheet, a);
+          let is = crate::format::display_value(app.book.value(sheet, a), &format, &app.numbers);
+          check(&format!("{a} shows"), w[2].into(), is);
+        }
+      }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    for (name, _) in Action::commands() {
+      if covered.iter().filter(|c| **c == name).count() != 1 {
+        wrong.push(format!("{name} needs one entry"));
+      }
+    }
+    assert!(wrong.is_empty(), "doc/commands.md:\n{}", wrong.join("\n"));
+  }
+
   /// The files in `examples/` load; the chart example has one sheet per chart type, and
   /// every chart finds numbers in its data and renders. With `CALCRS_EXAMPLE_PNGS=<dir>`
   /// the charts are written there as PNG files (to look at them).

@@ -97,7 +97,7 @@ keymap:
   sequence.
 - A binding must start with ctrl/alt or a special key: plain characters always type text.
 - Your entries are added to the defaults. The action names are those of the
-  [key reference](keys.md) and the [command line](keys.md#command-line); the generated
+  [key reference](keys.md) and the [command reference](commands.md); the generated
   `config.yaml` lists every default binding.
 - Invalid entries are skipped with a message in the status line.
 - Tip: keep away from keys your terminal, tmux (e.g. its prefix) or window manager use.

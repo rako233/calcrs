@@ -121,8 +121,8 @@ def main() -> None:
     for stem in chapters:
         text = intro if stem == "README" else (DOC / f"{stem}.md").read_text(encoding="utf-8")
         part = fix_links(pandoc(text, stem), stem, chapters)
-        if stem == "functions":
-            # Each function stays on one page.
+        if stem in ("functions", "commands"):
+            # Each function or command stays on one page.
             entry = r"(<h3 .*?)(?=<h[23] |\Z)"
             part = re.sub(entry, r'<div class="entry">\1</div>\n', part, flags=re.S)
         body.append(f'<section id="{stem}">\n{part}</section>')

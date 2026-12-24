@@ -117,6 +117,16 @@ From top to bottom:
   `app::tests::function_reference` checks that every function has an entry, a link in "All
   functions", the signature of the code and every argument described, and calculates all
   examples; `CALCRS_DOC_DUMP=1` prints their results. A new function needs an entry there.
+  `doc/commands.md` (decided 2026-12-24) is the same for the command line: one entry per
+  navigate action (mirrored ones such as `move_left/right/up/down` share one): a `###` heading
+  with the name(s), the signature(s) in a code block (`export[!] [file]`; `[!]` = a `!` skips
+  a check), a description, a line `**Key:** ... · **Menu:** ...` (the defaults; a list by name in
+  shared entries), `**Arguments**` and `**Example**`: a code block of command lines, then what
+  they do. The examples run on `examples/commands.sheet.yaml` (written by hand). The test
+  `app::tests::command_reference` compares names, links, keys, menu items and arguments with
+  the code, runs every example and checks what its text says as "the status line shows `…`",
+  "mode `…`", "cursor (is) on `B7`", "`A1:B2` is selected" or "`B7` shows `…`". A new action, key
+  or menu item needs a change there; `doc/keys.md` only links to the page.
 - `examples/`: example workbooks (decided 2026-12-16), described in `examples/README.md`.
   `charts.sheet.yaml`: an Overview sheet, then one sheet per chart type (13) with its data
   from A3 (title in A1, note in A2) and the chart at F3 (64x20) showing typical options.
@@ -1181,6 +1191,7 @@ shorter/taller, `tab`/`backtab` next/previous chart, `enter` edit, `delete` dele
 - `<leader> :` or File › Command… opens a prompt (`:`) that runs any navigate action by name
   (the names of the keymap): `freeze_top_row`, `sort-descending`, `UNDO`. `-` counts as `_`,
   case is ignored, a unique prefix is enough; an ambiguous prefix lists the candidates.
+- Every command is described in `doc/commands.md`.
 - Actions that ask for input take it as argument: `go_to B7`, `find text`, `save_as file`,
   `open file`, `rename_sheet name`, `export_csv file`, `export file`, `import file`; without an
   argument they open their prompt (dialog) as usual.
